@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environment
+.venv
+
+# Secrets (nur .env.example wird committet)
+.env
+
+# Vector-DB (Chroma), wird lokal neu erzeugt
+chroma_db/
+
+# Tool-Caches
+.ruff_cache/
+.pytest_cache/
+
+# Gespeicherte Tracks aus der App
+tracks/
+
+# macOS
+.DS_Store
