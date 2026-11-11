@@ -7,7 +7,9 @@ authors = [
     { name = "junesdream", email = "norisori@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "renardo==1.0.0a22",
+]
 
 [project.scripts]
 renardo-loop-agent = "renardo_loop_agent:main"
@@ -15,3 +17,8 @@ renardo-loop-agent = "renardo_loop_agent:main"
 [build-system]
 requires = ["uv_build>=0.12.17,<0.13.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

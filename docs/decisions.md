@@ -55,3 +55,23 @@ All decisions made by me, 2026-11-10.
 - Why: Sprint 1 review lesson: clean package structure from the start.
 - Alternative: Flat scripts + `requirements.txt`.
 - Learned: Connect to the school repo with `git remote add` + `git pull` instead of cloning again.
+
+## Step 10: Add Renardo as project dependency
+
+- What: Added `renardo==1.0.0a22` with `uv add`. The project uses Python 3.12 (`.python-version`, `requires-python = ">=3.12"`). Checked with `uv run python -c "import renardo"`.
+
+- Why: The runner needs Renardo's runtime (`renardo/runtime/exec_loop.py`) inside the project environment. The version is pinned exactly because 1.0.0a22 is an alpha release and was the version used in the setup test. Python 3.12 matches the setup test.
+
+- Alternative: Stable `renardo==0.9.13` (not maintained since 2024, no documented exec mode). An unpinned version (risk: a new alpha could break the runtime).
+
+- Learned: Check the Python version in `.python-version` and `pyproject.toml` before adding a large dependency. `exec_loop.py` ships with the Renardo package, so it doesn't need to be copied into the project.
+
+## Step 11: Renardo runner module
+
+- What: Added `src/renardo_loop_agent/renardo_runner.py` with the class `RenardoRunner` (`start()`, `send(code)`, `stop()`, `is_running`, context manager) and the dataclass `RunResult(ok, stdout, stderr)`. Two background threads read stdout and stderr into queues. `start()` waits for the line "Renardo exec loop ready" (`ready_timeout=15`) instead of sleeping a fixed time. Added 11 unit tests with a mocked `subprocess.Popen` and one integration test with real sound (only runs with `RENARDO_INTEGRATION=1`).
+
+- Why: The agent needs the result of every code block right after sending it, so Validate + Retry can react to errors. The test script (`test_send.py`) only read errors at the very end with `communicate()`. Waiting for the ready line makes startup fast (about 1 s) and gives a clear error if SuperCollider is not running.
+
+- Alternative: Fixed wait time (`startup_wait=5`). It failed in the integration test: with SuperCollider closed, the runtime waits up to 120 s, so the code blocks stayed in the pipe, there was no sound and no error. Another option was `renardo --pipe`, but there errors only go to a log file (Decision 8).
+
+- Learned: The first integration test failed because SuperCollider was not running ("SuperCollider not ready" on stdout), not because of a bug in the runner. Unit tests with mocks cannot find this kind of problem; an integration test with the real runtime can. The harmless `themes/default.json` warning appears on stdout, not on stderr. Limitation: `send()` still waits a fixed `error_wait` (1 s), so errors that appear later (e.g. inside a running loop) are not caught.
