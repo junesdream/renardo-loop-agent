@@ -86,3 +86,13 @@ All decisions made by me, 2026-11-10.
 
 - Learned: AST checks code without executing it. Blocking every `_` name stops the common bypass via `__class__` / `__builtins__`. Limitation: the guard is not a full sandbox; Renardo still runs in its own subprocess, but with the user's permissions.
 
+## Step 13: Sound library data model
+
+- What: Added `src/renardo_loop_agent/sound_library.py` with the Pydantic model `SoundSnippet` (id, name, description, instrument, style, mood, bpm, code, source, license, rating), `load_library()` and `append_snippet()` for a JSONL file. Every snippet's code must pass the code guard. 9 new unit tests.
+
+- Why: The knowledge base needs one clear format before content is written. Validation on load catches broken or unsafe snippets early. `source = "user_saved"`, `rating` and `append_snippet()` prepare Option C (the agent learns from loops the user likes).
+
+- Alternative: One .py file per snippet (metadata hard to store) or a database (too heavy for about 35 entries). Scope: only Techno styles for now; other genres are just new lines later.
+
+- Learned: Renardo is GPL-3.0, so every snippet stores its source and license. The tutorial docs are read from the installed package at runtime instead of being copied into the repo.
+
