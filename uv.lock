@@ -1038,6 +1038,7 @@ name = "renardo-loop-agent"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "pydantic" },
     { name = "renardo" },
 ]
 
@@ -1047,7 +1048,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "renardo", specifier = "==1.0.0a22" }]
+requires-dist = [
+    { name = "pydantic", specifier = ">=2.14.3" },
+    { name = "renardo", specifier = "==1.0.0a22" },
+]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.2.0" }]

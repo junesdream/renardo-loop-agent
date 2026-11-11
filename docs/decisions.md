@@ -75,3 +75,14 @@ All decisions made by me, 2026-11-10.
 - Alternative: Fixed wait time (`startup_wait=5`). It failed in the integration test: with SuperCollider closed, the runtime waits up to 120 s, so the code blocks stayed in the pipe, there was no sound and no error. Another option was `renardo --pipe`, but there errors only go to a log file (Decision 8).
 
 - Learned: The first integration test failed because SuperCollider was not running ("SuperCollider not ready" on stdout), not because of a bug in the runner. Unit tests with mocks cannot find this kind of problem; an integration test with the real runtime can. The harmless `themes/default.json` warning appears on stdout, not on stderr. Limitation: `send()` still waits a fixed `error_wait` (1 s), so errors that appear later (e.g. inside a running loop) are not caught.
+
+## Step 12: Code guard
+
+- What: Added `src/renardo_loop_agent/code_guard.py`. `check_code()` checks LLM-generated code before it reaches Renardo: empty, size (max 5000 chars), syntax (`ast.parse`), security (AST visitor). Blocked: imports, dangerous builtins (`eval`, `exec`, `open`, `getattr` …), system names (`os`, `sys`, `subprocess` …), all names/attributes starting with `_`, `while`, `def`, `class`. Result is a Pydantic `GuardResult` with all issues and line numbers; `to_feedback()` gives text for the LLM retry. 25 unit tests.
+
+- Why: The agent runs generated code, so it must be checked first (security requirement and evaluation criterion). The structured result lets the agent fix its own code in Validate + Retry.
+
+- Alternative: Searching the code as text (easy to bypass, e.g. `__import__('os')`). An allowlist of only Renardo functions (safer, but too strict and a lot of work for a small scope).
+
+- Learned: AST checks code without executing it. Blocking every `_` name stops the common bypass via `__class__` / `__builtins__`. Limitation: the guard is not a full sandbox; Renardo still runs in its own subprocess, but with the user's permissions.
+
