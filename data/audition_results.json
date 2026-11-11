@@ -1,0 +1,177 @@
+{
+  "hypnotic_kick_01": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hypnotic_kick_02": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hypnotic_hihat_01": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hypnotic_percussion_01": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hypnotic_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hypnotic_bass_02": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hypnotic_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hypnotic_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hypnotic_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hypnotic_fx_01": {
+    "status": "keep",
+    "rating": 3
+  },
+  "hypnotic_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "raw_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "raw_kick_02": {
+    "status": "drop"
+  },
+  "raw_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "raw_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "raw_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "raw_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "raw_synth_01": {
+    "status": "drop"
+  },
+  "raw_synth_02": {
+    "status": "keep",
+    "rating": 4
+  },
+  "raw_pad_01": {
+    "status": "drop"
+  },
+  "raw_fx_01": {
+    "status": "drop"
+  },
+  "raw_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_kick_01": {
+    "status": "keep",
+    "rating": 4
+  },
+  "deep_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "deep_fx_01": {
+    "status": "keep",
+    "rating": 3
+  },
+  "deep_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_kick_02": {
+    "status": "keep",
+    "rating": 5,
+    "comment": "more louder please"
+  },
+  "driving_hihat_01": {
+    "status": "keep",
+    "rating": 5,
+    "comment": "more groove and louder"
+  },
+  "driving_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_synth_02": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "more louder"
+  },
+  "driving_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_fx_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "driving_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  }
+}
