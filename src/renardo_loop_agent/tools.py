@@ -1,0 +1,343 @@
+"""LangChain tools the agent can call: search, validate, play, stop and save Renardo code."""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import re
+import subprocess
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from langchain_core.tools import BaseTool, StructuredTool
+from pydantic import BaseModel, Field
+
+from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.rag import search as rag_search
+from renardo_loop_agent.rag.search import RAGIndexError
+from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
+
+logger = logging.getLogger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+TRACKS_DIR = PROJECT_ROOT / "data" / "tracks"
+
+MAX_NAME_CHARS = 50
+DEFAULT_TRACK_NAME = "track"
+MAX_ERROR_CHARS = 1500  # Keep error text short for the LLM context
+STOP_CODE = "Clock.clear()"
+
+# Errors a tool expects and reports as "ERROR: ..." text
+EXPECTED_ERRORS: tuple[type[BaseException], ...] = (
+    ValueError,
+    RAGIndexError,
+    RuntimeError,
+    OSError,
+    TimeoutError,
+    subprocess.SubprocessError,
+)
+
+
+# ---------------------------------------------------------------- runner
+
+
+class RunnerProvider:
+    """Lazily creates one shared RenardoRunner; a fake can be injected for tests."""
+
+    def __init__(self) -> None:
+        self._runner: Any = None
+        self._lock = threading.Lock()
+
+    def get(self) -> Any:
+        """Return the shared runner, creating it on first use (not started)."""
+        with self._lock:
+            if self._runner is None:
+                self._runner = RenardoRunner()
+            return self._runner
+
+    def set(self, runner: Any) -> None:
+        """Replace the shared runner (e.g. with a fake)."""
+        with self._lock:
+            self._runner = runner
+
+    def peek(self) -> Any:
+        """Return the runner if one exists, without creating it."""
+        return self._runner
+
+
+runner_provider = RunnerProvider()
+
+
+def get_runner() -> Any:
+    """Return the shared runner."""
+    return runner_provider.get()
+
+
+def set_runner(runner: Any) -> None:
+    """Inject a runner (None resets to lazy creation)."""
+    runner_provider.set(runner)
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def _safe(func: Callable[..., str]) -> Callable[..., str]:
+    """Turn exceptions into short 'ERROR: ...' text so the agent can react."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> str:
+        try:
+            return func(*args, **kwargs)
+        except EXPECTED_ERRORS as exc:
+            logger.warning("Tool %s failed: %s", func.__name__, exc)
+            return f"ERROR: {_short(str(exc)) or type(exc).__name__}"
+        except Exception as exc:
+            logger.exception("Unexpected error in tool %s", func.__name__)
+            return f"ERROR: unexpected {type(exc).__name__}: {_short(str(exc))}"
+
+    return wrapper
+
+
+def _short(text: str) -> str:
+    """Trim text to MAX_ERROR_CHARS, keeping the end (where Python errors are)."""
+    text = text.strip()
+    if len(text) <= MAX_ERROR_CHARS:
+        return text
+    return "..." + text[-MAX_ERROR_CHARS:]
+
+
+def _guard_error(code: str) -> str | None:
+    """Return 'ERROR: ...' feedback if the code guard blocks the code, else None."""
+    result = check_code(code)
+    if result.ok:
+        return None
+    return f"ERROR: {result.to_feedback()}"
+
+
+def _to_json(items: list[dict[str, Any]]) -> str:
+    """Compact JSON for the LLM."""
+    return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+
+
+def _error_text(result: RunResult) -> str:
+    """Renardo stderr without known harmless warnings."""
+    lines = [line for line in result.stderr.splitlines() if line.strip() and HARMLESS_STDERR not in line]
+    return "\n".join(lines)
+
+
+def sanitize_track_name(name: str) -> str:
+    """Lowercase, only [a-z0-9_-], at most MAX_NAME_CHARS, never empty."""
+    cleaned = re.sub(r"[^a-z0-9_-]+", "_", name.lower())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_-")[:MAX_NAME_CHARS].strip("_-")
+    return cleaned or DEFAULT_TRACK_NAME
+
+
+def _free_track_path(tracks_dir: Path, stem: str) -> Path:
+    """First path <stem>.py, <stem>_2.py, ... that does not exist yet."""
+    candidate = tracks_dir / f"{stem}.py"
+    counter = 2
+    while candidate.exists():
+        suffix = f"_{counter}"
+        candidate = tracks_dir / f"{stem[: MAX_NAME_CHARS - len(suffix)]}{suffix}.py"
+        counter += 1
+    return candidate
+
+
+# ---------------------------------------------------------------- args schemas
+
+
+class SearchSoundsArgs(BaseModel):
+    """Arguments for search_sounds."""
+
+    query: str = Field(description="What the sound should be like, e.g. 'dark rolling acid bassline'.")
+    style: str | None = Field(
+        default=None,
+        description="Optional exact style filter, e.g. 'hypnotic', 'acid', 'detroit', 'industrial', 'hard'.",
+    )
+    instrument: str | None = Field(
+        default=None,
+        description="Optional exact instrument filter: kick, bass, hihat, percussion, synth, pad, fx or full_loop.",
+    )
+    # No ge/le here: an out-of-range k must reach the tool and come back as ERROR text
+    k: int = Field(default=5, description="Number of results, between 1 and 20.")
+
+
+class SearchDocsArgs(BaseModel):
+    """Arguments for search_docs."""
+
+    query: str = Field(description="Question about Renardo syntax or features, e.g. 'how to use linvar'.")
+    k: int = Field(default=4, description="Number of results, between 1 and 20.")
+
+
+class CodeArgs(BaseModel):
+    """Arguments for tools that take one code block."""
+
+    code: str = Field(description="A complete Renardo/FoxDot code block, e.g. 'k1 >> play(\"x...\")'.")
+
+
+class NoArgs(BaseModel):
+    """No arguments."""
+
+
+class SaveTrackArgs(BaseModel):
+    """Arguments for save_track."""
+
+    code: str = Field(description="The full Renardo code of the track to save.")
+    name: str = Field(description="Short track name; it is cleaned to lowercase letters, digits, '_' and '-'.")
+
+
+# ---------------------------------------------------------------- tool functions
+
+
+@_safe
+def search_sounds_tool(
+    query: str, style: str | None = None, instrument: str | None = None, k: int = 5
+) -> str:
+    """Search the sound library and return hits as compact JSON."""
+    hits = rag_search.search_sounds(query, k=k, style=style, instrument=instrument)
+    return _to_json(
+        [hit.model_dump(include={"id", "style", "instrument", "bpm", "description", "code"}) for hit in hits]
+    )
+
+
+@_safe
+def search_docs_tool(query: str, k: int = 4) -> str:
+    """Search the Renardo tutorials and return hits as compact JSON."""
+    hits = rag_search.search_docs(query, k=k)
+    return _to_json([hit.model_dump(include={"file", "section_title", "text"}) for hit in hits])
+
+
+@_safe
+def validate_code_tool(code: str) -> str:
+    """Run the static code guard."""
+    return _guard_error(code) or "OK"
+
+
+@_safe
+def play_code_tool(code: str) -> str:
+    """Validate, then send code to the shared Renardo runner."""
+    blocked = _guard_error(code)
+    if blocked:
+        return blocked
+
+    runner = get_runner()
+    if not runner.is_running:
+        runner.start()
+    result = runner.send(code)
+    if result.ok:
+        return "OK: code is playing."
+    return f"ERROR: Renardo reported an error:\n{_short(_error_text(result))}"
+
+
+@_safe
+def stop_playback_tool() -> str:
+    """Stop all players but keep the runtime alive for the next play_code."""
+    runner = runner_provider.peek()
+    if runner is None or not runner.is_running:
+        return "OK: nothing is playing."
+    result = runner.send(STOP_CODE)
+    if result.ok:
+        return "OK: playback stopped."
+    return f"ERROR: could not stop playback:\n{_short(_error_text(result))}"
+
+
+@_safe
+def save_track_tool(code: str, name: str) -> str:
+    """Validate, then write the code to data/tracks/<name>.py without overwriting."""
+    blocked = _guard_error(code)
+    if blocked:
+        return blocked
+
+    tracks_dir = Path(TRACKS_DIR).resolve()
+    tracks_dir.mkdir(parents=True, exist_ok=True)
+    target = _free_track_path(tracks_dir, sanitize_track_name(name)).resolve()
+    if target.parent != tracks_dir:
+        raise ValueError("refusing to write outside the tracks folder")
+
+    # 'x' mode never overwrites, even if a file appears in the meantime
+    with target.open("x", encoding="utf-8") as f:
+        f.write(code.rstrip("\n") + "\n")
+
+    root = Path(PROJECT_ROOT).resolve()
+    shown = target.relative_to(root) if target.is_relative_to(root) else target
+    logger.info("Saved track to %s", target)
+    return f"OK: saved to {shown.as_posix()}"
+
+
+# ---------------------------------------------------------------- registry
+
+
+TOOL_REGISTRY: dict[str, BaseTool] = {
+    "search_sounds": StructuredTool.from_function(
+        func=search_sounds_tool,
+        name="search_sounds",
+        description=(
+            "Search the curated library of tested Renardo sound snippets (kicks, basslines, hats, "
+            "synths, pads, fx, full loops) by meaning. Use it before writing code to find working "
+            "building blocks. Optionally filter by exact style and instrument. Returns a JSON list "
+            "with id, style, instrument, bpm, description and code."
+        ),
+        args_schema=SearchSoundsArgs,
+    ),
+    "search_docs": StructuredTool.from_function(
+        func=search_docs_tool,
+        name="search_docs",
+        description=(
+            "Search the official Renardo tutorials for syntax and feature explanations "
+            "(players, patterns, effects like lpf/room/echo, vars like linvar, scales, clock). "
+            "Use it when unsure how a function or attribute works. Returns a JSON list with "
+            "file, section_title and text."
+        ),
+        args_schema=SearchDocsArgs,
+    ),
+    "validate_code": StructuredTool.from_function(
+        func=validate_code_tool,
+        name="validate_code",
+        description=(
+            "Check Renardo code with the static safety guard without playing it. Returns 'OK' "
+            "or a list of problems (syntax errors, imports, while/def/class, names starting with "
+            "'_', blocked calls). Fix every problem before playing or saving."
+        ),
+        args_schema=CodeArgs,
+    ),
+    "play_code": StructuredTool.from_function(
+        func=play_code_tool,
+        name="play_code",
+        description=(
+            "Validate and play Renardo code live. Players with the same name (e.g. k1, b1) are "
+            "replaced, others keep playing. Returns 'OK: code is playing.' or 'ERROR: ...' with "
+            "the guard feedback or the Renardo error message, which you should fix and retry."
+        ),
+        args_schema=CodeArgs,
+    ),
+    "stop_playback": StructuredTool.from_function(
+        func=stop_playback_tool,
+        name="stop_playback",
+        description="Stop all currently playing Renardo players (silence). Takes no arguments.",
+        args_schema=NoArgs,
+    ),
+    "save_track": StructuredTool.from_function(
+        func=save_track_tool,
+        name="save_track",
+        description=(
+            "Validate and save Renardo code as a track file in data/tracks under a short name. "
+            "Never overwrites: an existing name gets a _2, _3 ... suffix. Returns the saved path "
+            "or 'ERROR: ...'."
+        ),
+        args_schema=SaveTrackArgs,
+    ),
+}
+
+
+def get_tools(enabled: set[str] | None = None) -> list[BaseTool]:
+    """Return the enabled tools (None = all); without play_code, stop_playback is off too."""
+    names = set(TOOL_REGISTRY) if enabled is None else set(enabled)
+    unknown = names - set(TOOL_REGISTRY)
+    if unknown:
+        raise ValueError(f"Unknown tool name(s): {', '.join(sorted(unknown))}")
+    if "play_code" not in names:
+        names.discard("stop_playback")  # Copy-only mode
+    return [tool for name, tool in TOOL_REGISTRY.items() if name in names]

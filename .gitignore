@@ -15,6 +15,7 @@ wheels/
 # Vector-DB (Chroma), wird lokal neu erzeugt
 chroma_db/
 data/chroma/
+data/tracks/
 
 # Tool-Caches
 .ruff_cache/

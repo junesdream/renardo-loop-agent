@@ -131,3 +131,9 @@ All decisions made by me, 2026-11-10.
 
 **Learned:** Smoke test: sound retrieval is precise (correct instrument in all top-3 hits; style filter works, best acid hit distance 0.292). Doc retrieval is weaker: for "how to change the tempo" the relevant sections (`14 … bpm`, `07 Clock Basics`) were ranked 2 and 3, while rank 1 was unrelated. Reason: tutorials are mostly code with short comments, which matches natural-language questions less well. With k=4 the agent still gets the right context; to be measured in the evaluation report. Chroma metadata only accepts scalar values (lists joined, None skipped).
 
+## Step 17: Agent tools and tool registry
+
+**What:** Added `src/renardo_loop_agent/tools.py` with six LangChain tools: `search_sounds`, `search_docs`, `validate_code`, `play_code`, `stop_playback`, `save_track`. A `RunnerProvider` creates one shared `RenardoRunner` lazily (fake runner injectable for tests). `TOOL_REGISTRY` and `get_tools(enabled)` allow switching tools on/off; if `play_code` is off, `stop_playback` is removed too (copy-only mode). 28 unit tests with a fake runner and `tmp_path`.
+
+**Why:** The LLM chooses tools by their descriptions and argument schemas (function calling), so each tool has a clear English description and a Pydantic schema. Tools return `ERROR: ...` text instead of raising, so the agent can see the problem and react (ReAct loop). `play_code` and `save_track` run the code guard again before acting (defense in depth: no unchecked code runs or is saved, even if the LLM skips `validate_code`). `save_track` sanitizes the file name and never leaves `data/tracks/` (path traversal protection)
+
