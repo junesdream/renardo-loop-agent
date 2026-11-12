@@ -121,3 +121,13 @@ All decisions made by me, 2026-11-10.
 
 **Learned:** Unit tests with fakes prove the logic, not the configuration; a short smoke test with the real key is needed. Tests must not read the real `.env` (replaced `load_dotenv` with a no-op), otherwise the "missing key" test passes or fails depending on the machine. `.env.example` only ever contains placeholders, real keys only in `.env`.
 
+## Step 16: RAG layer with Chroma (search_sounds, search_docs)
+
+**What:** Added the package `src/renardo_loop_agent/rag/` with `indexer.py` (builds two Chroma collections, `sounds` and `docs`, cosine distance, stored in `data/chroma/`, git-ignored) and `search.py` (`search_sounds()` with optional style/instrument filter, `search_docs()`, Pydantic results `SoundHit`/`DocHit`, `RAGIndexError`). Sounds: only the 117 snippets marked "keep" in `audition_results.json`; embedded text = style, instrument, name, description, mood, BPM, then code. Docs: Renardo tutorials read from the installed package (not copied into the repo), Reaper/Ableton tutorials excluded, chunked by section headers, max 1500 characters. Index built once with `uv run python -m renardo_loop_agent.rag.indexer` ([DOCS] doc chunks). 18 unit tests with a fake embedding function, no network.
+
+**Why:** Semantic search makes the agent use real, tested snippets and real Renardo syntax instead of invented functions (core problem of the project, Hard task "Agentic RAG"). Embeddings are computed by our own `embed_texts()` and passed to Chroma, so retrieval is explicit and easy to explain, and Chroma never downloads its default model. Section-based chunking keeps explanation and code together. Metadata filters (style, instrument) work like a SQL WHERE on top of the similarity search.
+
+**Alternative:** `langchain-chroma` (less code, but retrieval hidden behind abstractions). Chroma's default local embedding model (no API costs, but weaker and a second embedding model in the project). Fixed-size chunks (simpler, but would cut code examples in half). Indexing all tutorials (Reaper/Ableton backends are out of scope and would mislead the agent).
+
+**Learned:** Smoke test: sound retrieval is precise (correct instrument in all top-3 hits; style filter works, best acid hit distance 0.292). Doc retrieval is weaker: for "how to change the tempo" the relevant sections (`14 … bpm`, `07 Clock Basics`) were ranked 2 and 3, while rank 1 was unrelated. Reason: tutorials are mostly code with short comments, which matches natural-language questions less well. With k=4 the agent still gets the right context; to be measured in the evaluation report. Chroma metadata only accepts scalar values (lists joined, None skipped).
+
