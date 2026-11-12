@@ -173,5 +173,93 @@
   "driving_full_loop_01": {
     "status": "keep",
     "rating": 5
+  },
+  "groove_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_fx_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "groove_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_fx_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hardgroove_full_loop_01": {
+    "status": "keep",
+    "rating": 4
   }
 }
