@@ -111,3 +111,13 @@ All decisions made by me, 2026-11-10.
 - Limitation: only one person rated the snippets, so the ratings are subjective.
 - Dropped snippets stay in the JSONL file. The RAG index must only use kept snippets.
 
+## Step 15: Shared LLM module via OpenRouter
+
+**What:** Added `src/renardo_loop_agent/llm.py` as the single place for model access: `Settings` (loaded from `.env`), `LLMConfigError`, `get_chat_model()` (LangChain `ChatOpenAI`, model override for later UI selection), `get_openai_client()` and `embed_texts()` (batches of 100, results kept in input order). Default chat model `openai/gpt-4.1-mini`, embedding model `openai/text-embedding-3-small`, both through OpenRouter. 9 unit tests with a fake client; one manual smoke test against the real API (embedding 1 x 1536, chat reply "OK").
+
+**Why:** One module for all LLM calls avoids duplicated client setup (feedback from Sprint 2) and makes model switching a one-line change. OpenRouter gives one key for chat models and embeddings and is the basis for multi-model support. `gpt-4.1-mini` supports function calling and structured outputs at low cost. `embed_texts()` has no Chroma dependency, so API access and vector storage stay separate and testable.
+
+**Alternative:** Direct OpenAI API (would need a second key and no multi-model). Local embeddings with Chroma's default model (free, but weaker for non-English input and a different model than in production). `langchain-chroma` for retrieval (less code, but retrieval would be less visible to explain).
+
+**Learned:** Unit tests with fakes prove the logic, not the configuration; a short smoke test with the real key is needed. Tests must not read the real `.env` (replaced `load_dotenv` with a no-op), otherwise the "missing key" test passes or fails depending on the machine. `.env.example` only ever contains placeholders, real keys only in `.env`.
+

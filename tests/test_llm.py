@@ -1,0 +1,122 @@
+"""Tests for the shared LLM module (no network calls)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from renardo_loop_agent import llm
+from renardo_loop_agent.llm import (
+    LLMConfigError,
+    embed_texts,
+    get_chat_model,
+    get_settings,
+)
+
+ENV_VARS = ("OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "CHAT_MODEL", "EMBEDDING_MODEL")
+
+
+class FakeEmbeddings:
+    """Records create() calls and returns one fake vector per input text."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, *, model: str, input: list[str]) -> SimpleNamespace:
+        self.calls.append({"model": model, "input": list(input)})
+        items = [
+            SimpleNamespace(index=i, embedding=[float(len(self.calls)), float(i)])
+            for i in range(len(input))
+        ]
+        # Return items in reverse order to check that embed_texts sorts by index
+        return SimpleNamespace(data=list(reversed(items)))
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove LLM env vars and stop the real .env file from being loaded."""
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(llm, "load_dotenv", lambda *args, **kwargs: False)
+
+
+@pytest.fixture
+def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set a dummy API key."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+
+@pytest.fixture
+def fake_embeddings(monkeypatch: pytest.MonkeyPatch, api_key: None) -> FakeEmbeddings:
+    """Replace the OpenAI client with a fake that has only embeddings.create()."""
+    embeddings = FakeEmbeddings()
+    client = SimpleNamespace(embeddings=embeddings)
+    monkeypatch.setattr(llm, "get_openai_client", lambda: client)
+    return embeddings
+
+
+def test_missing_key_raises() -> None:
+    with pytest.raises(LLMConfigError, match="OPENROUTER_API_KEY is not set"):
+        get_settings()
+
+
+def test_empty_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "  ")
+    with pytest.raises(LLMConfigError):
+        get_settings()
+
+
+def test_defaults_are_applied(api_key: None) -> None:
+    settings = get_settings()
+    assert settings.openrouter_api_key == "test-key"
+    assert settings.openrouter_base_url == "https://openrouter.ai/api/v1"
+    assert settings.chat_model == "openai/gpt-4.1-mini"
+    assert settings.embedding_model == "openai/text-embedding-3-small"
+
+
+def test_env_values_override_defaults(monkeypatch: pytest.MonkeyPatch, api_key: None) -> None:
+    monkeypatch.setenv("CHAT_MODEL", "anthropic/claude-sonnet")
+    monkeypatch.setenv("EMBEDDING_MODEL", "openai/text-embedding-3-large")
+    settings = get_settings()
+    assert settings.chat_model == "anthropic/claude-sonnet"
+    assert settings.embedding_model == "openai/text-embedding-3-large"
+
+
+def test_chat_model_uses_settings(api_key: None) -> None:
+    chat = get_chat_model()
+    assert chat.model_name == "openai/gpt-4.1-mini"
+    assert chat.openai_api_base == "https://openrouter.ai/api/v1"
+    assert chat.temperature == 0.7
+    assert chat.max_tokens is None
+
+
+def test_chat_model_override(api_key: None) -> None:
+    chat = get_chat_model(model="other/model", temperature=0.1, max_tokens=256)
+    assert chat.model_name == "other/model"
+    assert chat.temperature == 0.1
+    assert chat.max_tokens == 256
+
+
+def test_embed_texts_keeps_input_order(fake_embeddings: FakeEmbeddings) -> None:
+    vectors = embed_texts(["a", "b", "c"])
+    assert vectors == [[1.0, 0.0], [1.0, 1.0], [1.0, 2.0]]
+    assert fake_embeddings.calls[0]["model"] == "openai/text-embedding-3-small"
+
+
+def test_embed_texts_batches_of_100(fake_embeddings: FakeEmbeddings) -> None:
+    texts = [f"text {i}" for i in range(250)]
+    vectors = embed_texts(texts)
+
+    assert [len(call["input"]) for call in fake_embeddings.calls] == [100, 100, 50]
+    assert fake_embeddings.calls[1]["input"][0] == "text 100"
+    assert len(vectors) == 250
+    # Second batch, first item
+    assert vectors[100] == [2.0, 0.0]
+    assert vectors[-1] == [3.0, 49.0]
+
+
+def test_embed_texts_empty_input(fake_embeddings: FakeEmbeddings) -> None:
+    assert embed_texts([]) == []
+    assert fake_embeddings.calls == []
