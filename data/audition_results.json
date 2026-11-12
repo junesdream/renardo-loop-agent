@@ -397,5 +397,99 @@
   "acid_full_loop_01": {
     "status": "keep",
     "rating": 5
+  },
+  "industrial_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "industrial_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "industrial_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "industrial_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "industrial_bass_01": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "more clear should be"
+  },
+  "industrial_bass_02": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "more louder and clear"
+  },
+  "industrial_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "industrial_synth_02": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "some echos adding?"
+  },
+  "industrial_pad_01": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "more louder and clear"
+  },
+  "industrial_fx_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "industrial_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_hihat_01": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "more louder and clear beats"
+  },
+  "hard_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_bass_01": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "bit quiet, so could be bit louder"
+  },
+  "hard_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "hard_pad_01": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hard_fx_01": {
+    "status": "keep",
+    "rating": 4
+  },
+  "hard_full_loop_01": {
+    "status": "keep",
+    "rating": 5
   }
 }

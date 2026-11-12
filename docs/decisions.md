@@ -96,3 +96,18 @@ All decisions made by me, 2026-11-10.
 
 - Learned: Renardo is GPL-3.0, so every snippet stores its source and license. The tutorial docs are read from the installed package at runtime instead of being copied into the repo.
 
+## Step 14: Sound library (121 snippets) and audition tool
+
+**What:** Built the sound library for RAG: 121 Renardo snippets in `data/sound_library.jsonl` (11 techno styles × 11 roles: kick ×2, bass ×2, synth ×2, hihat, percussion, pad, fx, full_loop). The snippets were generated with Claude Code in 4 batches, following the Renardo docs (`tutorial/en`) and `music_examples`, without copying them (`source: own`). Added `audition.py`, a CLI that plays each snippet in Renardo and saves rating, keep/drop and comment in `data/audition_results.json` (with resume). Result: 117 kept, 4 dropped (all in raw), 0 runtime errors.
+
+**Why:** RAG needs enough variety per style. Every snippet in the knowledge base must really run in Renardo and sound usable. A human listening step makes sure of that before the agent uses the data. Batches keep the listening time manageable.
+
+**Alternative:** 3 snippets per style (33 total) was too little variety for retrieval and the demo. Copying `music_examples` directly was rejected because of GPL-3.0 and less control over style and roles. Skipping the audition would risk invented functions and bad sounds in the knowledge base.
+
+**Learned:**
+- Checking every SynthDef, sample char, effect and function against the installed Renardo (`foxdot_core` bank, not `broken/`) led to 0 runtime errors in all 121 snippets.
+- The 4 dropped raw snippets had no comment, so the reason had to be guessed from their code. Always add a short reason when dropping.
+- Lessons from batches 1–2 (avoid the patterns of dropped snippets, raise amp after "louder" comments, limit amp and shape) were applied to batches 3–4: 0 drops there.
+- Limitation: only one person rated the snippets, so the ratings are subjective.
+- Dropped snippets stay in the JSONL file. The RAG index must only use kept snippets.
+
