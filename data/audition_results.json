@@ -261,5 +261,141 @@
   "hardgroove_full_loop_01": {
     "status": "keep",
     "rating": 4
+  },
+  "berlin_minimal_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "berlin_minimal_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "berlin_minimal_hihat_01": {
+    "status": "keep",
+    "rating": 5,
+    "comment": "too quiet"
+  },
+  "berlin_minimal_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "berlin_minimal_bass_01": {
+    "status": "keep",
+    "rating": 5,
+    "comment": "too quiet"
+  },
+  "berlin_minimal_bass_02": {
+    "status": "keep",
+    "rating": 4,
+    "comment": "too quiet"
+  },
+  "berlin_minimal_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "berlin_minimal_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "berlin_minimal_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "berlin_minimal_fx_01": {
+    "status": "keep",
+    "rating": 3,
+    "comment": "too extrem quiet"
+  },
+  "berlin_minimal_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_fx_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "detroit_full_loop_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_kick_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_kick_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_hihat_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_percussion_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_bass_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_bass_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_synth_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_synth_02": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_pad_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_fx_01": {
+    "status": "keep",
+    "rating": 5
+  },
+  "acid_full_loop_01": {
+    "status": "keep",
+    "rating": 5
   }
 }
