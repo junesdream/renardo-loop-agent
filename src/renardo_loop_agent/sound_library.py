@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -13,7 +14,8 @@ from renardo_loop_agent.code_guard import check_code
 
 logger = logging.getLogger(__name__)
 
-STYLES = (
+# Single source of truth for style values: exactly the styles in data/sound_library.jsonl
+Style = Literal[
     "hypnotic",
     "raw",
     "deep",
@@ -25,7 +27,53 @@ STYLES = (
     "industrial",
     "acid",
     "hard",
-)
+]
+STYLES: tuple[str, ...] = get_args(Style)
+
+STYLE_ALIASES: dict[str, str] = {
+    "berlin": "berlin_minimal",
+    "minimal": "berlin_minimal",
+    "hard_groove": "hardgroove",
+}
+# Every style in the library is techno, so "techno" alone means "no style filter"
+GENERIC_STYLE = "techno"
+
+
+# Single source of truth for instrument values (library, RAG metadata, tool schemas)
+Instrument = Literal["kick", "bass", "synth", "hihat", "percussion", "pad", "fx", "full_loop"]
+INSTRUMENTS: tuple[str, ...] = get_args(Instrument)
+
+INSTRUMENT_ALIASES: dict[str, str] = {
+    **{name: "percussion" for name in ("snare", "clap", "rim", "rimshot", "perc", "shaker", "tom")},
+    **{name: "hihat" for name in ("hat", "hh", "hi-hat", "hi_hat", "openhat")},
+    **{name: "synth" for name in ("synths", "lead", "stab")},
+    **{name: "full_loop" for name in ("loop", "full")},
+}
+
+
+def normalize_style(value: str | None) -> str | None:
+    """Map a style name or alias to an allowed style; None means no style filter."""
+    if value is None:
+        return None
+    key = re.sub(r"[\s\-_]+", "_", str(value).strip().lower()).strip("_")
+    # "acid techno" -> "acid", "techno" -> ""
+    key = key.removesuffix(GENERIC_STYLE).strip("_")
+    if not key:
+        return None
+    key = STYLE_ALIASES.get(key, key)
+    if key in STYLES:
+        return key
+    raise ValueError(f"unknown style '{value}'. Allowed: {', '.join(STYLES)}")
+
+
+def normalize_instrument(value: str) -> str:
+    """Map an instrument name or alias (any case) to an allowed instrument value."""
+    key = str(value).strip().lower()
+    if key in INSTRUMENTS:
+        return key
+    if key in INSTRUMENT_ALIASES:
+        return INSTRUMENT_ALIASES[key]
+    raise ValueError(f"unknown instrument '{value}'. Allowed: {', '.join(INSTRUMENTS)}")
 
 
 class SoundSnippet(BaseModel):
@@ -34,22 +82,14 @@ class SoundSnippet(BaseModel):
     id: str
     name: str
     description: str
-    instrument: Literal["kick", "bass", "hihat", "percussion", "synth", "pad", "fx", "full_loop"]
-    style: str
+    instrument: Instrument
+    style: Style
     mood: list[str] = Field(default_factory=list)
     bpm: int | None = Field(default=None, ge=60, le=200)
     code: str
     source: Literal["own", "renardo_examples", "user_saved"]
     license: str
     rating: int | None = Field(default=None, ge=1, le=5)
-
-    @field_validator("style")
-    @classmethod
-    def _check_style(cls, value: str) -> str:
-        """Only allow known styles."""
-        if value not in STYLES:
-            raise ValueError(f"Unknown style '{value}'. Allowed: {', '.join(STYLES)}")
-        return value
 
     @field_validator("code")
     @classmethod

@@ -290,3 +290,123 @@ def test_tools_have_descriptions() -> None:
     for name, tool in TOOL_REGISTRY.items():
         assert tool.name == name
         assert len(tool.description) > 30
+
+# ---------------------------------------------------------------- instrument filter
+
+
+def percussion_hit() -> SoundHit:
+    return SoundHit(
+        id="raw_percussion_01",
+        style="raw",
+        instrument="percussion",
+        bpm=133,
+        description="Snare and claps",
+        code='c1 >> play("....O.......O..*", dur=1/4)',
+        distance=0.1,
+    )
+
+
+def test_search_sounds_snare_finds_percussion(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def fake_search(query: str, **kwargs: Any) -> list[SoundHit]:
+        calls.append(kwargs)
+        return [percussion_hit()] if kwargs.get("instrument") == "percussion" else []
+
+    monkeypatch.setattr(tools.rag_search, "search_sounds", fake_search)
+    out = run("search_sounds", query="tight snare", instrument="Snare")
+
+    assert calls[0]["instrument"] == "percussion"
+    assert json.loads(out)[0]["id"] == "raw_percussion_01"
+
+
+def test_search_sounds_unknown_instrument_returns_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Any] = []
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda *a, **kw: calls.append(kw) or [])
+
+    out = run("search_sounds", query="something", instrument="banjo")
+
+    assert out == (
+        "ERROR: unknown instrument 'banjo'. "
+        "Allowed: kick, bass, synth, hihat, percussion, pad, fx, full_loop"
+    )
+    assert calls == []  # The search never ran
+
+
+def test_search_sounds_schema_lists_allowed_instruments() -> None:
+    schema = TOOL_REGISTRY["search_sounds"].args_schema.model_json_schema()
+    enum = schema["properties"]["instrument"]["anyOf"][0]["enum"]
+    assert enum == ["kick", "bass", "synth", "hihat", "percussion", "pad", "fx", "full_loop"]
+    assert "'percussion'" in TOOL_REGISTRY["search_sounds"].description
+
+
+def test_search_sounds_zero_hits_returns_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda *a, **kw: [])
+    out = run("search_sounds", query="snare", style="detroit", instrument="snare")
+    assert out == (
+        "No sounds found for instrument=percussion, style=detroit; try without the style filter."
+    )
+
+
+def test_search_sounds_zero_hits_without_filter_is_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda *a, **kw: [])
+    assert run("search_sounds", query="anything") == "[]"
+
+
+def test_missing_argument_returns_error_text() -> None:
+    assert run("validate_code").startswith("ERROR: code:")
+
+# ---------------------------------------------------------------- style filter
+
+
+def test_search_sounds_techno_style_searches_without_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def fake_search(query: str, **kwargs: Any) -> list[SoundHit]:
+        calls.append(kwargs)
+        return [percussion_hit()]
+
+    monkeypatch.setattr(tools.rag_search, "search_sounds", fake_search)
+    out = run("search_sounds", query="punchy kick", style="techno")
+
+    assert calls[0]["style"] is None
+    assert json.loads(out)[0]["id"] == "raw_percussion_01"
+
+
+def test_search_sounds_style_alias_is_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        tools.rag_search, "search_sounds", lambda q, **kw: calls.append(kw) or [percussion_hit()]
+    )
+    run("search_sounds", query="squelchy bass", style="Acid Techno")
+    assert calls[0]["style"] == "acid"
+
+
+def test_search_sounds_unknown_style_returns_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Any] = []
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda *a, **kw: calls.append(kw) or [])
+
+    out = run("search_sounds", query="something", style="polka")
+
+    assert out.startswith("ERROR: unknown style 'polka'. Allowed: hypnotic, raw, deep")
+    assert calls == []
+
+
+def test_search_sounds_schema_lists_allowed_styles() -> None:
+    schema = TOOL_REGISTRY["search_sounds"].args_schema.model_json_schema()
+    style = schema["properties"]["style"]
+    assert style["anyOf"][0]["enum"] == [
+        "hypnotic",
+        "raw",
+        "deep",
+        "driving",
+        "groove",
+        "hardgroove",
+        "berlin_minimal",
+        "detroit",
+        "industrial",
+        "acid",
+        "hard",
+    ]
+    assert style["anyOf"][1] == {"type": "null"}  # Optional
+    assert "'techno' means no style filter" in TOOL_REGISTRY["search_sounds"].description

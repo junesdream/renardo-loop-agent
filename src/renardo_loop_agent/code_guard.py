@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import re
 from typing import Literal
 
 from pydantic import BaseModel
@@ -54,6 +55,11 @@ BLOCKED_NAMES = {
     "signal",
 }
 
+# Renardo only pre-creates two-character players: a-z followed by a-z or 0-9 (d1, p1, hh).
+# Source: renardo/runtime/__init__.py, instantiate_player_objects(). That only runs while the
+# setting core.INSTANCIATE_FOXDOT_PLAYERS is enabled (the default); other names raise NameError.
+PLAYER_NAME_RE = re.compile(r"[a-z][a-z0-9]")
+
 # Statements that have no place in a Renardo live-coding block
 _BLOCKED_STATEMENTS: dict[type[ast.AST], str] = {
     ast.While: "While loops are not allowed",
@@ -68,7 +74,7 @@ _BLOCKED_STATEMENTS: dict[type[ast.AST], str] = {
 class GuardIssue(BaseModel):
     """A single problem found in a code block."""
 
-    kind: Literal["syntax", "security", "size"]
+    kind: Literal["syntax", "security", "size", "player"]
     message: str
     line: int | None
 
@@ -107,6 +113,25 @@ class _SecurityVisitor(ast.NodeVisitor):
         if message is not None:
             self._add(node, message)
         super().generic_visit(node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        # `name >> synth(...)` assigns to a player; only pre-created player names exist
+        if (
+            isinstance(node.op, ast.RShift)
+            and isinstance(node.left, ast.Name)
+            and not PLAYER_NAME_RE.fullmatch(node.left.id)
+        ):
+            self.issues.append(
+                GuardIssue(
+                    kind="player",
+                    message=(
+                        f"Invalid player name '{node.left.id}': Renardo players have exactly "
+                        "2 characters (letter + letter/digit), e.g. d1, p1, s1, hh."
+                    ),
+                    line=node.lineno,
+                )
+            )
+        self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         self._add(node, "Imports are not allowed")

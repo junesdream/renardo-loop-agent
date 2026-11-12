@@ -13,12 +13,18 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError
 from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
+from renardo_loop_agent.sound_library import (
+    Instrument,
+    Style,
+    normalize_instrument,
+    normalize_style,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +123,15 @@ def _guard_error(code: str) -> str | None:
     return f"ERROR: {result.to_feedback()}"
 
 
+def validation_error_text(exc: ValidationError) -> str:
+    """Turn invalid tool arguments into 'ERROR: ...' text instead of an exception."""
+    messages = []
+    for error in exc.errors():
+        cause = error.get("ctx", {}).get("error")
+        messages.append(str(cause) if cause is not None else f"{error['loc'][0]}: {error['msg']}")
+    return f"ERROR: {'; '.join(messages)}"
+
+
 def _to_json(items: list[dict[str, Any]]) -> str:
     """Compact JSON for the LLM."""
     return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
@@ -153,16 +168,38 @@ class SearchSoundsArgs(BaseModel):
     """Arguments for search_sounds."""
 
     query: str = Field(description="What the sound should be like, e.g. 'dark rolling acid bassline'.")
-    style: str | None = Field(
+    style: Style | None = Field(
         default=None,
-        description="Optional exact style filter, e.g. 'hypnotic', 'acid', 'detroit', 'industrial', 'hard'.",
+        description=(
+            "Optional style filter. Leave it out to search all styles; 'techno' means no filter, "
+            "because every sound in the library is techno."
+        ),
     )
-    instrument: str | None = Field(
+    instrument: Instrument | None = Field(
         default=None,
-        description="Optional exact instrument filter: kick, bass, hihat, percussion, synth, pad, fx or full_loop.",
+        description=(
+            "Optional instrument filter. Snare, clap, rimshot, shaker and toms are 'percussion'; "
+            "all hi-hats are 'hihat'."
+        ),
     )
     # No ge/le here: an out-of-range k must reach the tool and come back as ERROR text
     k: int = Field(default=5, description="Number of results, between 1 and 20.")
+
+    @field_validator("style", mode="before")
+    @classmethod
+    def _normalize_style(cls, value: object) -> object:
+        """Accept 'Acid Techno', 'berlin' etc.; 'techno' or empty means no filter."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return normalize_style(str(value))
+
+    @field_validator("instrument", mode="before")
+    @classmethod
+    def _normalize_instrument(cls, value: object) -> object:
+        """Accept aliases like 'snare' or 'Hi-Hat' and map them to an allowed value."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return normalize_instrument(str(value))
 
 
 class SearchDocsArgs(BaseModel):
@@ -198,6 +235,9 @@ def search_sounds_tool(
 ) -> str:
     """Search the sound library and return hits as compact JSON."""
     hits = rag_search.search_sounds(query, k=k, style=style, instrument=instrument)
+    if not hits and (style or instrument):
+        hint = "try without the style filter" if style else "try a different query or no instrument filter"
+        return f"No sounds found for instrument={instrument}, style={style}; {hint}."
     return _to_json(
         [hit.model_dump(include={"id", "style", "instrument", "bpm", "description", "code"}) for hit in hits]
     )
@@ -277,10 +317,14 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
         description=(
             "Search the curated library of tested Renardo sound snippets (kicks, basslines, hats, "
             "synths, pads, fx, full loops) by meaning. Use it before writing code to find working "
-            "building blocks. Optionally filter by exact style and instrument. Returns a JSON list "
-            "with id, style, instrument, bpm, description and code."
+            "building blocks. Style is optional (e.g. hypnotic, acid, detroit, berlin_minimal); "
+            "'techno' means no style filter because every sound is techno. Optional instrument "
+            "filter: kick, bass, synth, hihat, percussion, pad, fx, full_loop (snare, clap and rim "
+            "belong to 'percussion'). "
+            "Returns a JSON list with id, style, instrument, bpm, description and code."
         ),
         args_schema=SearchSoundsArgs,
+        handle_validation_error=validation_error_text,
     ),
     "search_docs": StructuredTool.from_function(
         func=search_docs_tool,
@@ -292,6 +336,7 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "file, section_title and text."
         ),
         args_schema=SearchDocsArgs,
+        handle_validation_error=validation_error_text,
     ),
     "validate_code": StructuredTool.from_function(
         func=validate_code_tool,
@@ -302,6 +347,7 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "'_', blocked calls). Fix every problem before playing or saving."
         ),
         args_schema=CodeArgs,
+        handle_validation_error=validation_error_text,
     ),
     "play_code": StructuredTool.from_function(
         func=play_code_tool,
@@ -312,12 +358,14 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "the guard feedback or the Renardo error message, which you should fix and retry."
         ),
         args_schema=CodeArgs,
+        handle_validation_error=validation_error_text,
     ),
     "stop_playback": StructuredTool.from_function(
         func=stop_playback_tool,
         name="stop_playback",
         description="Stop all currently playing Renardo players (silence). Takes no arguments.",
         args_schema=NoArgs,
+        handle_validation_error=validation_error_text,
     ),
     "save_track": StructuredTool.from_function(
         func=save_track_tool,
@@ -328,6 +376,7 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "or 'ERROR: ...'."
         ),
         args_schema=SaveTrackArgs,
+        handle_validation_error=validation_error_text,
     ),
 }
 

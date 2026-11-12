@@ -95,3 +95,36 @@ def test_to_feedback_lists_line_and_message() -> None:
     feedback = result.to_feedback()
     assert "Line 2" in feedback
     assert "Imports are not allowed" in feedback
+
+# ---------------------------------------------------------------- player names
+
+
+@pytest.mark.parametrize("name", ["d1", "p1", "s1", "hh", "k2", "a0"])
+def test_valid_player_names_are_allowed(name: str) -> None:
+    assert check_code(f'{name} >> play("x...")').ok
+
+
+@pytest.mark.parametrize("name", ["sn1", "P1", "p", "kick", "Hh"])
+def test_invalid_player_names_are_blocked(name: str) -> None:
+    result = check_code(f'{name} >> play("x...")')
+    assert not result.ok
+    assert result.issues[0].kind == "player"
+    assert f"Invalid player name '{name}'" in result.issues[0].message
+
+
+def test_player_name_feedback_text() -> None:
+    result = check_code('sn1 >> play("o")')
+    assert result.issues[0].message == (
+        "Invalid player name 'sn1': Renardo players have exactly 2 characters "
+        "(letter + letter/digit), e.g. d1, p1, s1, hh."
+    )
+    assert "Line 1 (player)" in result.to_feedback()
+
+
+def test_normal_variables_are_still_allowed() -> None:
+    code = "x = 1\nnotes = [0, 2, 4]\np1 >> pluck(notes, dur=x / 2) + var([0, 3], 8)"
+    assert check_code(code).ok
+
+
+def test_player_in_expression_with_plus_is_checked() -> None:
+    assert not check_code("lead >> pluck([0]) + var([0, 3], 8)").ok

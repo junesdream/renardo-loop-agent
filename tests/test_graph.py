@@ -456,3 +456,7 @@ def test_reply_language_follows_user_and_keeps_on_short_text(fake_runner: FakeRu
     # The stored history only holds real user messages
     stored = graph.get_state(config).values["messages"]
     assert not any(str(m.content).startswith(LANGUAGE_INSTRUCTION_PREFIX) for m in stored)
+
+def test_system_prompt_contains_player_name_rule() -> None:
+    assert "Player names have exactly 2 characters" in SYSTEM_PROMPT
+    assert "sn1" in SYSTEM_PROMPT

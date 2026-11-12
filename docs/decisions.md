@@ -167,3 +167,27 @@ All decisions made by me, 2026-11-10.
 
 **Learned:** Unit tests with sequential calls do not find race conditions. Error handling worked (error returned as text, no crash), but the agent then delivered less than requested.
 
+## Step 21: Fixed filter values in search_sounds and player-name check
+
+**What**
+- `instrument` and `style` are `Literal` types in `sound_library.py` (single source of truth). `tools.py` reuses them, so the tool schema shows the allowed values as an enum.
+- `normalize_instrument()` / `normalize_style()` map aliases before validation: snare/clap/rim → `percussion`, hat/hh → `hihat`, "acid techno" → `acid`, "techno" → no filter.
+- Unknown values return `ERROR: ... Allowed: ...` and no search runs. A filtered search with 0 hits returns a hint ("try without the style filter"). All 6 tools now return ERROR text instead of an exception for invalid or missing arguments.
+- Code guard: the left side of `>>` must match `^[a-z][a-z0-9]$`. Renardo only pre-creates 2-character players (`renardo/runtime/__init__.py`, `instantiate_player_objects()`). The same rule is in the system prompt.
+
+**Why**
+- In the end-to-end test the LLM guessed values: a snare search with "perc"/"snare" returned nothing, and `style="techno"` caused 3 empty searches.
+- `sn1 >> ...` caused a `NameError` in Renardo. The retry fixed it, but only after a runtime error.
+
+**Alternative**
+- Rules only in the prompt: already failed for the reply language (Step 19).
+- Strict enum without aliases: a model can ignore the enum, which costs an extra error round.
+- Catching wrong player names only at runtime: costs a retry and a Renardo error every time.
+
+**Learned**
+- The LLM does not know the values in my data. They belong in the tool schema, not only in the prompt.
+- Check rules in the library source code instead of guessing (the 2-character rule was confirmed in Renardo's runtime).
+- A hint text lets the agent correct itself, but each correction costs a tool round.
+- Limitations: the guard also blocks a plain bit shift like `x >> 2`. The player rule only holds while `core.INSTANCIATE_FOXDOT_PLAYERS` is on (default: True). The LLM places rhythm positions inaccurately ("clap on beat 2" ended up on the 7th sixteenth), which goes into the evaluation.
+- Result: 239 tests passed. CLI test: percussion found, acid filter hits on the first search, 0 Renardo errors, 0 retries.
+

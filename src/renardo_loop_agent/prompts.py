@@ -42,6 +42,8 @@ The current code is given below; start from it.
 - To remove a layer, keep the other layers and add a stop call, e.g. b1.stop().
 - Give each layer its own player name (k1 kick, h1 hats, c1 percussion, b1 bass, s1 synth, \
 a1 pad, f1 fx) and keep names stable, so a new version replaces the old layer.
+- Player names have exactly 2 characters: a lowercase letter plus a lowercase letter or digit \
+(d1, p1, s1, hh). Names like sn1, P1 or p do not exist in Renardo.
 - Only use synths, samples, attributes and functions that appear in retrieved snippets or docs. \
 Never invent functions, synths or attributes.
 - The code guard rejects: imports, while loops, def and class, global/nonlocal, names or \
