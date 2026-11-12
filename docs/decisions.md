@@ -147,3 +147,23 @@ All decisions made by me, 2026-11-10.
 
 **Learned:** End-to-end test with real Renardo: "hypnotic techno, start with kick and hihat, 130 bpm" → the agent searched kick and hihat with style filter, validated and submitted; after "add a deep rolling bass" it kept the drums and added the bass. Audible, 0 runtime errors, 0 retries. Findings: (1) explanations came back in Russian although the user wrote English, so "the user's language" in the prompt is too vague; (2) praise without a change request ("very nice!") triggered the no-tool-call reminder, the same code was resubmitted and counted as an attempt. Both to be fixed next. `cli.py` was missing after the first Claude Code run, so the changed file list must always be checked against the task.
 
+## Step 19: Response language and praise without a change request
+
+**What:** New tool `reply_only` for messages that need no code change (praise, questions): no validate/play, no attempt counted. Response language is detected in code (`language.py`, lingua, 12 languages, minimum relative distance 0.25) and sent as the last message of every LLM call. Short texts (< 3 words) keep the previous language, except Korean/Japanese/Chinese.
+
+**Why:** End-to-end test: explanation came in Russian; "very nice!" re-submitted the same code and counted as an attempt. A rule in the system prompt and in the tool schema was not enough: after several English tool results the model answered in English.
+
+**Alternative:** Only prompt rules (failed in the CLI test); langdetect (measured: "Make a raw techno kick" → Polish 0.99999); document as limitation only.
+
+**Learned:** Prompt rules are not guarantees, so a deterministic guardrail in code is safer. Measure a library on real inputs before relying on it. Limitation: switching back from German to a short English prompt keeps German.
+
+## Step 20: One shared Chroma client (race condition)
+
+**What:** `get_client()` creates one Chroma client per absolute path, cached and protected by a lock. Thread test with 8 parallel searches.
+
+**Why:** The LLM made parallel `search_sounds` calls; two threads created clients for the same folder at the same time → KeyError/AttributeError. The agent then silently dropped the requested hi-hat.
+
+**Alternative:** Disable parallel tool calls (slower, hides the bug); retry on error (treats the symptom).
+
+**Learned:** Unit tests with sequential calls do not find race conditions. Error handling worked (error returned as text, no crash), but the agent then delivered less than requested.
+

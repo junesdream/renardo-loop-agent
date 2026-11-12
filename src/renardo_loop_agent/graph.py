@@ -25,12 +25,18 @@ from pydantic import BaseModel, Field
 
 from renardo_loop_agent import llm, prompts
 from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.language import (
+    DEFAULT_LANGUAGE,
+    detect_language,
+    language_instruction,
+)
 from renardo_loop_agent.tools import TOOL_REGISTRY, get_tools
 
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 SUBMIT_TOOL_NAME = "submit_code"
+REPLY_TOOL_NAME = "reply_only"
 # Tools the LLM may call directly; play_code is never among them
 LLM_TOOL_NAMES = ("search_sounds", "search_docs", "validate_code")
 DECISIONS = ("play", "copy", "reject")
@@ -50,13 +56,17 @@ class AgentState(TypedDict):
     feedback: str | None
     play_enabled: bool
     status: str
+    reply: str | None
+    reply_language: str  # ISO 639-1 code, detected from the user's messages
 
 
 class SubmitCodeArgs(BaseModel):
     """Arguments of submit_code."""
 
     code: str = Field(description="The COMPLETE current Renardo loop (all layers so far).")
-    explanation: str = Field(description="Short explanation of the change, in the user's language.")
+    explanation: str = Field(
+        description=f"Short explanation of the change (1-3 sentences). {prompts.FIELD_LANGUAGE_RULE}"
+    )
 
 
 def _submit_placeholder(code: str, explanation: str) -> str:
@@ -76,6 +86,33 @@ submit_code_tool = StructuredTool.from_function(
 )
 
 
+class ReplyOnlyArgs(BaseModel):
+    """Arguments of reply_only."""
+
+    message: str = Field(
+        description=(
+            f"Short reply that suggests the next layer to add. {prompts.FIELD_LANGUAGE_RULE}"
+        )
+    )
+
+
+def _reply_placeholder(message: str) -> str:
+    """Never executed: the graph intercepts reply_only calls in the reply node."""
+    return "reply_only is handled by the graph."
+
+
+reply_only_tool = StructuredTool.from_function(
+    func=_reply_placeholder,
+    name=REPLY_TOOL_NAME,
+    description=(
+        "Reply to the user without changing the code, when their message needs no code change "
+        "(praise, thanks, a question). Briefly suggest the next layer (e.g. bass or synth). "
+        "Ends the turn; the current loop stays as it is."
+    ),
+    args_schema=ReplyOnlyArgs,
+)
+
+
 def initial_state(user_message: str, code: str = "", play_enabled: bool = True) -> dict[str, Any]:
     """Input for the first graph.invoke() of a session."""
     return {
@@ -88,6 +125,8 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "feedback": None,
         "play_enabled": play_enabled,
         "status": "running",
+        "reply": None,
+        "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
     }
 
 
@@ -97,6 +136,16 @@ def _last_ai_message(state: AgentState) -> AIMessage | None:
     if messages and isinstance(messages[-1], AIMessage):
         return messages[-1]
     return None
+
+
+def language_message(code: str) -> str:
+    """The transient per-turn language message, with its marker prefix."""
+    return f"{prompts.LANGUAGE_INSTRUCTION_PREFIX} {language_instruction(code)}"
+
+
+def _next_language(state: AgentState, text: str) -> str:
+    """Detected language of a new user message, keeping the current one if unclear."""
+    return detect_language(text, previous=state.get("reply_language") or DEFAULT_LANGUAGE)
 
 
 def _failed_or(state_update: dict[str, Any], attempts: int, next_status: str) -> dict[str, Any]:
@@ -116,17 +165,20 @@ def build_graph(
     llm_tools: list[BaseTool] = [
         tool for tool in get_tools(enabled_tools) if tool.name in LLM_TOOL_NAMES
     ]
-    bound_model = model.bind_tools([*llm_tools, submit_code_tool])
+    bound_model = model.bind_tools([*llm_tools, submit_code_tool, reply_only_tool])
     play_tool = TOOL_REGISTRY["play_code"]
 
     # ------------------------------------------------------------ nodes
 
     def agent(state: AgentState) -> dict[str, Any]:
-        """Ask the LLM for the next step, with the current code as context."""
+        """Ask the LLM for the next step, with the current code and reply language as context."""
         system = SystemMessage(
             content=f"{prompts.SYSTEM_PROMPT}\n{prompts.current_code_context(state.get('code', ''))}"
         )
-        response = bound_model.invoke([system, *state["messages"]])
+        # Transient and last, so it outweighs the English tool results; never stored in state.
+        # A HumanMessage, because some providers only accept system text at the start.
+        language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
+        response = bound_model.invoke([system, *state["messages"], language])
         return {"messages": [response], "status": "running"}
 
     def remind(state: AgentState) -> dict[str, Any]:
@@ -158,7 +210,7 @@ def build_graph(
                     else result.to_feedback()
                 )
             else:
-                content = "Skipped: submit_code was called in the same turn."
+                content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
             tool_messages.append(ToolMessage(content=content, tool_call_id=call["id"]))
 
         if result.ok:
@@ -172,6 +224,30 @@ def build_graph(
 
         update = {"messages": tool_messages, "last_error": result.to_feedback()}
         return _failed_or(update, state.get("attempts", 0) + 1, "running")
+
+    def reply(state: AgentState) -> dict[str, Any]:
+        """reply_only: show the message and wait for the next input; code and attempts unchanged."""
+        message = _last_ai_message(state)
+        assert message is not None
+        replies = [c for c in message.tool_calls if c["name"] == REPLY_TOOL_NAME]
+        chosen = replies[-1]
+        tool_messages = [
+            ToolMessage(
+                content=(
+                    "Reply shown to the user."
+                    if call["id"] == chosen["id"]
+                    else f"Skipped: {REPLY_TOOL_NAME} was called in the same turn."
+                ),
+                tool_call_id=call["id"],
+            )
+            for call in message.tool_calls
+        ]
+        return {
+            "messages": tool_messages,
+            "reply": str(chosen["args"].get("message", "")).strip(),
+            "last_error": None,
+            "status": "awaiting_feedback",
+        }
 
     def hitl(state: AgentState) -> dict[str, Any]:
         """Ask the user to play, copy or reject the validated code."""
@@ -193,6 +269,8 @@ def build_graph(
         update: dict[str, Any] = {"decision": decision, "feedback": comment or None}
         if decision == "reject":
             update["messages"] = [HumanMessage(content=comment or prompts.REJECT_WITHOUT_COMMENT)]
+            if comment:  # The comment is also a user message
+                update["reply_language"] = _next_language(state, comment)
         return update
 
     def play(state: AgentState) -> dict[str, Any]:
@@ -224,6 +302,8 @@ def build_graph(
             "attempts": 0,
             "last_error": None,
             "decision": None,
+            "reply": None,
+            "reply_language": _next_language(state, text),
             "status": "running",
         }
 
@@ -233,8 +313,11 @@ def build_graph(
         message = _last_ai_message(state)
         if message is None or not message.tool_calls:
             return "remind"
-        if any(call["name"] == SUBMIT_TOOL_NAME for call in message.tool_calls):
-            return "validate"
+        names = {call["name"] for call in message.tool_calls}
+        if SUBMIT_TOOL_NAME in names:
+            return "validate"  # A code change wins over a plain reply
+        if REPLY_TOOL_NAME in names:
+            return "reply"
         return "tools"
 
     def route_retry(state: AgentState, success: str) -> str:
@@ -257,12 +340,16 @@ def build_graph(
     builder.add_node("tools", ToolNode(llm_tools))
     builder.add_node("remind", remind)
     builder.add_node("validate", validate)
+    builder.add_node("reply", reply)
     builder.add_node("hitl", hitl)
     builder.add_node("play", play)
     builder.add_node("feedback", feedback)
 
     builder.add_edge(START, "agent")
-    builder.add_conditional_edges("agent", route_after_agent, ["tools", "validate", "remind"])
+    builder.add_conditional_edges(
+        "agent", route_after_agent, ["tools", "validate", "reply", "remind"]
+    )
+    builder.add_edge("reply", "feedback")
     builder.add_edge("tools", "agent")
     builder.add_conditional_edges(
         "remind", lambda s: route_retry(s, "agent"), ["agent", END]

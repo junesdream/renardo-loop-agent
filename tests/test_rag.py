@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from renardo_loop_agent.rag.indexer import (
     DOCS_COLLECTION,
     MAX_CHUNK_CHARS,
     SOUNDS_COLLECTION,
+    _reset_clients,
     build_index,
     chunk_tutorial,
     get_client,
@@ -79,6 +82,14 @@ p1 >> pluck(P[:8], lpf=400)
 # room and mix add reverb
 p1 >> pluck(P[:8], room=0.5, mix=0.3)
 """
+
+
+@pytest.fixture(autouse=True)
+def isolated_clients() -> Iterator[None]:
+    """Start and end every test without cached Chroma clients."""
+    _reset_clients()
+    yield
+    _reset_clients()
 
 
 @pytest.fixture
@@ -286,3 +297,36 @@ def test_missing_collection_raises(tmp_path: Path) -> None:
     get_client(empty)  # creates the database without any collection
     with pytest.raises(RAGIndexError, match="uv run python -m renardo_loop_agent.rag.indexer"):
         search_docs("kick", chroma_path=empty, embed_fn=fake_embed)
+
+
+# ---------------------------------------------------------------- client cache / threads
+
+
+def test_get_client_is_cached_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    absolute = get_client(tmp_path / "chroma")
+    assert get_client(tmp_path / "chroma") is absolute
+    assert get_client(Path("chroma")) is absolute  # Relative path resolves to the same folder
+    assert get_client(tmp_path / "other") is not absolute
+
+
+def test_reset_clients_creates_a_new_client(tmp_path: Path) -> None:
+    first = get_client(tmp_path / "chroma")
+    _reset_clients()
+    assert get_client(tmp_path / "chroma") is not first
+
+
+def test_parallel_search_sounds(index: Path) -> None:
+    # Fresh cache, so all threads race to create the client at the same time
+    _reset_clients()
+
+    def run(i: int) -> list[SoundHit]:
+        query = "squelchy acid bassline" if i % 2 else "warm deep pad"
+        return search_sounds(query, k=2, chroma_path=index, embed_fn=fake_embed)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(run, range(8)))
+
+    assert len(results) == 8
+    assert all(len(hits) == 2 for hits in results)
+    assert {results[1][0].id, results[0][0].id} == {"acid_bass_01", "deep_pad_01"}

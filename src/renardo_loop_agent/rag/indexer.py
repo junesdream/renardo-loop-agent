@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 import chromadb
 from chromadb.api import ClientAPI
 from chromadb.api.models.Collection import Collection
+from chromadb.api.shared_system_client import SharedSystemClient
 from chromadb.config import Settings as ChromaSettings
 from chromadb.errors import NotFoundError
 from pydantic import BaseModel
@@ -58,12 +60,35 @@ class IndexSummary(BaseModel):
     docs: int
 
 
+# One client per resolved path. Creating PersistentClients for the same path in parallel
+# threads (e.g. two search_sounds calls from ToolNode) races inside Chroma.
+_clients: dict[Path, ClientAPI] = {}
+_clients_lock = threading.Lock()
+
+
 def get_client(chroma_path: Path | None = None) -> ClientAPI:
-    """Open a persistent Chroma client (telemetry off)."""
-    path = Path(chroma_path) if chroma_path is not None else DEFAULT_CHROMA_PATH
-    return chromadb.PersistentClient(
-        path=str(path), settings=ChromaSettings(anonymized_telemetry=False)
-    )
+    """Return the shared persistent Chroma client for this path (telemetry off)."""
+    path = (Path(chroma_path) if chroma_path is not None else DEFAULT_CHROMA_PATH).resolve()
+    client = _clients.get(path)
+    if client is not None:
+        return client
+    with _clients_lock:
+        # Check again: another thread may have created it while we waited
+        client = _clients.get(path)
+        if client is None:
+            client = chromadb.PersistentClient(
+                path=str(path), settings=ChromaSettings(anonymized_telemetry=False)
+            )
+            _clients[path] = client
+            logger.debug("Created Chroma client for %s", path)
+        return client
+
+
+def _reset_clients() -> None:
+    """Forget all cached clients, including Chroma's own system cache (for tests)."""
+    with _clients_lock:
+        _clients.clear()
+        SharedSystemClient.clear_system_cache()
 
 
 def default_tutorial_dir() -> Path:

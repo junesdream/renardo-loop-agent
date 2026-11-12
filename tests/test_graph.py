@@ -8,15 +8,32 @@ from typing import Any
 
 import pytest
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
 from pydantic import Field
 
 from renardo_loop_agent import tools
-from renardo_loop_agent.graph import MAX_ATTEMPTS, build_graph, initial_state
-from renardo_loop_agent.prompts import REMINDER
+from renardo_loop_agent.graph import (
+    MAX_ATTEMPTS,
+    build_graph,
+    initial_state,
+    language_message,
+)
+from renardo_loop_agent.prompts import (
+    FIELD_LANGUAGE_RULE,
+    LANGUAGE_INSTRUCTION_PREFIX,
+    LANGUAGE_RULE,
+    REMINDER,
+    SYSTEM_PROMPT,
+)
 from renardo_loop_agent.rag.search import SoundHit
 from renardo_loop_agent.renardo_runner import RunResult
 
@@ -46,13 +63,16 @@ class ScriptedModel(BaseChatModel):
     responses: list[AIMessage] = Field(default_factory=list)
     received: list[list[BaseMessage]] = Field(default_factory=list)
     bound_tool_names: list[str] = Field(default_factory=list)
+    bound_tool_schemas: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @property
     def _llm_type(self) -> str:
         return "scripted"
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedModel:  # type: ignore[override]
-        self.bound_tool_names = [convert_to_openai_tool(t)["function"]["name"] for t in tools]
+        functions = [convert_to_openai_tool(t)["function"] for t in tools]
+        self.bound_tool_names = [f["name"] for f in functions]
+        self.bound_tool_schemas = {f["name"]: f for f in functions}
         return self
 
     def _generate(self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
@@ -133,13 +153,19 @@ def test_play_code_is_never_bound() -> None:
     assert "play_code" not in model.bound_tool_names
     assert "stop_playback" not in model.bound_tool_names
     assert "save_track" not in model.bound_tool_names
-    assert set(model.bound_tool_names) == {"search_sounds", "search_docs", "validate_code", "submit_code"}
+    assert set(model.bound_tool_names) == {
+        "search_sounds",
+        "search_docs",
+        "validate_code",
+        "submit_code",
+        "reply_only",
+    }
 
 
 def test_only_enabled_tools_are_bound() -> None:
     model = ScriptedModel()
     build_graph(chat_model=model, enabled_tools={"search_sounds", "play_code"})
-    assert set(model.bound_tool_names) == {"search_sounds", "submit_code"}
+    assert set(model.bound_tool_names) == {"search_sounds", "submit_code", "reply_only"}
 
 
 # ---------------------------------------------------------------- happy paths
@@ -275,7 +301,12 @@ def test_play_error_goes_back_to_agent(fake_runner: FakeRunner) -> None:
     # Back at confirm with the second submission
     assert interrupt_value(result)["type"] == "confirm"
     assert graph.get_state(config).values["attempts"] == 1
-    error_messages = [m for m in model.received[1] if isinstance(m, HumanMessage)]
+    # The last HumanMessage is the transient language message, so skip it
+    error_messages = [
+        m
+        for m in model.received[1]
+        if isinstance(m, HumanMessage) and not str(m.content).startswith(LANGUAGE_INSTRUCTION_PREFIX)
+    ]
     assert "NameError" in str(error_messages[-1].content)
 
 
@@ -289,3 +320,139 @@ def test_play_error_three_times_fails(fake_runner: FakeRunner) -> None:
         result = resume(graph, config, {"decision": "play"})
     assert result["status"] == "failed"
     assert len(fake_runner.sent) == MAX_ATTEMPTS
+
+
+# ---------------------------------------------------------------- reply_only
+
+
+def reply_only(message: str = "Thanks! Shall we add a bass next?") -> AIMessage:
+    """An AIMessage that calls reply_only."""
+    return ai(call("reply_only", message=message))
+
+
+def test_reply_only_skips_validate_and_keeps_state(fake_runner: FakeRunner) -> None:
+    # First turn: a kick is submitted, played, and the user praises it
+    model = ScriptedModel(responses=[submit(BAD_CODE), submit(), reply_only()])
+    graph, config, _ = start(model)
+    resume(graph, config, {"decision": "play"})
+    attempts_before = graph.get_state(config).values["attempts"]
+    assert attempts_before == 1  # From the invalid first submission
+
+    result = resume(graph, config, {"feedback": "very nice!"})
+
+    # Waits for the next input instead of asking to confirm new code
+    assert interrupt_value(result) == {"type": "feedback"}
+    state = graph.get_state(config).values
+    assert state["reply"] == "Thanks! Shall we add a bass next?"
+    assert state["code"] == GOOD_CODE
+    assert state["status"] == "awaiting_feedback"
+    # Feedback resets attempts to 0; reply_only itself must not count an attempt
+    assert state["attempts"] == 0
+    assert fake_runner.sent == [GOOD_CODE]  # Nothing played again
+
+
+def test_reply_only_does_not_count_an_attempt() -> None:
+    model = ScriptedModel(responses=[ai(content="no tools"), reply_only()])
+    graph, config, result = start(model, code=GOOD_CODE)
+
+    assert interrupt_value(result) == {"type": "feedback"}
+    state = graph.get_state(config).values
+    assert state["attempts"] == 1  # Only the reminder counted
+    assert state["code"] == GOOD_CODE
+    assert state["last_error"] is None
+    # reply_only got a ToolMessage answer, no validation feedback
+    tool_messages = [m for m in state["messages"] if isinstance(m, ToolMessage)]
+    assert [m.content for m in tool_messages] == ["Reply shown to the user."]
+
+
+def test_reply_only_then_new_request_continues(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[reply_only(), submit()])
+    graph, config, _ = start(model)
+
+    result = resume(graph, config, {"feedback": "ok, add a kick"})
+    assert interrupt_value(result)["type"] == "confirm"
+    assert graph.get_state(config).values["reply"] is None
+
+
+def test_submit_wins_over_reply_only_in_same_message() -> None:
+    model = ScriptedModel(
+        responses=[ai(call("reply_only", message="hi"), call("submit_code", code=GOOD_CODE, explanation="Kick"))]
+    )
+    graph, config, result = start(model)
+    assert interrupt_value(result)["type"] == "confirm"
+    tool_messages = [m for m in graph.get_state(config).values["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 2  # Both tool calls are answered
+
+
+# ---------------------------------------------------------------- prompt
+
+
+def test_system_prompt_contains_language_rule() -> None:
+    assert LANGUAGE_RULE == (
+        "Always write your explanation in the language of the user's most recent message. "
+        "If the language is unclear, use English. Never switch to another language."
+    )
+    assert LANGUAGE_RULE in SYSTEM_PROMPT
+    assert "user's language." not in SYSTEM_PROMPT  # Old vague rule is gone
+    assert "reply_only" in SYSTEM_PROMPT
+
+
+def test_agent_sends_language_rule_to_llm() -> None:
+    model = ScriptedModel(responses=[reply_only()])
+    start(model)
+    assert LANGUAGE_RULE in str(model.received[0][0].content)
+
+
+@pytest.mark.parametrize(("tool_name", "field"), [("submit_code", "explanation"), ("reply_only", "message")])
+def test_tool_schema_fields_contain_language_rule(tool_name: str, field: str) -> None:
+    model = ScriptedModel()
+    build_graph(chat_model=model)
+
+    schema = model.bound_tool_schemas[tool_name]["parameters"]
+    description = schema["properties"][field]["description"]
+    assert FIELD_LANGUAGE_RULE == "Write this in the language of the user's most recent message (English if unclear)."
+    assert FIELD_LANGUAGE_RULE in description
+
+
+# ---------------------------------------------------------------- reply language
+
+
+def start_with(model: ScriptedModel, text: str) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Like start(), but with a custom first user message."""
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    return graph, config, graph.invoke(initial_state(text), config)
+
+
+def test_language_instruction_is_last_and_transient() -> None:
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start_with(model, "Add a deep rolling bassline to the loop")
+
+    last = model.received[0][-1]
+    assert isinstance(last, HumanMessage)
+    assert last.content == language_message("en")
+    assert str(last.content).startswith("[Language instruction, not a user request] Reply language")
+    # The only SystemMessage is the main prompt at the start
+    assert [type(m) for m in model.received[0]].count(SystemMessage) == 1
+    # The instruction is never stored in state
+    stored = graph.get_state(config).values["messages"]
+    assert not any(str(m.content).startswith(LANGUAGE_INSTRUCTION_PREFIX) for m in stored)
+
+
+def test_reply_language_follows_user_and_keeps_on_short_text(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit(), submit(), reply_only("Danke! Als Nächstes ein Synth?")])
+    graph, config, _ = start_with(model, "Add a deep rolling bassline to the loop")
+    assert graph.get_state(config).values["reply_language"] == "en"
+
+    resume(graph, config, {"decision": "copy"})
+    resume(graph, config, {"feedback": "Füge einen tiefen Bass hinzu und mach ihn dunkler"})
+    assert graph.get_state(config).values["reply_language"] == "de"
+    assert model.received[-1][-1].content == language_message("de")
+
+    resume(graph, config, {"decision": "copy"})
+    resume(graph, config, {"feedback": "ok"})
+    assert graph.get_state(config).values["reply_language"] == "de"
+    assert model.received[-1][-1].content == language_message("de")
+    # The stored history only holds real user messages
+    stored = graph.get_state(config).values["messages"]
+    assert not any(str(m.content).startswith(LANGUAGE_INSTRUCTION_PREFIX) for m in stored)

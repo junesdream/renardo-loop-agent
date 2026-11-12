@@ -18,7 +18,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
-from renardo_loop_agent.graph import build_graph, initial_state
+from renardo_loop_agent.graph import REPLY_TOOL_NAME, build_graph, initial_state
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
 
@@ -62,10 +62,14 @@ def print_update(node: str, update: dict[str, Any] | None) -> None:
     for message in update.get("messages", []):
         if isinstance(message, AIMessage):
             for call in message.tool_calls:
+                if call["name"] == REPLY_TOOL_NAME:
+                    continue  # The reply itself is printed below
                 args = json.dumps(call["args"], ensure_ascii=False)
                 print(f"→ {call['name']}({shorten(args, ARGS_CHARS)})")
         elif isinstance(message, ToolMessage) and node == "tools":
             print(f"  ← {shorten(str(message.content), RESULT_CHARS)}")
+    if node == "reply" and update.get("reply"):
+        print(f"\n{update['reply']}\n")
     if update.get("last_error") and node in {"validate", "play", "remind"}:
         print(f"  ✗ {node}: {shorten(update['last_error'], RESULT_CHARS)}")
 
