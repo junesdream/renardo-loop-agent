@@ -72,7 +72,10 @@ def print_event(event: Event) -> None:
 
 def answer_confirm(payload: dict[str, Any]) -> dict[str, Any]:
     """Show the proposal and return the resume value for the confirm interrupt."""
-    print(f"\n{payload.get('explanation', '')}\n")
+    print(f"\n{payload.get('explanation', '')}")
+    if payload.get("next_idea"):
+        print(f"Next idea: {payload['next_idea']}")
+    print()
     print(payload.get("code", ""))
     print()
     choices = {"c": "copy", "r": "reject"}

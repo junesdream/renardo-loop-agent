@@ -193,3 +193,25 @@ def test_create_session_passes_explanation(captured: dict[str, Any]) -> None:
     assert captured["build"]["explanation"] == "short"
     create_session(explanation="detailed")
     assert captured["build"]["explanation"] == "detailed"
+
+
+
+# ---------------------------------------------------------------- final_state
+
+
+def test_final_state_contains_next_idea() -> None:
+    values = {
+        "status": "done",
+        "last_error": None,
+        "code": 'k1 >> play("x...")',
+        "next_idea": "Add a bass.",
+        "messages": [],
+    }
+    graph = SimpleNamespace(get_state=lambda config: SimpleNamespace(values=values))
+    state = session_mod.final_state(Session(graph=graph, config={}))
+    assert state == {
+        "status": "done",
+        "last_error": None,
+        "code": 'k1 >> play("x...")',
+        "next_idea": "Add a bass.",
+    }

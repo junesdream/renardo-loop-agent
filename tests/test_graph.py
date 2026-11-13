@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -22,7 +23,9 @@ from pydantic import Field
 
 from renardo_loop_agent import tools
 from renardo_loop_agent.graph import (
+    EXPLANATION_FIELD_TEXT,
     MAX_ATTEMPTS,
+    NEXT_IDEA_FIELD_TEXT,
     build_graph,
     initial_state,
     language_message,
@@ -54,9 +57,12 @@ def ai(*tool_calls: dict[str, Any], content: str = "") -> AIMessage:
     return AIMessage(content=content, tool_calls=list(tool_calls))
 
 
-def submit(code: str = GOOD_CODE, explanation: str = "Kick added.") -> AIMessage:
+NEXT_IDEA = "Add a rolling acid bassline."
+
+
+def submit(code: str = GOOD_CODE, explanation: str = "Kick added.", next_idea: str = NEXT_IDEA) -> AIMessage:
     """An AIMessage that calls submit_code."""
-    return ai(call("submit_code", code=code, explanation=explanation))
+    return ai(call("submit_code", code=code, explanation=explanation, next_idea=next_idea))
 
 
 class ScriptedModel(BaseChatModel):
@@ -182,6 +188,7 @@ def test_search_then_submit_reaches_confirm(fake_runner: FakeRunner) -> None:
         "type": "confirm",
         "code": GOOD_CODE,
         "explanation": "Kick added.",
+        "next_idea": NEXT_IDEA,
         "play_enabled": True,
     }
     # The search result went back to the LLM as a ToolMessage
@@ -378,7 +385,7 @@ def test_reply_only_then_new_request_continues(fake_runner: FakeRunner) -> None:
 
 def test_submit_wins_over_reply_only_in_same_message() -> None:
     model = ScriptedModel(
-        responses=[ai(call("reply_only", message="hi"), call("submit_code", code=GOOD_CODE, explanation="Kick"))]
+        responses=[ai(call("reply_only", message="hi"), call("submit_code", code=GOOD_CODE, explanation="Kick", next_idea=NEXT_IDEA))]
     )
     graph, config, result = start(model)
     assert interrupt_value(result)["type"] == "confirm"
@@ -485,3 +492,79 @@ def test_build_graph_default_explanation_is_short() -> None:
 def test_build_graph_unknown_explanation_raises() -> None:
     with pytest.raises(ValueError):
         build_graph(chat_model=ScriptedModel(), explanation="verbose")  # type: ignore[arg-type]
+
+
+def test_submit_explanation_description_has_no_fixed_length() -> None:
+    model = ScriptedModel()
+    build_graph(chat_model=model)
+    schema = model.bound_tool_schemas["submit_code"]["parameters"]
+    description = schema["properties"]["explanation"]["description"]
+
+    assert description == f"{EXPLANATION_FIELD_TEXT} {FIELD_LANGUAGE_RULE}"
+    assert description.startswith(
+        "Explanation of the change. Its length follows the explanation level in the system prompt."
+    )
+    assert "End with one concrete idea" not in description  # Now its own field: next_idea
+    assert "1-3" not in description
+    assert not re.search(r"\d+\s*(-|to)\s*\d+\s+sentences|\bsentences?\b", description)
+
+
+
+# ---------------------------------------------------------------- next_idea
+
+
+def test_submit_schema_requires_next_idea() -> None:
+    model = ScriptedModel()
+    build_graph(chat_model=model)
+    schema = model.bound_tool_schemas["submit_code"]["parameters"]
+
+    assert "next_idea" in schema["required"]
+    assert {"code", "explanation", "next_idea"} <= set(schema["required"])
+    description = schema["properties"]["next_idea"]["description"]
+    assert description.startswith(
+        "One concrete idea for the next variation of this loop, in one sentence."
+    )
+    assert NEXT_IDEA_FIELD_TEXT in description
+    assert FIELD_LANGUAGE_RULE in description
+
+
+def test_next_idea_is_stored_in_state(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit(next_idea="  Layer a dark pad.  ")])
+    graph, config, result = start(model)
+
+    assert interrupt_value(result)["next_idea"] == "Layer a dark pad."  # Stripped
+    state = graph.get_state(config).values
+    assert state["next_idea"] == "Layer a dark pad."
+    assert state["explanation"] == "Kick added."
+
+
+def test_initial_state_has_empty_next_idea() -> None:
+    assert initial_state("hi")["next_idea"] == ""
+
+
+@pytest.mark.parametrize("bad_args", [{}, {"next_idea": "   "}])
+def test_submit_without_next_idea_is_an_error_and_retries(bad_args: dict[str, Any]) -> None:
+    invalid = ai(call("submit_code", code=GOOD_CODE, explanation="Kick", **bad_args))
+    model = ScriptedModel(responses=[invalid, submit()])
+    graph, config, result = start(model)
+
+    # No crash: the error went back to the LLM, which then submitted a valid call
+    assert interrupt_value(result)["type"] == "confirm"
+    error_messages = [m for m in model.received[1] if isinstance(m, ToolMessage)]
+    assert error_messages and str(error_messages[-1].content).startswith("ERROR:")
+    assert "next_idea" in str(error_messages[-1].content)
+    state = graph.get_state(config).values
+    assert state["attempts"] == 1
+    assert state["next_idea"] == NEXT_IDEA
+
+
+def test_submit_without_next_idea_fails_after_max_attempts() -> None:
+    invalid = [ai(call("submit_code", code=GOOD_CODE, explanation="Kick")) for _ in range(MAX_ATTEMPTS)]
+    model = ScriptedModel(responses=invalid)
+    graph, config, result = start(model)
+
+    assert "__interrupt__" not in result
+    state = graph.get_state(config).values
+    assert state["status"] == "failed"
+    assert state["last_error"].startswith("ERROR:")
+    assert "next_idea" in state["last_error"]

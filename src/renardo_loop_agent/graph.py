@@ -21,7 +21,7 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from renardo_loop_agent import llm, prompts
 from renardo_loop_agent.code_guard import check_code
@@ -30,7 +30,7 @@ from renardo_loop_agent.language import (
     detect_language,
     language_instruction,
 )
-from renardo_loop_agent.tools import TOOL_REGISTRY, get_tools
+from renardo_loop_agent.tools import TOOL_REGISTRY, get_tools, validation_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,7 @@ class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     code: str
     explanation: str
+    next_idea: str
     attempts: int
     last_error: str | None
     decision: str | None
@@ -60,16 +61,31 @@ class AgentState(TypedDict):
     reply_language: str  # ISO 639-1 code, detected from the user's messages
 
 
+# No fixed length here: build_system_prompt() sets it per explanation level
+EXPLANATION_FIELD_TEXT = (
+    "Explanation of the change. Its length follows the explanation level in the system prompt."
+)
+NEXT_IDEA_FIELD_TEXT = "One concrete idea for the next variation of this loop, in one sentence."
+
+
 class SubmitCodeArgs(BaseModel):
     """Arguments of submit_code."""
 
     code: str = Field(description="The COMPLETE current Renardo loop (all layers so far).")
-    explanation: str = Field(
-        description=f"Short explanation of the change (1-3 sentences). {prompts.FIELD_LANGUAGE_RULE}"
-    )
+    explanation: str = Field(description=f"{EXPLANATION_FIELD_TEXT} {prompts.FIELD_LANGUAGE_RULE}")
+    next_idea: str = Field(description=f"{NEXT_IDEA_FIELD_TEXT} {prompts.FIELD_LANGUAGE_RULE}")
+
+    @field_validator("next_idea")
+    @classmethod
+    def _next_idea_not_empty(cls, value: str) -> str:
+        """A blank idea counts as missing."""
+        value = value.strip()
+        if not value:
+            raise ValueError("next_idea must not be empty")
+        return value
 
 
-def _submit_placeholder(code: str, explanation: str) -> str:
+def _submit_placeholder(code: str, explanation: str, next_idea: str) -> str:
     """Never executed: the graph intercepts submit_code calls in the validate node."""
     return "submit_code is handled by the graph."
 
@@ -119,6 +135,7 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "messages": [HumanMessage(content=user_message)],
         "code": code,
         "explanation": "",
+        "next_idea": "",
         "attempts": 0,
         "last_error": None,
         "decision": None,
@@ -198,33 +215,38 @@ def build_graph(
         assert message is not None
         submits = [c for c in message.tool_calls if c["name"] == SUBMIT_TOOL_NAME]
         submit = submits[-1]
-        code = str(submit["args"].get("code", ""))
-        explanation = str(submit["args"].get("explanation", ""))
-        result = check_code(code)
+
+        # Invalid arguments (e.g. missing next_idea) come back as ERROR text, like other tools
+        args: SubmitCodeArgs | None = None
+        error: str | None = None
+        try:
+            args = SubmitCodeArgs.model_validate(submit["args"])
+        except ValidationError as exc:
+            error = validation_error_text(exc)
+        else:
+            result = check_code(args.code)
+            error = None if result.ok else result.to_feedback()
 
         # Every tool call needs an answer, or the next LLM request is invalid
         tool_messages: list[ToolMessage] = []
         for call in message.tool_calls:
             if call["id"] == submit["id"]:
-                content = (
-                    "Code passed validation. Waiting for the user's decision."
-                    if result.ok
-                    else result.to_feedback()
-                )
+                content = error or "Code passed validation. Waiting for the user's decision."
             else:
                 content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
             tool_messages.append(ToolMessage(content=content, tool_call_id=call["id"]))
 
-        if result.ok:
+        if args is not None and error is None:
             return {
                 "messages": tool_messages,
-                "code": code,
-                "explanation": explanation,
+                "code": args.code,
+                "explanation": args.explanation,
+                "next_idea": args.next_idea,
                 "last_error": None,
                 "status": "awaiting_confirmation",
             }
 
-        update = {"messages": tool_messages, "last_error": result.to_feedback()}
+        update = {"messages": tool_messages, "last_error": error}
         return _failed_or(update, state.get("attempts", 0) + 1, "running")
 
     def reply(state: AgentState) -> dict[str, Any]:
@@ -258,6 +280,7 @@ def build_graph(
                 "type": "confirm",
                 "code": state["code"],
                 "explanation": state.get("explanation", ""),
+                "next_idea": state.get("next_idea", ""),
                 "play_enabled": state.get("play_enabled", False),
             }
         )

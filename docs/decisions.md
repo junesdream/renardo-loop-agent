@@ -210,3 +210,26 @@ All decisions made by me, 2026-11-10.
 - The analysis found two gaps: there is no persona setting yet (the plan lists personas under Prompt Engineering), and `stop_playback`/`save_track` are never used by the graph. Both will be solved in the UI steps.
 - Result: 259 tests passed, CLI output identical.
 
+## Step 23: Expert persona, explanation level and next_idea field
+
+**What**
+- `prompts.py`: `build_system_prompt(explanation)` = persona (experienced techno producer and Renardo live coder, works as a jam partner) + a precedence sentence (the existing rules always win) + the unchanged rules + the explanation rule (`short` / `detailed`).
+- `explanation` goes through `build_graph`, `create_session` and the new CLI option `--explanation`. Default: `short`.
+- `submit_code` has a new required field `next_idea` (one sentence). The validate node checks the whole call against the schema: a missing field returns an ERROR and counts as a failed attempt.
+- The fixed "(1-3 sentences)" was removed from the schema description of `explanation`.
+
+**Why**
+- The plan lists personas under Prompt Engineering, but there was no persona in the code.
+- One expert persona instead of several: the style filter already controls *what* is played, the persona controls *how* the agent works with the user. The explanation level keeps the teacher/producer difference selectable in the UI.
+- CLI test: `detailed` was ignored while the schema said "1-3 sentences", and "End with one idea" in free text was ignored completely.
+
+**Alternative**
+- Several personas in a dropdown (teacher / producer / DJ): they overlap with the style filter and are hard to test.
+- Keep the variation idea as an instruction in the explanation: the model ignored it in two tests.
+
+**Learned**
+- A rule on the tool schema field wins over the system prompt, so contradictions must be removed in both places.
+- A required structured field is more reliable than an instruction in free text (like a `@NotNull` field in a DTO).
+- Finding: in `detailed` mode the model sometimes explains facts wrongly (`dur=1/4` called a quarter note, it is a sixteenth). This goes into the evaluation.
+- Result: 284 tests passed. CLI test: parameters explained, `Next idea:` shown, 0 Renardo errors.
+

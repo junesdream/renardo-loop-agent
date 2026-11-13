@@ -69,3 +69,31 @@ def test_feedback_text_and_done(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_unknown_interrupt_type() -> None:
     with pytest.raises(ValueError):
         answer({"type": "other"})
+
+
+
+def test_confirm_prints_next_idea_after_explanation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    feed(monkeypatch, "c")
+    payload = {
+        "type": "confirm",
+        "code": "k1 >> play('x')",
+        "explanation": "Kick added.",
+        "next_idea": "Add a rolling bass.",
+        "play_enabled": True,
+    }
+    answer(payload)
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert "Next idea: Add a rolling bass." in lines
+    assert lines.index("Kick added.") < lines.index("Next idea: Add a rolling bass.")
+    assert out.index("Next idea:") < out.index("k1 >> play('x')")
+
+
+def test_confirm_without_next_idea_prints_no_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    feed(monkeypatch, "c")
+    answer({"type": "confirm", "code": "", "explanation": "Kick", "play_enabled": True})
+    assert "Next idea:" not in capsys.readouterr().out

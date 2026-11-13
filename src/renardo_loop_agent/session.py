@@ -150,12 +150,13 @@ def feedback_resume(text: str) -> Command:
 
 
 def final_state(session: Session) -> dict[str, Any]:
-    """Status, last error and current code of the session."""
+    """Status, last error, current code and next idea of the session."""
     values = session.graph.get_state(session.config).values
     return {
         "status": values.get("status", "unknown"),
         "last_error": values.get("last_error"),
         "code": values.get("code", ""),
+        "next_idea": values.get("next_idea", ""),
     }
 
 
