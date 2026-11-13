@@ -16,7 +16,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from renardo_loop_agent import llm
-from renardo_loop_agent.graph import DECISIONS, REPLY_TOOL_NAME, build_graph
+from renardo_loop_agent.graph import (
+    DECISIONS,
+    REPLY_TOOL_NAME,
+    build_graph,
+    initial_state,
+)
 from renardo_loop_agent.prompts import ExplanationLevel
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
 
@@ -98,6 +103,11 @@ def create_session(
     return Session(graph=graph, config=config)
 
 
+def start_input(text: str, play_enabled: bool = True) -> dict[str, Any]:
+    """Graph input for the first message of a session."""
+    return initial_state(text, play_enabled=play_enabled)
+
+
 def run_until_interrupt(
     session: Session,
     graph_input: Any,
@@ -163,6 +173,11 @@ def final_state(session: Session) -> dict[str, Any]:
 def stop_playback() -> str:
     """Silence all players but keep the Renardo runtime alive."""
     return str(TOOL_REGISTRY["stop_playback"].invoke({}))
+
+
+def save_code(code: str, name: str) -> str:
+    """Save code with the save_track tool (outputs/<name>.py); returns 'OK: ...' or 'ERROR: ...'."""
+    return str(TOOL_REGISTRY["save_track"].invoke({"code": code, "name": name}))
 
 
 def shutdown() -> None:

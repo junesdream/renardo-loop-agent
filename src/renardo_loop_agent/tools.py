@@ -29,7 +29,7 @@ from renardo_loop_agent.sound_library import (
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-TRACKS_DIR = PROJECT_ROOT / "data" / "tracks"
+TRACKS_DIR = PROJECT_ROOT / "outputs"  # Created on first save; git-ignored
 
 MAX_NAME_CHARS = 50
 DEFAULT_TRACK_NAME = "track"
@@ -286,7 +286,7 @@ def stop_playback_tool() -> str:
 
 @_safe
 def save_track_tool(code: str, name: str) -> str:
-    """Validate, then write the code to data/tracks/<name>.py without overwriting."""
+    """Validate, then write the code to outputs/<name>.py without overwriting."""
     blocked = _guard_error(code)
     if blocked:
         return blocked
@@ -371,7 +371,7 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
         func=save_track_tool,
         name="save_track",
         description=(
-            "Validate and save Renardo code as a track file in data/tracks under a short name. "
+            "Validate and save Renardo code as a track file in the outputs folder under a short name. "
             "Never overwrites: an existing name gets a _2, _3 ... suffix. Returns the saved path "
             "or 'ERROR: ...'."
         ),

@@ -233,3 +233,25 @@ All decisions made by me, 2026-11-10.
 - Finding: in `detailed` mode the model sometimes explains facts wrongly (`dur=1/4` called a quarter note, it is a sixteenth). This goes into the evaluation.
 - Result: 284 tests passed. CLI test: parameters explained, `Next idea:` shown, 0 Renardo errors.
 
+## Step 24: Streamlit UI
+
+**What**
+- `app.py`: sidebar with settings (model, temperature, explanation), toggles for the 3 LLM tools + "Play sound", buttons New session, Stop, Save (`outputs/`, gitignored) and Download .py. Main area: chat, live "Agent is working..." status with tool calls, proposal card (explanation, next idea, code, Play / Copy / Reject), feedback phase with "Try next idea" and Done.
+- All agent logic goes through `session.py` (new helpers `start_input`, `save_code`). Settings apply to the next session, with a hint when they change.
+- `save_track` now writes to `outputs/` instead of `data/tracks/`.
+- The broad `except` in the UI logs the error (`logger.exception`) and shows it instead of crashing the page.
+- Smoke tests with `streamlit.testing.v1.AppTest` and a fake session layer.
+
+**Why**
+- The task requires an intuitive Streamlit UI for all functions.
+- One graph for CLI and UI: the HITL loop exists only once.
+- `stop_playback` and `save_track` were never used by the graph; now they are sidebar buttons.
+
+**Alternative**
+- Rebuild the graph live when settings change: not possible, the graph is built with these values.
+- Keep the chat input open during a proposal: two possible actions at once would be confusing.
+
+**Learned**
+- Streamlit reruns the whole script on every click, so graph, thread and payload must live in `st.session_state` (like `useState` in React).
+- A manual test with real sound found problems that mocked tests cannot find: Reject only works before listening, Reject does not create a new proposal, no replay after Stop, long code lines are cut off. These are fixed in Step 25.
+- Result: 295 tests passed, UI test with SuperCollider passed (play, feedback, save, download, stop, settings hint, done).

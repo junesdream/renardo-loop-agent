@@ -49,6 +49,12 @@ def get_settings() -> Settings:
     )
 
 
+def default_chat_model() -> str:
+    """CHAT_MODEL from .env / the environment, or the default; needs no API key."""
+    load_dotenv()
+    return _env_or_default("CHAT_MODEL", DEFAULT_CHAT_MODEL)
+
+
 def get_chat_model(
     model: str | None = None,
     temperature: float = 0.7,

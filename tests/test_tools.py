@@ -51,8 +51,8 @@ def fake_runner() -> FakeRunner:
 
 @pytest.fixture
 def tracks_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the tracks folder at tmp_path/data/tracks."""
-    folder = tmp_path / "data" / "tracks"
+    """Point the tracks folder at tmp_path/outputs."""
+    folder = tmp_path / "outputs"
     monkeypatch.setattr(tools, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(tools, "TRACKS_DIR", folder)
     return folder
@@ -214,7 +214,7 @@ def test_stop_playback_when_not_running(fake_runner: FakeRunner) -> None:
 
 def test_save_track_writes_file(tracks_dir: Path) -> None:
     out = run("save_track", code=GOOD_CODE, name="My Track")
-    assert out == "OK: saved to data/tracks/my_track.py"
+    assert out == "OK: saved to outputs/my_track.py"
     assert (tracks_dir / "my_track.py").read_text(encoding="utf-8") == GOOD_CODE + "\n"
 
 
@@ -222,9 +222,9 @@ def test_save_track_never_overwrites(tracks_dir: Path) -> None:
     first = run("save_track", code=GOOD_CODE, name="loop")
     second = run("save_track", code="b1 >> bass([0, 3])", name="loop")
     third = run("save_track", code=GOOD_CODE, name="loop")
-    assert first.endswith("data/tracks/loop.py")
-    assert second.endswith("data/tracks/loop_2.py")
-    assert third.endswith("data/tracks/loop_3.py")
+    assert first.endswith("outputs/loop.py")
+    assert second.endswith("outputs/loop_2.py")
+    assert third.endswith("outputs/loop_3.py")
     assert (tracks_dir / "loop.py").read_text(encoding="utf-8") == GOOD_CODE + "\n"
 
 
@@ -236,7 +236,7 @@ def test_save_track_refuses_blocked_code(tracks_dir: Path) -> None:
 
 def test_save_track_path_traversal_stays_inside(tracks_dir: Path, tmp_path: Path) -> None:
     out = run("save_track", code=GOOD_CODE, name="../../x")
-    assert out == "OK: saved to data/tracks/x.py"
+    assert out == "OK: saved to outputs/x.py"
     assert (tracks_dir / "x.py").exists()
     assert not (tmp_path / "x.py").exists()
 
