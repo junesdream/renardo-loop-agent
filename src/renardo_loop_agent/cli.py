@@ -6,26 +6,28 @@ Run with: uv run python -m renardo_loop_agent.cli [--no-play]
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
-import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from langchain_core.messages import AIMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
-from renardo_loop_agent.graph import REPLY_TOOL_NAME, build_graph, initial_state
+from renardo_loop_agent.graph import initial_state
 from renardo_loop_agent.llm import LLMConfigError
-from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
-
-RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
-ARGS_CHARS = 120
-RESULT_CHARS = 200
-DONE_WORDS = {"done"}
+from renardo_loop_agent.session import (
+    RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
+    Event,
+    confirm_value,
+    create_session,
+    feedback_value,
+    final_state,
+    run_until_interrupt,
+    shorten,  # noqa: F401  (re-exported for backwards compatibility)
+    shutdown,
+    stop_playback,
+)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -41,12 +43,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def shorten(text: str, limit: int) -> str:
-    """One line, at most `limit` characters."""
-    flat = " ".join(str(text).split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
-
-
 def ask(prompt: str) -> str:
     """Ask until the user types something non-empty."""
     while True:
@@ -55,33 +51,16 @@ def ask(prompt: str) -> str:
             return answer
 
 
-def print_update(node: str, update: dict[str, Any] | None) -> None:
-    """Print tool calls, tool results and errors from one graph step."""
-    if not update:
-        return
-    for message in update.get("messages", []):
-        if isinstance(message, AIMessage):
-            for call in message.tool_calls:
-                if call["name"] == REPLY_TOOL_NAME:
-                    continue  # The reply itself is printed below
-                args = json.dumps(call["args"], ensure_ascii=False)
-                print(f"→ {call['name']}({shorten(args, ARGS_CHARS)})")
-        elif isinstance(message, ToolMessage) and node == "tools":
-            print(f"  ← {shorten(str(message.content), RESULT_CHARS)}")
-    if node == "reply" and update.get("reply"):
-        print(f"\n{update['reply']}\n")
-    if update.get("last_error") and node in {"validate", "play", "remind"}:
-        print(f"  ✗ {node}: {shorten(update['last_error'], RESULT_CHARS)}")
-
-
-def run_until_interrupt(graph: Any, graph_input: Any, config: dict[str, Any]) -> dict[str, Any] | None:
-    """Stream the graph; return the interrupt payload, or None when the graph has ended."""
-    for chunk in graph.stream(graph_input, config, stream_mode="updates"):
-        for node, update in chunk.items():
-            if node == "__interrupt__":
-                return update[0].value
-            print_update(node, update)
-    return None
+def print_event(event: Event) -> None:
+    """Print one event in the terminal format."""
+    if event.kind == "tool_call":
+        print(f"→ {event.text}")
+    elif event.kind == "tool_result":
+        print(f"  ← {event.text}")
+    elif event.kind == "reply":
+        print(f"\n{event.text}\n")
+    elif event.kind == "error":
+        print(f"  ✗ {event.node}: {event.text}")
 
 
 def answer_confirm(payload: dict[str, Any]) -> dict[str, Any]:
@@ -99,16 +78,13 @@ def answer_confirm(payload: dict[str, Any]) -> dict[str, Any]:
         pass
     decision = choices[key]
     if decision == "reject":
-        return {"decision": "reject", "comment": input("Short comment: ").strip()}
-    return {"decision": decision}
+        return confirm_value("reject", input("Short comment: "))
+    return confirm_value(decision)
 
 
 def answer_feedback() -> dict[str, Any]:
     """Return the resume value for the feedback interrupt."""
-    text = ask("Feedback (or 'done'): ")
-    if text.lower() in DONE_WORDS:
-        return {"done": True}
-    return {"feedback": text}
+    return feedback_value(ask("Feedback (or 'done'): "))
 
 
 def answer(payload: dict[str, Any]) -> dict[str, Any]:
@@ -134,19 +110,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.ERROR)
 
-    enabled = None if args.play else set(TOOL_REGISTRY) - {"play_code"}
     try:
-        graph = build_graph(enabled_tools=enabled, checkpointer=InMemorySaver())
+        session = create_session(play_enabled=args.play)
     except LLMConfigError as exc:
         print(exc, file=sys.stderr)
         return 1
 
-    config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": RECURSION_LIMIT}
     try:
         graph_input: Any = initial_state(ask("What should we build? "), play_enabled=args.play)
-        while (payload := run_until_interrupt(graph, graph_input, config)) is not None:
+        while True:
+            _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+            if payload is None:
+                break
             graph_input = Command(resume=answer(payload))
-        state = graph.get_state(config).values
+        state = final_state(session)
         print_result(state)
         return 0 if state.get("status") == "done" else 1
     except GraphRecursionError:
@@ -154,12 +131,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     except (KeyboardInterrupt, EOFError):
         print("\nStopping …")
-        print(TOOL_REGISTRY["stop_playback"].invoke({}))
+        print(stop_playback())
         return 130
     finally:
-        runner = runner_provider.peek()
-        if runner is not None and runner.is_running:
-            runner.stop()
+        shutdown()
 
 
 if __name__ == "__main__":

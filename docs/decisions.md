@@ -191,3 +191,22 @@ All decisions made by me, 2026-11-10.
 - Limitations: the guard also blocks a plain bit shift like `x >> 2`. The player rule only holds while `core.INSTANCIATE_FOXDOT_PLAYERS` is on (default: True). The LLM places rhythm positions inaccurately ("clap on beat 2" ended up on the 7th sixteenth), which goes into the evaluation.
 - Result: 239 tests passed. CLI test: percussion found, acid filter hits on the first search, 0 Renardo errors, 0 retries.
 
+## Step 22: Shared session module for CLI and UI
+
+**What**
+- New `session.py` without `print`/`input`: `create_session()`, `run_until_interrupt()` (returns events + interrupt payload, optional `on_event` callback), `format_events()`, resume builders (`confirm_value/confirm_resume`, `feedback_value/feedback_resume`), `final_state()`, `stop_playback()`, `shutdown()`.
+- `cli.py` now only does argument parsing, `input()` and `print()`. The output format is unchanged.
+
+**Why**
+- The Streamlit UI must drive the same graph as the CLI. Without a shared module, the HITL loop, the event parsing and the resume values would exist twice.
+- Pure functions (no terminal I/O) can be tested without mocking `input()`.
+
+**Alternative**
+- Copy the CLI logic into the UI: faster, but two versions would drift apart.
+- A generator instead of a list for the events: more flexible, but harder to test. The `on_event` callback gives live output without it.
+
+**Learned**
+- Separating I/O from logic before building a second front end saves rework.
+- The analysis found two gaps: there is no persona setting yet (the plan lists personas under Prompt Engineering), and `stop_playback`/`save_track` are never used by the graph. Both will be solved in the UI steps.
+- Result: 259 tests passed, CLI output identical.
+
