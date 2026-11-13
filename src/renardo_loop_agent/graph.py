@@ -159,8 +159,10 @@ def build_graph(
     chat_model: BaseChatModel | None = None,
     enabled_tools: set[str] | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
+    explanation: prompts.ExplanationLevel = "short",
 ) -> CompiledStateGraph:
     """Build and compile the agent graph (interrupts need a checkpointer; default in-memory)."""
+    system_prompt = prompts.build_system_prompt(explanation)  # Fails early on an unknown level
     model = chat_model if chat_model is not None else llm.get_chat_model()
     llm_tools: list[BaseTool] = [
         tool for tool in get_tools(enabled_tools) if tool.name in LLM_TOOL_NAMES
@@ -173,7 +175,7 @@ def build_graph(
     def agent(state: AgentState) -> dict[str, Any]:
         """Ask the LLM for the next step, with the current code and reply language as context."""
         system = SystemMessage(
-            content=f"{prompts.SYSTEM_PROMPT}\n{prompts.current_code_context(state.get('code', ''))}"
+            content=f"{system_prompt}\n{prompts.current_code_context(state.get('code', ''))}"
         )
         # Transient and last, so it outweighs the English tool results; never stored in state.
         # A HumanMessage, because some providers only accept system text at the start.

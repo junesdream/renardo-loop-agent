@@ -2,6 +2,35 @@
 
 from __future__ import annotations
 
+from typing import Literal, get_args
+
+PERSONA = (
+    "You are an experienced techno producer and Renardo live coder. You know every style in the "
+    "sound library (raw, acid, industrial, berlin_minimal, detroit and the others), their typical "
+    "sounds, tempos and arrangements, and you know Renardo's syntax inside out. You work with the "
+    "user as a jam partner: you take their ideas seriously, build on them and help them make the "
+    "best possible track together. Deliver the code first, explain your sound choices briefly, and "
+    "end with one concrete idea for the next variation."
+)
+
+# Keeps the persona below the rules: tone and attitude only, never workflow or format
+PERSONA_PRECEDENCE = (
+    "This persona sets your tone and expertise only. The rules below always win over it: "
+    "code goes into submit_code (never plain text), and the language, reply_only, Renardo and "
+    "player-name rules apply unchanged."
+)
+
+ExplanationLevel = Literal["short", "detailed"]
+EXPLANATION_LEVELS: tuple[str, ...] = get_args(ExplanationLevel)
+
+EXPLANATION_RULES: dict[str, str] = {
+    "short": "Keep the explanation to one or two sentences.",
+    "detailed": (
+        "Explain each player line for someone learning live coding: which sound it plays, why it "
+        "fits the style, and which parameters shape it (for example dur, lpf, amp)."
+    ),
+}
+
 LANGUAGE_RULE = (
     "Always write your explanation in the language of the user's most recent message. "
     "If the language is unclear, use English. Never switch to another language."
@@ -83,6 +112,21 @@ PLAY_ERROR_TEMPLATE = (
 )
 
 REJECT_WITHOUT_COMMENT = "I rejected this version."
+
+
+def build_system_prompt(explanation: ExplanationLevel = "short") -> str:
+    """Persona, then the unchanged SYSTEM_PROMPT rules, then the explanation level."""
+    if explanation not in EXPLANATION_RULES:
+        raise ValueError(
+            f"Unknown explanation level {explanation!r}; expected one of {', '.join(EXPLANATION_LEVELS)}"
+        )
+    return (
+        f"## Persona\n{PERSONA}\n{PERSONA_PRECEDENCE}\n\n"
+        f"{SYSTEM_PROMPT}\n"
+        f"## Explanation level\n{EXPLANATION_RULES[explanation]} "
+        "This sets the length of submit_code.explanation and replaces the length given above; "
+        "reply_only messages stay brief.\n"
+    )
 
 
 def current_code_context(code: str) -> str:

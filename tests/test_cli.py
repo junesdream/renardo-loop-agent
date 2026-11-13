@@ -23,6 +23,19 @@ def test_no_play_flag() -> None:
     assert parse_args(["--no-play"]).play is False
 
 
+def test_explanation_default_is_short() -> None:
+    assert parse_args([]).explanation == "short"
+
+
+def test_explanation_detailed() -> None:
+    assert parse_args(["--explanation", "detailed"]).explanation == "detailed"
+
+
+def test_explanation_rejects_unknown_level() -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--explanation", "verbose"])
+
+
 def test_shorten() -> None:
     assert shorten("a\n  b", 10) == "a b"
     assert shorten("x" * 300, 200) == "x" * 199 + "…"

@@ -186,3 +186,10 @@ def test_run_until_interrupt_returns_none_when_ended() -> None:
     events, result = run_until_interrupt(session, None)
     assert result is None
     assert events == [Event("validate", "error", "bad code")]
+
+
+def test_create_session_passes_explanation(captured: dict[str, Any]) -> None:
+    create_session()
+    assert captured["build"]["explanation"] == "short"
+    create_session(explanation="detailed")
+    assert captured["build"]["explanation"] == "detailed"

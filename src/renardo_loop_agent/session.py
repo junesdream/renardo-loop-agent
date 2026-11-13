@@ -17,6 +17,7 @@ from langgraph.types import Command
 
 from renardo_loop_agent import llm
 from renardo_loop_agent.graph import DECISIONS, REPLY_TOOL_NAME, build_graph
+from renardo_loop_agent.prompts import ExplanationLevel
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
 
 RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
@@ -77,6 +78,7 @@ def create_session(
     model: str | None = None,
     temperature: float = 0.7,
     enabled_tools: set[str] | None = None,
+    explanation: ExplanationLevel = "short",
 ) -> Session:
     """Build a graph with its own in-memory checkpointer and a fresh thread_id.
 
@@ -86,7 +88,12 @@ def create_session(
         base = set(TOOL_REGISTRY) if enabled_tools is None else set(enabled_tools)
         enabled_tools = base - {"play_code"}
     chat_model = llm.get_chat_model(model=model, temperature=temperature)
-    graph = build_graph(enabled_tools=enabled_tools, chat_model=chat_model, checkpointer=InMemorySaver())
+    graph = build_graph(
+        enabled_tools=enabled_tools,
+        chat_model=chat_model,
+        checkpointer=InMemorySaver(),
+        explanation=explanation,
+    )
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": RECURSION_LIMIT}
     return Session(graph=graph, config=config)
 

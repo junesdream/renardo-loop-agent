@@ -28,11 +28,13 @@ from renardo_loop_agent.graph import (
     language_message,
 )
 from renardo_loop_agent.prompts import (
+    EXPLANATION_RULES,
     FIELD_LANGUAGE_RULE,
     LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
     REMINDER,
     SYSTEM_PROMPT,
+    build_system_prompt,
 )
 from renardo_loop_agent.rag.search import SoundHit
 from renardo_loop_agent.renardo_runner import RunResult
@@ -460,3 +462,26 @@ def test_reply_language_follows_user_and_keeps_on_short_text(fake_runner: FakeRu
 def test_system_prompt_contains_player_name_rule() -> None:
     assert "Player names have exactly 2 characters" in SYSTEM_PROMPT
     assert "sn1" in SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------- persona and explanation level
+
+
+@pytest.mark.parametrize("level", ["short", "detailed"])
+def test_build_graph_sends_explanation_level(level: str) -> None:
+    model = ScriptedModel(responses=[reply_only()])
+    start(model, explanation=level)
+    system = str(model.received[0][0].content)
+    assert system.startswith(build_system_prompt(level))  # type: ignore[arg-type]
+    assert EXPLANATION_RULES[level] in system
+
+
+def test_build_graph_default_explanation_is_short() -> None:
+    model = ScriptedModel(responses=[reply_only()])
+    start(model)
+    assert EXPLANATION_RULES["short"] in str(model.received[0][0].content)
+
+
+def test_build_graph_unknown_explanation_raises() -> None:
+    with pytest.raises(ValueError):
+        build_graph(chat_model=ScriptedModel(), explanation="verbose")  # type: ignore[arg-type]

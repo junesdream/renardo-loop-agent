@@ -1,6 +1,6 @@
 """Terminal front end for the co-composer agent.
 
-Run with: uv run python -m renardo_loop_agent.cli [--no-play]
+Run with: uv run python -m renardo_loop_agent.cli [--no-play] [--explanation {short,detailed}]
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from langgraph.types import Command
 
 from renardo_loop_agent.graph import initial_state
 from renardo_loop_agent.llm import LLMConfigError
+from renardo_loop_agent.prompts import EXPLANATION_LEVELS
 from renardo_loop_agent.session import (
     RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
     Event,
@@ -38,6 +39,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         dest="play",
         action="store_false",
         help="copy-only mode: never send code to Renardo",
+    )
+    parser.add_argument(
+        "--explanation",
+        choices=EXPLANATION_LEVELS,
+        default="short",
+        help="how much the agent explains its code (default: short)",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="show log messages")
     return parser.parse_args(argv)
@@ -111,7 +118,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO if args.verbose else logging.ERROR)
 
     try:
-        session = create_session(play_enabled=args.play)
+        session = create_session(play_enabled=args.play, explanation=args.explanation)
     except LLMConfigError as exc:
         print(exc, file=sys.stderr)
         return 1
