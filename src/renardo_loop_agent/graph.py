@@ -39,7 +39,8 @@ SUBMIT_TOOL_NAME = "submit_code"
 REPLY_TOOL_NAME = "reply_only"
 # Tools the LLM may call directly; play_code is never among them
 LLM_TOOL_NAMES = ("search_sounds", "search_docs", "validate_code")
-DECISIONS = ("play", "copy", "reject")
+# keep = accept code that was already previewed (played) in the UI; handled like copy
+DECISIONS = ("play", "copy", "keep", "reject")
 
 Status = Literal["running", "awaiting_confirmation", "awaiting_feedback", "done", "failed"]
 
@@ -95,7 +96,7 @@ submit_code_tool = StructuredTool.from_function(
     name=SUBMIT_TOOL_NAME,
     description=(
         "Submit the final code for this turn. The code must be the COMPLETE current loop "
-        "(all layers so far). The user then decides to play, copy or reject it. "
+        "(all layers so far). The user then decides to play, keep, copy or reject it. "
         "Always finish your turn with this tool."
     ),
     args_schema=SubmitCodeArgs,
@@ -274,7 +275,7 @@ def build_graph(
         }
 
     def hitl(state: AgentState) -> dict[str, Any]:
-        """Ask the user to play, copy or reject the validated code."""
+        """Ask the user to play, copy, keep or reject the validated code."""
         answer = interrupt(
             {
                 "type": "confirm",
@@ -293,7 +294,11 @@ def build_graph(
         comment = str(answer.get("comment") or "").strip()
         update: dict[str, Any] = {"decision": decision, "feedback": comment or None}
         if decision == "reject":
+            # Back to the agent for a new proposal, with a fresh attempt budget
             update["messages"] = [HumanMessage(content=comment or prompts.REJECT_WITHOUT_COMMENT)]
+            update["attempts"] = 0
+            update["last_error"] = None
+            update["status"] = "running"
             if comment:  # The comment is also a user message
                 update["reply_language"] = _next_language(state, comment)
         return update
@@ -353,7 +358,12 @@ def build_graph(
         return success
 
     def route_after_hitl(state: AgentState) -> str:
-        return "play" if state.get("decision") == "play" else "feedback"
+        decision = state.get("decision")
+        if decision == "play":
+            return "play"
+        if decision == "reject":
+            return "agent"  # New proposal
+        return "feedback"  # copy and keep: no (second) play
 
     def route_after_feedback(state: AgentState) -> str:
         return END if state.get("status") == "done" else "agent"
@@ -382,7 +392,7 @@ def build_graph(
     builder.add_conditional_edges(
         "validate", lambda s: route_retry(s, "hitl"), ["agent", "hitl", END]
     )
-    builder.add_conditional_edges("hitl", route_after_hitl, ["play", "feedback"])
+    builder.add_conditional_edges("hitl", route_after_hitl, ["play", "agent", "feedback"])
     builder.add_conditional_edges(
         "play", lambda s: route_retry(s, "feedback"), ["agent", "feedback", END]
     )

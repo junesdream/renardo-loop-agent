@@ -255,3 +255,23 @@ All decisions made by me, 2026-11-10.
 - Streamlit reruns the whole script on every click, so graph, thread and payload must live in `st.session_state` (like `useState` in React).
 - A manual test with real sound found problems that mocked tests cannot find: Reject only works before listening, Reject does not create a new proposal, no replay after Stop, long code lines are cut off. These are fixed in Step 25.
 - Result: 295 tests passed, UI test with SuperCollider passed (play, feedback, save, download, stop, settings hint, done).
+
+## Step 25: UI fixes – preview, keep/reject, play again, wrapped code
+
+**What**
+- Play is now a preview: it plays the code via `session.play_code` without resuming the graph. The card stays open and shows Keep / Reject.
+- New decision value `keep` (handled like `copy`: no second play, go to feedback).
+- Reject (with optional comment) routes back to the agent instead of feedback and resets `attempts`, so the agent makes a new proposal right away. This also changes the CLI.
+- "Play again" in the sidebar next to Stop (shown when playback is on, there is code and nothing is playing).
+- New session and a page reload stop playback first (`stop_playback`, only if a runtime already runs).
+- Code is wrapped everywhere: `st.code(..., wrap_lines=True)` in the card and in the chat history.
+- Per-card button keys (`play_{card}`, `keep_{card}`, …).
+- `testpaths = ["tests"]` in `pyproject.toml`.
+
+**Why**
+- Manual UI test: Reject was only possible before listening, Reject gave no new proposal, no replay after Stop, long lines were cut off.
+- Second UI test: after Reject → new card → Play, Keep could not be clicked; New session and page reload left the old loop playing.
+- pytest collected the saved track `outputs/hypnotic_test.py` because its name matches `*_test.py`.
+
+**Alternative**
+- Keep sends `copy`:

@@ -24,31 +24,60 @@ logger = logging.getLogger(__name__)
 
 LLM_TOOLS = ("search_sounds", "search_docs", "validate_code")
 FINISHED = {"done", "failed"}
-DECISION_LABELS = {"play": "▶ Play", "copy": "Copy", "reject": "Reject"}
+DECISION_LABELS = {"play": "▶ Play", "copy": "Copy", "keep": "Keep", "reject": "Reject"}
 
 
 # ---------------------------------------------------------------- state
 
 
 def init_state() -> None:
-    """Create all session_state keys on the first run."""
+    """Create all session_state keys on the first run of a browser session."""
+    if "session" not in st.session_state and agent.runtime_running():
+        agent.stop_playback()
     defaults: dict[str, Any] = {
         "session": None,  # agent.Session or None
         "payload": None,  # Pending interrupt payload or None
-        "messages": [],  # Chat history: {"role": "user"|"assistant", "text": str}
+        "messages": [],  # Chat history: {"role": "user"|"assistant", "text": str, "code"?: str}
         "status": None,  # Graph status after the last run
         "last_error": None,  # Error text for status "failed"
         "applied_settings": None,  # Settings the current session was built with
         "config_error": None,  # e.g. missing API key
         "card_id": 0,  # Changes per proposal, so the reject comment box starts empty
+        "preview": None,  # {"card": card_id, "result": play_code result} after ▶ Play on a card
+        "playing": False,  # True after a successful play, False after Stop / New session
+        "notice": None,  # Toast text to show after the next rerun
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
 
 
-def add_message(role: str, text: str) -> None:
-    st.session_state.messages.append({"role": role, "text": text})
+def add_message(role: str, text: str, code: str | None = None) -> None:
+    """Append to the chat history; `code` is rendered with st.code below the text."""
+    message: dict[str, Any] = {"role": role, "text": text}
+    if code:
+        message["code"] = code
+    st.session_state.messages.append(message)
+
+
+def notify(text: str) -> None:
+    """Show a toast after the rerun that follows."""
+    st.session_state.notice = text
+
+
+def play(code: str) -> str:
+    """Play code through the session layer and remember whether it is playing."""
+    result = agent.play_code(code)
+    st.session_state.playing = not result.startswith("ERROR")
+    return result
+
+
+def current_preview() -> dict[str, Any] | None:
+    """The preview of the current card, if ▶ Play was pressed on it."""
+    preview = st.session_state.preview
+    if preview is not None and preview.get("card") == st.session_state.card_id:
+        return preview
+    return None
 
 
 def current_code() -> str:
@@ -80,6 +109,8 @@ def build_session(settings: dict[str, Any]) -> bool:
     st.session_state.payload = None
     st.session_state.status = None
     st.session_state.last_error = None
+    st.session_state.preview = None
+    st.session_state.playing = False
     return True
 
 
@@ -157,8 +188,7 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
     proposal = payload.get("explanation", "")
     if payload.get("next_idea"):
         proposal += f"\n\n*Next idea: {payload['next_idea']}*"
-    proposal += f"\n\n```python\n{payload.get('code', '')}\n```"
-    add_message("assistant", proposal.strip())
+    add_message("assistant", proposal.strip(), code=payload.get("code", ""))
     label = DECISION_LABELS[decision] + (f": {comment.strip()}" if comment.strip() else "")
     add_message("user", label)
     run_agent(agent.confirm_resume(decision, comment))
@@ -190,6 +220,10 @@ def sidebar() -> dict[str, Any]:
         }
 
         if st.button("New session", key="new_session", width="stretch"):
+            # Silence the old loop first; the shared Renardo runtime stays alive for the next one
+            if st.session_state.session is not None or st.session_state.playing:
+                notify(agent.stop_playback())
+            st.session_state.playing = False
             st.session_state.messages = []
             build_session(settings)
             st.rerun()
@@ -199,11 +233,22 @@ def sidebar() -> dict[str, Any]:
             st.info("Settings apply to the next session.")
 
         st.header("Playback")
+        code = current_code()
         if st.button("Stop", key="stop", width="stretch"):
-            st.toast(agent.stop_playback())
+            st.session_state.playing = False
+            notify(agent.stop_playback())
+            st.rerun()
+        play_allowed = bool(applied and applied["play_enabled"])
+        if (
+            play_allowed
+            and code
+            and not st.session_state.playing
+            and st.button("Play again", key="play_again", width="stretch")
+        ):
+            notify(play(code))
+            st.rerun()
 
         st.header("Track")
-        code = current_code()
         name = st.text_input("Track name", value="loop", key="track_name")
         if st.button("Save", key="save", disabled=not code, width="stretch"):
             result = agent.save_code(code, name)
@@ -227,26 +272,40 @@ def sidebar() -> dict[str, Any]:
 
 
 def code_card(payload: dict[str, Any]) -> None:
-    """The proposal waiting for play / copy / reject."""
+    """The proposal: ▶ Play previews it; then Keep / Reject. Without preview: Copy / Reject."""
+    preview = current_preview()
+    preview_error = preview is not None and str(preview["result"]).startswith("ERROR")
     with st.container(border=True):
         st.subheader("Proposal")
         if payload.get("explanation"):
             st.markdown(payload["explanation"])
         if payload.get("next_idea"):
             st.info(f"Next idea: {payload['next_idea']}")
-        st.code(payload.get("code", ""), language="python")
+        st.code(payload.get("code", ""), language="python", wrap_lines=True)
+        if preview_error:
+            st.error(f"Preview failed: {preview['result']}")
 
+        # A new key after the preview, so the box can start with the error text
+        suffix = "preview" if preview is not None else "new"
         comment = st.text_input(
             "Comment for Reject (optional)",
-            key=f"reject_comment_{st.session_state.card_id}",
+            value=f"Renardo error while playing: {preview['result']}" if preview_error else "",
+            key=f"reject_comment_{st.session_state.card_id}_{suffix}",
             placeholder="e.g. darker, less hi-hats",
         )
+        # Buttons are identified by key alone, so every card gets its own keys;
+        # otherwise the browser treats card 2's buttons as card 1's widgets
+        card = st.session_state.card_id
         columns = st.columns(3)
-        if payload.get("play_enabled") and columns[0].button("▶ Play", key="play", type="primary"):
-            decide(payload, "play")
-        if columns[1].button("Copy", key="copy", help="Accept without playing"):
-            decide(payload, "copy")
-        if columns[2].button("Reject", key="reject"):
+        if preview is None:
+            if payload.get("play_enabled") and columns[0].button("▶ Play", key=f"play_{card}", type="primary"):
+                st.session_state.preview = {"card": card, "result": play(payload["code"])}
+                st.rerun()  # Card stays; the graph is not resumed
+            if columns[1].button("Copy", key=f"copy_{card}", help="Accept without playing"):
+                decide(payload, "copy")
+        elif columns[0].button("Keep", key=f"keep_{card}", type="primary", help="Accept the previewed loop"):
+            decide(payload, "keep")
+        if columns[2].button("Reject", key=f"reject_{card}", help="The agent makes a new proposal"):
             decide(payload, "reject", comment)
 
 
@@ -266,17 +325,23 @@ def feedback_panel() -> None:
 def main() -> None:
     st.set_page_config(page_title="Renardo Loop Agent", page_icon="🎛️")
     init_state()
+    if st.session_state.notice:
+        st.toast(st.session_state.notice)
+        st.session_state.notice = None
     settings = sidebar()
 
     st.title("Renardo Loop Agent")
-    st.caption("Describe a techno loop; the agent writes Renardo code, you play, copy or reject it.")
+    st.caption("Describe a techno loop; the agent writes Renardo code, you preview, keep or reject it.")
 
     if st.session_state.config_error:
         st.error(f"Cannot start the agent: {st.session_state.config_error}")
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
-            st.markdown(message["text"])
+            if message["text"]:
+                st.markdown(message["text"])
+            if message.get("code"):
+                st.code(message["code"], language="python", wrap_lines=True)
 
     payload = st.session_state.payload
     confirm_pending = payload is not None and payload.get("type") == "confirm"

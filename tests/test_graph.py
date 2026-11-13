@@ -23,6 +23,7 @@ from pydantic import Field
 
 from renardo_loop_agent import tools
 from renardo_loop_agent.graph import (
+    DECISIONS,
     EXPLANATION_FIELD_TEXT,
     MAX_ATTEMPTS,
     NEXT_IDEA_FIELD_TEXT,
@@ -35,6 +36,7 @@ from renardo_loop_agent.prompts import (
     FIELD_LANGUAGE_RULE,
     LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
+    REJECT_WITHOUT_COMMENT,
     REMINDER,
     SYSTEM_PROMPT,
     build_system_prompt,
@@ -231,14 +233,65 @@ def test_play_disabled_is_treated_as_copy(fake_runner: FakeRunner) -> None:
     assert fake_runner.sent == []
 
 
-def test_reject_comment_becomes_user_message(fake_runner: FakeRunner) -> None:
+def test_keep_is_handled_like_copy(fake_runner: FakeRunner) -> None:
     model = ScriptedModel(responses=[submit()])
     graph, config, _ = start(model)
-    resume(graph, config, {"decision": "reject", "comment": "Too boring"})
+    result = resume(graph, config, {"decision": "keep"})
 
-    messages = graph.get_state(config).values["messages"]
-    assert isinstance(messages[-1], HumanMessage)
-    assert messages[-1].content == "Too boring"
+    assert interrupt_value(result) == {"type": "feedback"}
+    assert fake_runner.sent == []  # No second play: the UI already previewed it
+    assert graph.get_state(config).values["decision"] == "keep"
+
+
+def test_keep_is_a_valid_decision() -> None:
+    assert DECISIONS == ("play", "copy", "keep", "reject")
+
+
+def test_invalid_decision_raises(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start(model)
+    with pytest.raises(ValueError):
+        resume(graph, config, {"decision": "maybe"})
+
+
+SECOND_CODE = GOOD_CODE + "\nh1 >> play('-.-.', dur=1/2)"
+
+
+def test_reject_comment_leads_to_new_proposal(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE, explanation="Hats added.")])
+    graph, config, _ = start(model)
+    result = resume(graph, config, {"decision": "reject", "comment": "Too boring"})
+
+    # The agent ran again right away and stopped at a new confirm
+    payload = interrupt_value(result)
+    assert payload["type"] == "confirm"
+    assert payload["code"] == SECOND_CODE
+    assert len(model.received) == 2
+    user_messages = [m for m in model.received[-1] if isinstance(m, HumanMessage)]
+    # Last real user message (before the transient language instruction) is the comment
+    assert user_messages[-2].content == "Too boring"
+    assert fake_runner.sent == []
+
+
+def test_reject_without_comment_uses_default_text(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE)])
+    graph, config, _ = start(model)
+    resume(graph, config, {"decision": "reject"})
+
+    user_messages = [m for m in model.received[-1] if isinstance(m, HumanMessage)]
+    assert user_messages[-2].content == REJECT_WITHOUT_COMMENT
+
+
+def test_reject_resets_attempts(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit(BAD_CODE), submit(), submit(SECOND_CODE)])
+    graph, config, _ = start(model)
+    assert graph.get_state(config).values["attempts"] == 1
+
+    result = resume(graph, config, {"decision": "reject", "comment": "Different groove"})
+    assert interrupt_value(result)["code"] == SECOND_CODE
+    state = graph.get_state(config).values
+    assert state["attempts"] == 0
+    assert state["status"] == "awaiting_confirmation"
 
 
 def test_feedback_resets_attempts_and_goes_back_to_agent(fake_runner: FakeRunner) -> None:

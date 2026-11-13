@@ -131,7 +131,7 @@ def run_until_interrupt(
 
 
 def confirm_value(decision: str, comment: str | None = None) -> dict[str, Any]:
-    """Resume value for the confirm interrupt (play / copy / reject with comment)."""
+    """Resume value for the confirm interrupt (play / copy / keep / reject with comment)."""
     if decision not in DECISIONS:
         raise ValueError(f"Invalid decision {decision!r}; expected one of {', '.join(DECISIONS)}")
     if decision == "reject":
@@ -168,6 +168,17 @@ def final_state(session: Session) -> dict[str, Any]:
         "code": values.get("code", ""),
         "next_idea": values.get("next_idea", ""),
     }
+
+
+def play_code(code: str) -> str:
+    """Play code directly (UI preview / play again); returns 'OK: ...' or 'ERROR: ...'."""
+    return str(TOOL_REGISTRY["play_code"].invoke({"code": code}))
+
+
+def runtime_running() -> bool:
+    """True if a Renardo runtime already runs (never creates one)."""
+    runner = runner_provider.peek()
+    return runner is not None and bool(runner.is_running)
 
 
 def stop_playback() -> str:

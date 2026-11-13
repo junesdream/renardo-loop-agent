@@ -63,7 +63,7 @@ def test_format_events_empty_update() -> None:
 # ---------------------------------------------------------------- resume values
 
 
-@pytest.mark.parametrize("decision", ["play", "copy"])
+@pytest.mark.parametrize("decision", ["play", "copy", "keep"])
 def test_confirm_resume_play_copy(decision: str) -> None:
     command = confirm_resume(decision)
     assert isinstance(command, Command)
@@ -215,3 +215,36 @@ def test_final_state_contains_next_idea() -> None:
         "code": 'k1 >> play("x...")',
         "next_idea": "Add a bass.",
     }
+
+
+
+# ---------------------------------------------------------------- play_code
+
+
+def test_play_code_calls_the_play_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def invoke(args: dict[str, Any]) -> str:
+        sent.append(args)
+        return "OK: code is playing."
+
+    monkeypatch.setitem(session_mod.TOOL_REGISTRY, "play_code", SimpleNamespace(invoke=invoke))
+    assert session_mod.play_code('k1 >> play("x...")') == "OK: code is playing."
+    assert sent == [{"code": 'k1 >> play("x...")'}]
+
+
+
+# ---------------------------------------------------------------- runtime_running
+
+
+def test_runtime_running_never_creates_a_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = session_mod.runner_provider
+    monkeypatch.setattr(provider, "_runner", None)
+    assert session_mod.runtime_running() is False
+    assert provider.peek() is None  # Still no runner
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_runtime_running_reports_existing_runner(monkeypatch: pytest.MonkeyPatch, running: bool) -> None:
+    monkeypatch.setattr(session_mod.runner_provider, "_runner", SimpleNamespace(is_running=running))
+    assert session_mod.runtime_running() is running

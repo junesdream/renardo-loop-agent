@@ -37,11 +37,17 @@ class FakeAgent:
         self.results: list[tuple[list[Event], dict[str, Any] | None, dict[str, Any]]] = []
         self.state: dict[str, Any] = {"status": "running", "last_error": None, "code": "", "next_idea": ""}
         self.config_error = False
+        self.played: list[str] = []
+        self.play_result = "OK: code is playing."
+        self.stops = 0
+        self.log: list[str] = []  # Order of create_session / stop_playback calls
+        self.runtime = False  # Whether a Renardo runtime "exists"
 
     def create_session(self, **kwargs: Any) -> Any:
         if self.config_error:
             raise LLMConfigError("OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your key.")
         self.created.append(kwargs)
+        self.log.append("create")
         return SimpleNamespace(graph=None, config={"configurable": {"thread_id": "fake"}})
 
     def start_input(self, text: str, play_enabled: bool = True) -> dict[str, Any]:
@@ -59,6 +65,18 @@ class FakeAgent:
     def final_state(self, session: Any) -> dict[str, Any]:
         return dict(self.state)
 
+    def play_code(self, code: str) -> str:
+        self.played.append(code)
+        return self.play_result
+
+    def runtime_running(self) -> bool:
+        return self.runtime
+
+    def stop_playback(self) -> str:
+        self.stops += 1
+        self.log.append("stop")
+        return "OK: playback stopped."
+
     def queue(self, payload: dict[str, Any] | None, events: list[Event] | None = None, **state: Any) -> None:
         """Script the result of the next run_until_interrupt call."""
         self.results.append((events or [], payload, state))
@@ -68,9 +86,16 @@ class FakeAgent:
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
     """Patch the session layer; confirm_resume / feedback_resume stay real."""
     agent = FakeAgent()
-    for name in ("create_session", "start_input", "run_until_interrupt", "final_state"):
+    for name in (
+        "create_session",
+        "start_input",
+        "run_until_interrupt",
+        "final_state",
+        "play_code",
+        "stop_playback",
+        "runtime_running",
+    ):
         monkeypatch.setattr(session_mod, name, getattr(agent, name))
-    monkeypatch.setattr(session_mod, "stop_playback", lambda: "OK: playback stopped.")
     monkeypatch.setattr(session_mod, "save_code", lambda code, name: f"OK: saved to outputs/{name}.py")
     return agent
 
@@ -103,6 +128,26 @@ def at_code_card(fake: FakeAgent) -> AppTest:
 
 def last_resume(fake: FakeAgent) -> Any:
     return fake.inputs[-1].resume
+
+
+CARD_BUTTONS = ("play", "copy", "keep", "reject")
+
+
+def base_key(key: str) -> str:
+    """Card buttons have per-card keys like 'keep_3'; map them back to 'keep'."""
+    name, _, suffix = key.rpartition("_")
+    return name if name in CARD_BUTTONS and suffix.isdigit() else key
+
+
+def button_keys(at: AppTest) -> set[str]:
+    return {base_key(button.key) for button in at.button if button.key}
+
+
+def card_button(at: AppTest, name: str) -> Any:
+    """The card button `name` of the card currently shown."""
+    matches = [b for b in at.button if b.key and base_key(b.key) == name and b.key != name]
+    assert len(matches) == 1, f"expected one {name!r} card button, found {[b.key for b in matches]}"
+    return matches[0]
 
 
 # ---------------------------------------------------------------- layout
@@ -149,7 +194,7 @@ def test_prompt_shows_code_card_with_next_idea(fake: FakeAgent) -> None:
     assert fake.inputs[0] == {"text": "Make a raw techno kick", "play_enabled": True}
     assert at.code[0].value == CODE
     assert any(info.value == f"Next idea: {IDEA}" for info in at.info)
-    assert at.button(key="play") is not None
+    assert card_button(at, "play") is not None
     assert not at.button(key="save").disabled  # Now there is code
 
 
@@ -162,18 +207,19 @@ def test_chat_input_disabled_while_code_card_pending(fake: FakeAgent) -> None:
     assert at.chat_input[0].disabled
 
     fake.queue(FEEDBACK, status="awaiting_feedback")
-    at.button(key="copy").click().run()
+    card_button(at, "copy").click().run()
     assert not at.chat_input[0].disabled
 
 
 def test_copy_resumes_with_copy(fake: FakeAgent) -> None:
     at = at_code_card(fake)
     fake.queue(FEEDBACK, status="awaiting_feedback")
-    at.button(key="copy").click().run()
+    card_button(at, "copy").click().run()
 
     assert not at.exception
     assert last_resume(fake) == {"decision": "copy"}
-    assert not at.code  # The card is gone
+    assert "copy" not in button_keys(at)  # The card is gone
+    assert [c.value for c in at.code] == [CODE]  # Only the decided proposal in the history
     assert any("Give feedback in the chat" in caption.value for caption in at.caption)
 
 
@@ -182,7 +228,7 @@ def test_reject_resumes_with_comment(fake: FakeAgent) -> None:
     comment_box = next(w for w in at.text_input if (w.key or "").startswith("reject_comment"))
     comment_box.set_value("darker please")
     fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
-    at.button(key="reject").click().run()
+    card_button(at, "reject").click().run()
 
     assert not at.exception
     assert last_resume(fake) == {"decision": "reject", "comment": "darker please"}
@@ -194,7 +240,7 @@ def test_reject_resumes_with_comment(fake: FakeAgent) -> None:
 def test_feedback_text_resumes_with_feedback(fake: FakeAgent) -> None:
     at = at_code_card(fake)
     fake.queue(FEEDBACK, status="awaiting_feedback")
-    at.button(key="copy").click().run()
+    card_button(at, "copy").click().run()
 
     fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
     send(at, "add a bass")
@@ -205,7 +251,7 @@ def test_feedback_text_resumes_with_feedback(fake: FakeAgent) -> None:
 def test_try_next_idea_sends_idea_as_feedback(fake: FakeAgent) -> None:
     at = at_code_card(fake)
     fake.queue(FEEDBACK, status="awaiting_feedback")
-    at.button(key="copy").click().run()
+    card_button(at, "copy").click().run()
 
     fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
     at.button(key="try_next_idea").click().run()
@@ -215,7 +261,7 @@ def test_try_next_idea_sends_idea_as_feedback(fake: FakeAgent) -> None:
 def test_done_ends_session(fake: FakeAgent) -> None:
     at = at_code_card(fake)
     fake.queue(FEEDBACK, status="awaiting_feedback")
-    at.button(key="copy").click().run()
+    card_button(at, "copy").click().run()
 
     fake.queue(None, status="done")
     at.button(key="done").click().run()
@@ -243,3 +289,202 @@ def test_missing_api_key_shows_error(fake: FakeAgent) -> None:
     assert not at.exception
     assert any("OPENROUTER_API_KEY" in error.value for error in at.error)
     assert fake.inputs == []  # The agent never ran
+
+
+
+# ---------------------------------------------------------------- D: wrapped code
+
+
+def test_code_card_wraps_long_lines(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    assert at.code[0].proto.wrap_lines is True
+
+
+# ---------------------------------------------------------------- B: reject -> new proposal
+
+
+def test_reject_leads_to_new_code_card(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    new_code = CODE + "\nh1 >> play('-.-.')"
+    fake.queue({**CONFIRM, "code": new_code}, status="awaiting_confirmation", code=new_code)
+    card_button(at, "reject").click().run()
+
+    assert not at.exception
+    assert last_resume(fake) == {"decision": "reject", "comment": ""}
+    assert at.code[-1].value == new_code  # A new proposal (the card comes after the history)
+    assert at.chat_input[0].disabled
+    assert "try_next_idea" not in button_keys(at)
+
+
+# ---------------------------------------------------------------- A: play = preview, then keep / reject
+
+
+def test_play_previews_without_resuming(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    runs_before = len(fake.inputs)
+    card_button(at, "play").click().run()
+
+    assert not at.exception
+    assert fake.played == [CODE]
+    assert len(fake.inputs) == runs_before  # The graph was not resumed
+    assert at.code[0].value == CODE  # The card is still there
+    keys = button_keys(at)
+    assert {"keep", "reject"} <= keys
+    assert "play" not in keys and "copy" not in keys
+
+
+def test_keep_resumes_with_keep(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+
+    assert not at.exception
+    assert last_resume(fake) == {"decision": "keep"}
+    assert fake.played == [CODE]  # Played once, during the preview
+
+
+def test_reject_after_preview(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    card_button(at, "reject").click().run()
+    assert last_resume(fake) == {"decision": "reject", "comment": ""}
+
+
+def test_preview_error_is_shown_and_prefills_comment(fake: FakeAgent) -> None:
+    fake.play_result = "ERROR: Renardo reported an error: NameError"
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+
+    assert not at.exception
+    assert any("NameError" in error.value for error in at.error)
+    comment_box = next(w for w in at.text_input if (w.key or "").startswith("reject_comment"))
+    assert "NameError" in comment_box.value
+
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    card_button(at, "reject").click().run()
+    assert "NameError" in last_resume(fake)["comment"]
+
+
+# ---------------------------------------------------------------- C: play again after stop
+
+
+def test_play_again_after_stop(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    assert "play_again" not in button_keys(at)  # Already playing
+
+    at.button(key="stop").click().run()
+    assert fake.stops == 1
+    assert "play_again" in button_keys(at)
+
+    at.button(key="play_again").click().run()
+    assert not at.exception
+    assert fake.played == [CODE, CODE]
+    assert "play_again" not in button_keys(at)
+
+
+def test_play_again_hidden_without_code(fake: FakeAgent) -> None:
+    at = start_app()
+    at.button(key="new_session").click().run()
+    assert "play_again" not in button_keys(at)
+
+
+def test_play_again_hidden_when_play_is_off(fake: FakeAgent) -> None:
+    at = start_app()
+    at.toggle(key="play_enabled").set_value(False)
+    at.button(key="new_session").click().run()
+    fake.queue({**CONFIRM, "play_enabled": False}, status="awaiting_confirmation", code=CODE)
+    send(at, "Make a kick")
+
+    assert "play" not in button_keys(at)
+    assert "play_again" not in button_keys(at)
+
+
+
+# ---------------------------------------------------------------- bug fixes from the manual test
+
+
+def test_new_session_stops_playback_first(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    assert at.session_state.playing is True
+
+    at.button(key="new_session").click().run()
+
+    assert not at.exception
+    assert fake.stops == 1
+    assert fake.log[-2:] == ["stop", "create"]  # Stop before the new session is built
+    assert at.session_state.playing is False
+    assert at.session_state.messages == []
+
+
+def test_new_session_without_session_does_not_stop(fake: FakeAgent) -> None:
+    at = start_app()
+    at.button(key="new_session").click().run()
+    assert fake.stops == 0
+
+
+def test_preview_keep_works_on_card_after_reject(fake: FakeAgent) -> None:
+    """card 1 -> Play -> Reject with comment -> card 2 -> Play -> Keep / Reject -> Keep."""
+    at = at_code_card(fake)
+    first_play = card_button(at, "play").key
+    card_button(at, "play").click().run()
+    assert {"keep", "reject"} <= button_keys(at)
+
+    comment_box = next(w for w in at.text_input if (w.key or "").startswith("reject_comment"))
+    comment_box.set_value("darker please")
+    code2 = CODE + "\nh1 >> play('-.-.')"
+    fake.queue({**CONFIRM, "code": code2}, status="awaiting_confirmation", code=code2)
+    card_button(at, "reject").click().run()
+    assert last_resume(fake) == {"decision": "reject", "comment": "darker please"}
+
+    # Card 2: fresh buttons with their own keys
+    assert at.code[-1].value == code2
+    assert {"play", "copy", "reject"} <= button_keys(at)
+    assert card_button(at, "play").key != first_play
+
+    card_button(at, "play").click().run()
+    assert not at.exception
+    assert fake.played == [CODE, code2]
+    keys = button_keys(at)
+    assert {"keep", "reject"} <= keys
+    assert "play" not in keys and "copy" not in keys
+
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+    assert last_resume(fake) == {"decision": "keep"}
+
+
+
+# ---------------------------------------------------------------- page reload and history
+
+
+def test_first_run_stops_running_runtime(fake: FakeAgent) -> None:
+    fake.runtime = True  # A loop from a previous page is still playing
+    at = start_app()
+    assert fake.stops == 1
+
+    at.run()  # Later reruns of the same browser session do not stop again
+    assert fake.stops == 1
+
+
+def test_first_run_without_runtime_does_not_stop(fake: FakeAgent) -> None:
+    start_app()
+    assert fake.stops == 0
+
+
+def test_history_renders_decided_code_with_wrapped_lines(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+
+    assistant = [m for m in at.chat_message if m.name == "assistant"]
+    assert assistant, "the decided proposal is in the history"
+    history_code = assistant[-1].code
+    assert len(history_code) == 1
+    assert history_code[0].value == CODE
+    assert history_code[0].proto.wrap_lines is True
+    assert history_code[0].proto.language == "python"
+    assert "```" not in assistant[-1].markdown[0].value  # No Markdown code block any more
