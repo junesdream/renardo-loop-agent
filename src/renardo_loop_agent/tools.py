@@ -286,7 +286,10 @@ def search_sounds_tool(
         hint = "try without the style filter" if style else "try a different query or no instrument filter"
         return f"No sounds found for instrument={instrument}, style={style}; {hint}."
     return _to_json(
-        [hit.model_dump(include={"id", "style", "instrument", "bpm", "description", "code"}) for hit in hits]
+        [
+            hit.model_dump(include={"id", "style", "instrument", "bpm", "description", "code", "source"})
+            for hit in hits
+        ]
     )
 
 
@@ -368,7 +371,9 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "'techno' means no style filter because every sound is techno. Optional instrument "
             "filter: kick, bass, synth, hihat, percussion, pad, fx, full_loop (snare, clap and rim "
             "belong to 'percussion'). "
-            "Returns a JSON list with id, style, instrument, bpm, description and code: a random "
+            "Loops the user kept earlier are included and marked source 'user' (library snippets: "
+            "source 'library'); they show what this user liked. "
+            "Returns a JSON list with id, style, instrument, bpm, description, code and source: a random "
             "sample of the best matches, so repeated searches can return different snippets."
         ),
         args_schema=SearchSoundsArgs,

@@ -91,6 +91,7 @@ def test_search_sounds_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> 
             "bpm": 130,
             "description": "Squelchy line",
             "code": GOOD_CODE,
+            "source": "library",
         }
     ]
     assert " " not in out.split('"description"')[0]  # compact separators

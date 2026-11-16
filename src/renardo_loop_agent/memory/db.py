@@ -1,7 +1,7 @@
 """SQLite file location and connections for the long-term memory.
 
-One file holds both the LangGraph checkpoints (SqliteSaver tables) and the session index
-(sessions.py). The path comes from RENARDO_MEMORY_DB (environment or .env), so tests can point
+One file holds the LangGraph checkpoints (SqliteSaver tables), the long-term store of kept
+loops (SqliteStore, loops.py) and the session index (sessions.py). The path comes from RENARDO_MEMORY_DB (environment or .env), so tests can point
 it at tmp_path; the default is data/memory/checkpoints.sqlite (git-ignored).
 """
 
@@ -14,6 +14,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.store.sqlite import SqliteStore
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DB_ENV_VAR = "RENARDO_MEMORY_DB"
@@ -22,6 +23,7 @@ BUSY_TIMEOUT_S = 10.0  # Wait for the other connection (checkpointer vs. index) 
 
 _lock = threading.Lock()
 _checkpointers: dict[Path, SqliteSaver] = {}
+_stores: dict[Path, SqliteStore] = {}
 
 
 def db_path(path: str | Path | None = None) -> Path:
@@ -36,14 +38,19 @@ def db_path(path: str | Path | None = None) -> Path:
     return path if path.is_absolute() else PROJECT_ROOT / path  # Relative to the project, not the cwd
 
 
-def open_connection(path: str | Path | None = None) -> sqlite3.Connection:
+def open_connection(path: str | Path | None = None, autocommit: bool = False) -> sqlite3.Connection:
     """A new connection that may be used from Streamlit's script threads.
 
     check_same_thread=False is safe because every user guards its connection with a lock
-    (SqliteSaver has its own; sessions.py uses one per connection).
+    (SqliteSaver and SqliteStore have their own; sessions.py uses one per connection).
+    autocommit=True (isolation_level=None) is what SqliteStore expects: it runs BEGIN/COMMIT itself.
     """
     target = db_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if autocommit:
+        return sqlite3.connect(
+            str(target), check_same_thread=False, timeout=BUSY_TIMEOUT_S, isolation_level=None
+        )
     return sqlite3.connect(str(target), check_same_thread=False, timeout=BUSY_TIMEOUT_S)
 
 
@@ -57,3 +64,15 @@ def get_checkpointer(path: str | Path | None = None) -> SqliteSaver:
             saver.setup()
             _checkpointers[target] = saver
         return saver
+
+
+def get_store(path: str | Path | None = None) -> SqliteStore:
+    """One SqliteStore (long-term memory) per DB file and process, tables created once."""
+    target = db_path(path).resolve()
+    with _lock:
+        store = _stores.get(target)
+        if store is None:
+            store = SqliteStore(open_connection(target, autocommit=True))
+            store.setup()
+            _stores[target] = store
+        return store

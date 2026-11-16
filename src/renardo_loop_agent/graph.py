@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.language_models import BaseChatModel
@@ -13,6 +14,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
@@ -30,6 +32,7 @@ from renardo_loop_agent.language import (
     detect_language,
     language_instruction,
 )
+from renardo_loop_agent.memory import loops
 from renardo_loop_agent.tools import (
     TOOL_REGISTRY,
     get_tools,
@@ -189,8 +192,14 @@ def build_graph(
     enabled_tools: set[str] | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     explanation: prompts.ExplanationLevel = "short",
+    keep_loop: Callable[[dict[str, Any], str], Any] | None = None,
 ) -> CompiledStateGraph:
-    """Build and compile the agent graph (interrupts need a checkpointer; default in-memory)."""
+    """Build and compile the agent graph (interrupts need a checkpointer; default in-memory).
+
+    keep_loop(state, thread_id) runs when the user keeps a loop (default: remember it in the
+    long-term memory, memory/loops.py); it must not raise.
+    """
+    remember = keep_loop if keep_loop is not None else loops.remember_kept_loop
     system_prompt = prompts.build_system_prompt(explanation)  # Fails early on an unknown level
     model = chat_model if chat_model is not None else llm.get_chat_model()
     llm_tools: list[BaseTool] = [
@@ -288,7 +297,7 @@ def build_graph(
             "status": "awaiting_feedback",
         }
 
-    def hitl(state: AgentState) -> dict[str, Any]:
+    def hitl(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         """Ask the user to play, copy, keep or reject the validated code."""
         answer = interrupt(
             {
@@ -307,6 +316,14 @@ def build_graph(
 
         comment = str(answer.get("comment") or "").strip()
         update: dict[str, Any] = {"decision": decision, "feedback": comment or None}
+        if decision == "keep":
+            # Long-term memory: the agent learns from loops the user liked. state["code"] is
+            # only set after validation, so only safe code gets here. Never blocks Keep.
+            thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
+            try:
+                remember(dict(state), thread_id)
+            except Exception:  # A custom keep_loop that raises must not break Keep either
+                logger.exception("keep_loop failed for thread %s", thread_id)
         if decision == "reject":
             # Back to the agent for a new proposal, with a fresh attempt budget
             update["messages"] = [HumanMessage(content=comment or prompts.REJECT_WITHOUT_COMMENT)]

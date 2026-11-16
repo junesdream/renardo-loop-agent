@@ -1,4 +1,4 @@
-"""Semantic search over the 'sounds' and 'docs' Chroma collections."""
+"""Semantic search over the 'sounds', 'user_loops' and 'docs' Chroma collections."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from renardo_loop_agent.rag.indexer import (
     DEFAULT_CHROMA_PATH,
     DOCS_COLLECTION,
     SOUNDS_COLLECTION,
+    USER_LOOPS_COLLECTION,
     EmbedFn,
     get_client,
 )
@@ -22,6 +23,9 @@ from renardo_loop_agent.rag.indexer import (
 logger = logging.getLogger(__name__)
 
 MIN_K = 1
+SOURCE_LIBRARY = "library"  # Curated, auditioned snippets (data/sound_library.jsonl)
+SOURCE_USER = "user"  # Loops the user kept (memory/loops.py)
+USER_LOOP_INSTRUMENT = "full_loop"  # A kept loop has several layers: only found without a narrower filter
 MAX_K = 20
 INDEX_MISSING_MESSAGE = "RAG index not found. Run: uv run python -m renardo_loop_agent.rag.indexer"
 
@@ -40,6 +44,7 @@ class SoundHit(BaseModel):
     description: str
     code: str
     distance: float
+    source: str = SOURCE_LIBRARY  # "library" or "user"
 
 
 class DocHit(BaseModel):
@@ -60,7 +65,12 @@ def search_sounds(
     chroma_path: Path | None = None,
     embed_fn: EmbedFn = llm.embed_texts,
 ) -> list[SoundHit]:
-    """Return the k sound snippets closest to the query, optionally filtered."""
+    """Return the k sound snippets closest to the query, optionally filtered.
+
+    Merges the sound library with the loops the user kept ('user_loops', source "user"),
+    ordered by distance. User loops are full loops, so they only appear without an instrument
+    filter or with instrument="full_loop".
+    """
     conditions: list[dict[str, Any]] = []
     if style:
         conditions.append({"style": style})
@@ -72,19 +82,53 @@ def search_sounds(
     elif len(conditions) > 1:
         where = {"$and": conditions}
 
-    rows = _query(SOUNDS_COLLECTION, query, k, where, chroma_path, embed_fn)
-    return [
-        SoundHit(
-            id=str(meta.get("id", row_id)),
-            style=str(meta.get("style", "")),
-            instrument=str(meta.get("instrument", "")),
-            bpm=int(meta["bpm"]) if "bpm" in meta else None,
-            description=str(meta.get("description", "")),
-            code=str(meta.get("code", "")),
-            distance=distance,
-        )
-        for row_id, _document, meta, distance in rows
-    ]
+    embed_once = _memoized(embed_fn)  # One embedding call for both collections
+    rows = _query(SOUNDS_COLLECTION, query, k, where, chroma_path, embed_once)
+    hits = [_sound_hit(row, SOURCE_LIBRARY) for row in rows]
+    if instrument in (None, USER_LOOP_INSTRUMENT):
+        hits += _user_loop_hits(query, k, style, chroma_path, embed_once)
+        hits.sort(key=lambda hit: hit.distance)
+    return hits[:k]
+
+
+def _sound_hit(row: tuple[str, str, dict[str, Any], float], source: str) -> SoundHit:
+    """source comes from the collection, not the metadata: library snippets have their own
+    'source' field (where the snippet came from, e.g. 'own')."""
+    row_id, _document, meta, distance = row
+    return SoundHit(
+        id=str(meta.get("id", row_id)),
+        style=str(meta.get("style", "")),
+        instrument=str(meta.get("instrument", "")),
+        bpm=int(meta["bpm"]) if "bpm" in meta else None,
+        description=str(meta.get("description", "")),
+        code=str(meta.get("code", "")),
+        distance=distance,
+        source=source,
+    )
+
+
+def _user_loop_hits(
+    query: str, k: int, style: str | None, chroma_path: Path | None, embed_fn: EmbedFn
+) -> list[SoundHit]:
+    """Kept user loops for the query; none if the user has not kept any loop yet."""
+    try:
+        rows = _query(USER_LOOPS_COLLECTION, query, k, {"style": style} if style else None, chroma_path, embed_fn)
+    except RAGIndexError:
+        return []  # Collection is created on the first Keep
+    return [_sound_hit(row, SOURCE_USER) for row in rows]
+
+
+def _memoized(embed_fn: EmbedFn) -> EmbedFn:
+    """embed_fn that computes each list of texts only once."""
+    cache: dict[tuple[str, ...], list[list[float]]] = {}
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        key = tuple(texts)
+        if key not in cache:
+            cache[key] = embed_fn(texts)
+        return cache[key]
+
+    return embed
 
 
 def search_docs(

@@ -36,6 +36,8 @@ DEFAULT_AUDITION_PATH = PROJECT_ROOT / "data" / "audition_results.json"
 
 SOUNDS_COLLECTION = "sounds"
 DOCS_COLLECTION = "docs"
+# Loops the user kept (memory/loops.py); never recreated by build_index, so they survive reindexing
+USER_LOOPS_COLLECTION = "user_loops"
 COLLECTION_METADATA = {"hnsw:space": "cosine"}
 
 MAX_CHUNK_CHARS = 1500
