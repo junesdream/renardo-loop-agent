@@ -184,7 +184,8 @@ def test_keep_stores_the_loop_with_style_and_instruments(no_rag: None, user_loop
 
 @pytest.mark.parametrize("decision", ["copy", "reject"])
 def test_other_decisions_store_nothing(no_rag: None, decision: str) -> None:
-    model = ScriptedModel(responses=[submit(), submit()])
+    # A different second proposal: an identical one would be rejected as a repeat
+    model = ScriptedModel(responses=[submit(), submit(LOOP_CODE.replace("dur=1)", "dur=1/2)"))])
     graph, config = run_to_card(model)
     resume(graph, config, {"decision": decision})
     assert loops.list_kept_loops() == []

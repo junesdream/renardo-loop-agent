@@ -12,6 +12,7 @@ from streamlit.testing.v1 import AppTest
 from renardo_loop_agent import session as session_mod
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.memory.sessions import SessionInfo
+from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.session import Event, RestoredSession
 
 APP = str(Path(__file__).resolve().parents[1] / "src" / "renardo_loop_agent" / "app.py")
@@ -45,6 +46,9 @@ class FakeAgent:
         self.runtime = False  # Whether a Renardo runtime "exists"
         self.sessions: list[SessionInfo] = []  # What list_sessions returns
         self.restored: dict[str, RestoredSession] = {}  # restore_session result per thread_id
+        self.taste = TasteProfile()  # What taste_profile returns
+        self.cleared = 0  # clear_memory calls
+        self.deleted: list[str] = []  # delete_session calls
 
     def create_session(self, **kwargs: Any) -> Any:
         if self.config_error:
@@ -56,6 +60,20 @@ class FakeAgent:
 
     def list_sessions(self, limit: int = 30) -> list[SessionInfo]:
         return list(self.sessions)
+
+    def taste_profile(self) -> TasteProfile:
+        return self.taste
+
+    def clear_memory(self) -> str:
+        self.cleared += 1
+        self.taste = TasteProfile()
+        return "OK: memory cleared (2 kept loops, 5 recent proposals)."
+
+    def delete_session(self, thread_id: str) -> str:
+        self.deleted.append(thread_id)
+        self.log.append(f"delete {thread_id}")
+        self.sessions = [s for s in self.sessions if s.thread_id != thread_id]
+        return "OK: session deleted."
 
     def restore_session(self, session: Any) -> RestoredSession:
         self.log.append("restore")
@@ -107,6 +125,9 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "runtime_running",
         "list_sessions",
         "restore_session",
+        "taste_profile",
+        "clear_memory",
+        "delete_session",
     ):
         monkeypatch.setattr(session_mod, name, getattr(agent, name))
     monkeypatch.setattr(session_mod, "save_code", lambda code, name: f"OK: saved to outputs/{name}.py")
@@ -675,3 +696,111 @@ def test_new_session_creates_a_new_thread(fake: FakeAgent) -> None:
     at = start_app()
     at.button(key="new_session").click().run()
     assert fake.created[-1]["thread_id"] is None
+
+
+# ---------------------------------------------------------------- your taste / clear memory
+
+TASTE = TasteProfile(
+    kept_count=4,
+    top_styles=[("hypnotic", 3), ("acid", 1)],
+    top_instruments=[("kick", 4), ("hihat", 3), ("bass", 2)],
+    examples=[{"code": CODE, "style": "hypnotic"}],
+)
+
+
+def sidebar_text(at: AppTest) -> str:
+    return "\n".join(m.value for m in at.sidebar.markdown) + "\n".join(c.value for c in at.sidebar.caption)
+
+
+def test_taste_section_shows_the_profile(fake: FakeAgent) -> None:
+    fake.taste = TASTE
+    at = start_app()
+    text = sidebar_text(at)
+    assert any(h.value == "Your taste" for h in at.sidebar.header)
+    assert "**4** kept loops" in text
+    assert "Styles: hypnotic (3), acid (1)" in text
+    assert "Instruments: kick (4), hihat (3), bass (2)" in text
+
+
+def test_taste_section_hint_when_empty(fake: FakeAgent) -> None:
+    at = start_app()
+    assert "Keep loops you like and the agent learns your taste." in sidebar_text(at)
+
+
+def test_clear_memory_needs_confirmation(fake: FakeAgent) -> None:
+    fake.taste = TASTE
+    at = start_app()
+    at.button(key="clear_memory").click().run()
+
+    assert fake.cleared == 0  # Only asked
+    assert any("Sessions stay" in w.value for w in at.sidebar.warning)
+    at.button(key="clear_memory_cancel").click().run()
+    assert fake.cleared == 0
+    assert "clear_memory" in button_keys(at)
+
+    at.button(key="clear_memory").click().run()
+    at.button(key="clear_memory_yes").click().run()
+    assert not at.exception
+    assert fake.cleared == 1
+    assert "Keep loops you like" in sidebar_text(at)
+    assert "clear_memory_yes" not in button_keys(at)
+
+
+# ---------------------------------------------------------------- delete sessions
+
+
+def test_delete_needs_confirmation_and_cancel_does_nothing(fake: FakeAgent) -> None:
+    fake.sessions = [T1, T2]
+    at = start_app()
+    at.button(key="delete_session_t1").click().run()
+
+    assert fake.deleted == []
+    assert any("Kept loops and your taste stay" in w.value for w in at.sidebar.warning)
+    at.button(key="delete_cancel_t1").click().run()
+
+    assert fake.deleted == []
+    assert "delete_yes_t1" not in button_keys(at)
+    assert list(session_buttons(at)) == ["t1", "t2"]
+
+
+def test_delete_other_session_keeps_the_open_one(fake: FakeAgent) -> None:
+    fake.sessions = [T1, T2]
+    at = at_code_card(fake)  # Open session "fake" with a pending card
+    creates = len(fake.created)
+    at.button(key="delete_session_t2").click().run()
+    at.button(key="delete_yes_t2").click().run()
+
+    assert not at.exception
+    assert fake.deleted == ["t2"]
+    assert list(session_buttons(at)) == ["t1"]  # Other sessions stay
+    assert len(fake.created) == creates  # No new session
+    assert at.code[0].value == CODE  # The open session's card is still there
+    assert fake.stops == 0
+
+
+def test_deleting_the_open_session_starts_a_new_one(fake: FakeAgent) -> None:
+    fake.sessions = [T1]
+    fake.restored["t1"] = RestoredSession(messages=[{"role": "user", "text": "Old prompt"}], status="done")
+    at = start_app()
+    session_buttons(at)["t1"].click().run()  # Open t1
+    assert [m.markdown[0].value for m in at.chat_message] == ["Old prompt"]
+    fake.log.clear()
+
+    at.button(key="delete_session_t1").click().run()
+    at.button(key="delete_yes_t1").click().run()
+
+    assert not at.exception
+    assert fake.log == ["stop", "create", "delete t1"]  # Playback stopped, new session, then delete
+    assert fake.created[-1]["thread_id"] is None
+    assert len(at.chat_message) == 0  # Fresh, empty chat
+    assert "t1" not in session_buttons(at)
+
+
+def test_delete_keeps_taste(fake: FakeAgent) -> None:
+    fake.sessions = [T1]
+    fake.taste = TASTE
+    at = start_app()
+    at.button(key="delete_session_t1").click().run()
+    at.button(key="delete_yes_t1").click().run()
+    assert fake.cleared == 0
+    assert "**4** kept loops" in sidebar_text(at)

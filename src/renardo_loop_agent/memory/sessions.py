@@ -126,3 +126,17 @@ def get(thread_id: str, db_path: str | Path | None = None) -> SessionInfo | None
     with _lock:
         row = _connection(db_path).execute("SELECT * FROM sessions WHERE thread_id = ?", (thread_id,)).fetchone()
     return _row_to_info(row) if row is not None else None
+
+
+def delete_session(thread_id: str, db_path: str | Path | None = None) -> bool:
+    """Delete a session: all its checkpoints and its index entry. True if the entry existed.
+
+    Long-term memory (kept loops, recent proposals, taste) is not touched; it is cleared only
+    with Clear memory (memory/context.py).
+    """
+    db.get_checkpointer(db_path).delete_thread(thread_id)  # Checkpoints first: no orphaned state
+    with _lock:
+        conn = _connection(db_path)
+        deleted = conn.execute("DELETE FROM sessions WHERE thread_id = ?", (thread_id,)).rowcount
+        conn.commit()
+    return deleted > 0

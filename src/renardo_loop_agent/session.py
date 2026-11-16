@@ -26,9 +26,11 @@ from renardo_loop_agent.graph import (
     build_graph,
     initial_state,
 )
+from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import db as memory_db
 from renardo_loop_agent.memory import sessions as session_index
 from renardo_loop_agent.memory.sessions import SessionInfo
+from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.prompts import ExplanationLevel
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
 from renardo_loop_agent.tools import is_code_error as _is_code_error
@@ -186,9 +188,40 @@ def _remember(session: Session, graph_input: Any) -> None:
         logger.warning("Could not update the session index for %s", session.thread_id, exc_info=True)
 
 
+def taste_profile() -> TasteProfile:
+    """What the user likes, counted from kept loops; empty if nothing is kept or readable."""
+    return memory_context.load_taste()
+
+
+def clear_memory() -> str:
+    """Delete kept loops, recent proposals and the user_loops index; sessions stay.
+
+    Returns 'OK: ...' or 'ERROR: ...' for the UI.
+    """
+    try:
+        kept, proposals = memory_context.clear_memory()
+    except Exception as exc:  # UI action: report instead of crashing the page
+        logger.exception("Clearing the long-term memory failed")
+        return f"ERROR: could not clear memory: {exc}"
+    return f"OK: memory cleared ({kept} kept loops, {proposals} recent proposals)."
+
+
 def list_sessions(limit: int = session_index.DEFAULT_LIMIT) -> list[SessionInfo]:
     """Saved sessions, most recently used first."""
     return session_index.list_sessions(limit=limit)
+
+
+def delete_session(thread_id: str) -> str:
+    """Delete a saved session (checkpoints + index entry); kept loops and taste stay.
+
+    Returns 'OK: ...' or 'ERROR: ...' for the UI.
+    """
+    try:
+        session_index.delete_session(thread_id)
+    except sqlite3.Error as exc:
+        logger.exception("Deleting session %s failed", thread_id)
+        return f"ERROR: could not delete session: {exc}"
+    return "OK: session deleted."
 
 
 # HumanMessages the graph adds itself; they are not part of the visible chat

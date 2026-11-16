@@ -282,3 +282,54 @@ def test_history_skips_tools_failed_submissions_and_internal_messages() -> None:
         {"role": "user", "text": "Nice"},
         {"role": "assistant", "text": "Thanks! Bass next?"},
     ]
+
+
+# ---------------------------------------------------------------- delete sessions
+
+
+def test_delete_removes_index_entry_and_checkpoints(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit(), submit(SECOND_CODE)]
+    doomed = create_session()
+    run_until_interrupt(doomed, start_input("Make a raw kick"))
+    other = create_session()
+    run_until_interrupt(other, start_input("Make an acid bass"))
+    saver = db.get_checkpointer()
+    assert saver.get_tuple(doomed.config) is not None
+
+    assert session_mod.delete_session(doomed.thread_id) == "OK: session deleted."
+
+    assert sessions.get(doomed.thread_id) is None
+    assert saver.get_tuple(doomed.config) is None  # All checkpoints of the thread are gone
+    assert list(saver.list({"configurable": {"thread_id": doomed.thread_id}})) == []
+    # The other session is untouched
+    assert sessions.get(other.thread_id) is not None
+    assert create_session(thread_id=other.thread_id).graph.get_state(other.config).values["code"] == SECOND_CODE
+
+
+def test_delete_unknown_session_is_harmless() -> None:
+    assert sessions.delete_session("missing") is False
+
+
+def test_delete_keeps_kept_loops(scripted: ScriptedModel) -> None:
+    from renardo_loop_agent.memory import loops
+
+    scripted.responses = [submit()]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    run_until_interrupt(session, session_mod.confirm_resume("keep"))
+    assert len(loops.list_kept_loops()) == 1
+
+    session_mod.delete_session(session.thread_id)
+
+    assert len(loops.list_kept_loops()) == 1  # Long-term memory stays
+    assert session_mod.taste_profile().kept_count == 1
+
+
+def test_delete_failure_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+
+    def broken(thread_id: str, db_path: Any = None) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(session_mod.session_index, "delete_session", broken)
+    assert session_mod.delete_session("t1").startswith("ERROR: could not delete session")

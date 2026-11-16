@@ -47,6 +47,8 @@ def init_state() -> None:
         "preview": None,  # {"card": card_id, "result": play_code result, "attempt": n} after ▶ Play
         "playing": False,  # True after a successful play, False after Stop / New session
         "notice": None,  # Toast text to show after the next rerun
+        "confirm_clear": False,  # True while the "Clear memory" confirmation is shown
+        "confirm_delete": None,  # thread_id whose delete confirmation is shown
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -168,7 +170,8 @@ def sessions_list(settings: dict[str, Any]) -> None:
     for entry in entries:
         is_current = entry.thread_id == current
         label = f"{entry.title or 'New session'} · {short_date(entry.updated_at)}"
-        if st.button(
+        open_column, delete_column = st.columns([5, 1])
+        if open_column.button(
             label,
             key=f"session_{entry.thread_id}",
             type="primary" if is_current else "secondary",
@@ -177,6 +180,60 @@ def sessions_list(settings: dict[str, Any]) -> None:
             width="stretch",
         ):
             open_session(entry.thread_id, settings)
+        if delete_column.button("🗑", key=f"delete_session_{entry.thread_id}", help="Delete session"):
+            st.session_state.confirm_delete = entry.thread_id
+            st.rerun()
+        if st.session_state.confirm_delete == entry.thread_id:
+            delete_confirmation(entry.thread_id, is_current, settings)
+
+
+def delete_confirmation(thread_id: str, is_current: bool, settings: dict[str, Any]) -> None:
+    """Yes, delete / Cancel below the session. Kept loops and taste stay."""
+    st.warning("Delete this session? Kept loops and your taste stay.")
+    columns = st.columns(2)
+    if columns[0].button("Yes, delete", key=f"delete_yes_{thread_id}", type="primary"):
+        st.session_state.confirm_delete = None
+        if is_current:
+            # Silence its loop and continue in a fresh session
+            stop_before_switch()
+            st.session_state.messages = []
+            build_session(settings)
+        notify(agent.delete_session(thread_id))
+        st.rerun()
+    if columns[1].button("Cancel", key=f"delete_cancel_{thread_id}"):
+        st.session_state.confirm_delete = None
+        st.rerun()
+
+
+def taste_section() -> None:
+    """What the agent learned from kept loops, and Clear memory (with confirmation)."""
+    st.header("Your taste")
+    profile = agent.taste_profile()
+    if profile.empty:
+        st.caption("Keep loops you like and the agent learns your taste.")
+    else:
+        st.markdown(f"**{profile.kept_count}** kept loop{'s' if profile.kept_count != 1 else ''}")
+        if profile.top_styles:
+            st.markdown("Styles: " + ", ".join(f"{name} ({count})" for name, count in profile.top_styles))
+        if profile.top_instruments:
+            st.markdown(
+                "Instruments: " + ", ".join(f"{name} ({count})" for name, count in profile.top_instruments)
+            )
+
+    if not st.session_state.confirm_clear:
+        if st.button("Clear memory", key="clear_memory", width="stretch"):
+            st.session_state.confirm_clear = True
+            st.rerun()
+        return
+    st.warning("Delete all kept loops, recent proposals and the learned taste? Sessions stay.")
+    columns = st.columns(2)
+    if columns[0].button("Yes, clear", key="clear_memory_yes", type="primary"):
+        st.session_state.confirm_clear = False
+        notify(agent.clear_memory())
+        st.rerun()
+    if columns[1].button("Cancel", key="clear_memory_cancel"):
+        st.session_state.confirm_clear = False
+        st.rerun()
 
 
 def render_event(event: agent.Event) -> None:
@@ -295,6 +352,7 @@ def sidebar() -> dict[str, Any]:
             st.info("Settings apply to the next session.")
 
         sessions_list(settings)
+        taste_section()
 
         st.header("Playback")
         code = current_code()

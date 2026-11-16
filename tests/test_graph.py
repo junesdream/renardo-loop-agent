@@ -31,6 +31,7 @@ from renardo_loop_agent.graph import (
     initial_state,
     language_message,
 )
+from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.prompts import (
     EXPLANATION_RULES,
     FIELD_LANGUAGE_RULE,
@@ -127,6 +128,13 @@ def fake_runner() -> Iterator[FakeRunner]:
     tools.set_runner(runner)
     yield runner
     tools.set_runner(None)
+
+
+@pytest.fixture(autouse=True)
+def no_long_term_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests submit the same code several times and count the messages the LLM gets;
+    long-term memory (repeat check, memory context) is tested in test_memory_context.py."""
+    monkeypatch.setattr(memory_context, "default_memory", lambda: memory_context.LongTermMemory(enabled=False))
 
 
 @pytest.fixture(autouse=True)

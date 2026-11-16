@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from chromadb.errors import NotFoundError
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.store.base import Item
 
@@ -162,8 +163,8 @@ def default_embed(texts: list[str]) -> list[list[float]]:
 
 
 def _now() -> str:
-    """Current UTC time; tests replace it."""
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    """Current UTC time (microseconds: orders loops kept within one second); tests replace it."""
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def build_kept_loop(state: dict[str, Any], thread_id: str) -> dict[str, Any]:
@@ -264,15 +265,42 @@ def save_kept_loop(
     return key
 
 
-def remember_kept_loop(state: dict[str, Any], thread_id: str) -> str | None:
+def remember_kept_loop(
+    state: dict[str, Any], thread_id: str, db_path: str | Path | None = None
+) -> str | None:
     """save_kept_loop() for the graph: any failure is logged and Keep goes on."""
     try:
-        return save_kept_loop(state, thread_id)
+        return save_kept_loop(state, thread_id, db_path=db_path)
     except Exception:  # Memory is optional: Keep must work even if SQLite, Chroma or embeddings fail
         logger.exception("Could not remember the kept loop of thread %s", thread_id)
         return None
 
 
-def list_kept_loops(db_path: str | Path | None = None, limit: int = 50) -> list[Item]:
+def list_kept_loops(db_path: str | Path | None = None, limit: int = 1000) -> list[Item]:
     """Kept loops from the SqliteStore."""
     return list(db.get_store(db_path).search(NAMESPACE, limit=limit))
+
+
+def kept_loops_newest_first(db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """Values of all kept loops, most recently kept first."""
+    items = sorted(
+        list_kept_loops(db_path),
+        key=lambda item: (str(item.value.get("created_at", "")), item.updated_at),
+        reverse=True,
+    )
+    return [item.value for item in items]
+
+
+def clear_kept_loops(db_path: str | Path | None = None, chroma_path: Path | None = None) -> int:
+    """Delete all kept loops from the store and the 'user_loops' Chroma collection; returns how many."""
+    store = db.get_store(db_path)
+    items = list_kept_loops(db_path)
+    for item in items:
+        store.delete(NAMESPACE, item.key)
+    path = Path(chroma_path) if chroma_path is not None else DEFAULT_CHROMA_PATH
+    if path.exists():  # Never create a Chroma DB just to delete from it
+        try:
+            get_client(path).delete_collection(USER_LOOPS_COLLECTION)
+        except (NotFoundError, ValueError):
+            pass  # Nothing was kept yet
+    return len(items)

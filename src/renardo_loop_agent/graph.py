@@ -32,7 +32,7 @@ from renardo_loop_agent.language import (
     detect_language,
     language_instruction,
 )
-from renardo_loop_agent.memory import loops
+from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.tools import (
     TOOL_REGISTRY,
     get_tools,
@@ -193,13 +193,16 @@ def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     explanation: prompts.ExplanationLevel = "short",
     keep_loop: Callable[[dict[str, Any], str], Any] | None = None,
+    memory: memory_context.LongTermMemory | None = None,
 ) -> CompiledStateGraph:
     """Build and compile the agent graph (interrupts need a checkpointer; default in-memory).
 
-    keep_loop(state, thread_id) runs when the user keeps a loop (default: remember it in the
-    long-term memory, memory/loops.py); it must not raise.
+    memory: long-term memory (default: memory_context.default_memory()). It stores kept loops
+    and recent proposals, rejects exact repeats and adds recent loops / taste as LLM context.
+    keep_loop(state, thread_id) replaces only the Keep hook (default: memory.remember_kept).
     """
-    remember = keep_loop if keep_loop is not None else loops.remember_kept_loop
+    mem = memory if memory is not None else memory_context.default_memory()
+    remember = keep_loop if keep_loop is not None else mem.remember_kept
     system_prompt = prompts.build_system_prompt(explanation)  # Fails early on an unknown level
     model = chat_model if chat_model is not None else llm.get_chat_model()
     llm_tools: list[BaseTool] = [
@@ -218,9 +221,12 @@ def build_graph(
         # Transient and last, so it outweighs the English tool results; never stored in state.
         # A HumanMessage, because some providers only accept system text at the start.
         language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
-        # Same mechanism for the variations of this proposal, just before the language message
+        # Same mechanism for long-term memory (recent loops, taste) and the variations of this
+        # proposal; read on every call, empty if the memory cannot be read
+        transient = [HumanMessage(content=text) for text in mem.context_messages()]
         directives = state.get("variations") or []
-        transient = [HumanMessage(content=variation.variation_message(directives))] if directives else []
+        if directives:
+            transient.append(HumanMessage(content=variation.variation_message(directives)))
         response = bound_model.invoke([system, *state["messages"], *transient, language])
         return {"messages": [response], "status": "running"}
 
@@ -250,6 +256,8 @@ def build_graph(
         else:
             result = check_code(args.code)
             error = None if result.ok else result.to_feedback()
+            if error is None and mem.is_recent_duplicate(args.code):
+                error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
 
         # Every tool call needs an answer, or the next LLM request is invalid
         tool_messages: list[ToolMessage] = []
@@ -261,6 +269,7 @@ def build_graph(
             tool_messages.append(ToolMessage(content=content, tool_call_id=call["id"]))
 
         if args is not None and error is None:
+            mem.record_proposal(args.code, state["messages"])
             return {
                 "messages": tool_messages,
                 "code": args.code,

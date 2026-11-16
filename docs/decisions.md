@@ -309,3 +309,30 @@ All decisions made by me, 2026-11-10.
   - In the CLI play node, environment errors still go back to the LLM and cost an attempt.
   - The agent sometimes adds a layer that was not asked for (acid: hi-hat).
 - Result: 537 passed, 1 skipped. Browser tests: 3 sessions with the same prompt gave 3 different loops; hypnotic, driving and acid sound clearly different, kick always four-on-the-floor, 0 runtime errors.
+
+## Step 27: Long-term memory – sessions, kept loops, no repeats, taste
+
+**What**
+- Sessions: LangGraph `SqliteSaver` in `data/memory/checkpoints.sqlite` (gitignored, `RENARDO_MEMORY_DB`) instead of `InMemorySaver`; session index (title, created_at, updated_at) in `memory/sessions.py`; sidebar list to reopen a session (history and pending card restored) and delete it with confirmation.
+- Kept loops: on Keep, code, prompt, style and instruments go to a LangGraph `SqliteStore` (namespace `user/default/loops`) and to the Chroma collection `user_loops`. `search_sounds` merges library and user loops (`source: user`).
+- No repeats: every validated proposal is stored (last 20). The last 3 are sent as context; an identical proposal (normalized code) is a validation error.
+- Taste: counted from kept loops (top styles, instruments, count, no LLM call) and sent as context with the 2 newest kept loops as few-shot examples. Sidebar "Your taste" and "Clear memory" with confirmation (sessions stay).
+- All memory reads and writes fail safe: errors are logged, the agent keeps working without memory.
+
+**Why**
+- Plan decision 11 (option C): the system should learn from the user, even if the model itself does not.
+- Users wanted to keep and reopen sessions like chats.
+- The same prompt in a new session should not give a loop the user already heard.
+- Stored user data must be visible and deletable (sessions, loops, taste).
+
+**Alternative**
+- JSON files instead of SQLite: no transactions, no LangGraph integration.
+- LLM-generated taste profile: costs tokens, not deterministic, harder to test; counting is enough.
+- Similarity check for repeats: fuzzy thresholds are hard to justify; exact match plus variation directives is enough.
+
+**Learned**
+- Short-term memory = checkpointer (one thread), long-term memory = store (across threads), like a session vs. a database.
+- Tests must not touch the real DB or the embedding API: `conftest.py` redirects every test to `tmp_path` and a fake embedding.
+- SqliteStore needs an autocommit connection; checkpointer and index use separate connections.
+- Findings: reopened sessions do not show the old Play/Copy/Keep decisions (they are not stored as messages). Only one local user (`default`), no login.
+- Result: 611 passed, 1 skipped. Browser test: sessions survive a restart, reopen restores the card, Keep updates the taste, same prompt gives a new loop, Clear memory and delete work with confirmation.
