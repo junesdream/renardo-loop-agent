@@ -9,6 +9,7 @@ All agent logic goes through renardo_loop_agent.session. It is imported as a mod
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 import streamlit as st
@@ -80,6 +81,14 @@ def current_preview() -> dict[str, Any] | None:
     return None
 
 
+def current_thread_id() -> str | None:
+    """thread_id of the open session, or None."""
+    session = st.session_state.session
+    if session is None:
+        return None
+    return str(session.config["configurable"]["thread_id"])
+
+
 def current_code() -> str:
     """Code of the current loop, or '' when there is none."""
     if st.session_state.session is None:
@@ -90,8 +99,11 @@ def current_code() -> str:
 # ---------------------------------------------------------------- agent calls
 
 
-def build_session(settings: dict[str, Any]) -> bool:
-    """Create a new agent session with `settings`; False (and an error message) on config errors."""
+def build_session(settings: dict[str, Any], thread_id: str | None = None) -> bool:
+    """Create a new agent session (or reopen `thread_id`) with `settings`.
+
+    False (and an error message) on config errors.
+    """
     try:
         st.session_state.session = agent.create_session(
             play_enabled=settings["play_enabled"],
@@ -99,6 +111,7 @@ def build_session(settings: dict[str, Any]) -> bool:
             temperature=settings["temperature"],
             enabled_tools=set(settings["tools"]) | {"play_code"},  # play_code is dropped without play
             explanation=settings["explanation"],
+            thread_id=thread_id,
         )
     except LLMConfigError as exc:
         st.session_state.session = None
@@ -112,6 +125,58 @@ def build_session(settings: dict[str, Any]) -> bool:
     st.session_state.preview = None
     st.session_state.playing = False
     return True
+
+
+def stop_before_switch() -> None:
+    """Silence the old loop before another session; the Renardo runtime stays alive."""
+    if st.session_state.session is not None or st.session_state.playing:
+        notify(agent.stop_playback())
+    st.session_state.playing = False
+
+
+def open_session(thread_id: str, settings: dict[str, Any]) -> None:
+    """Reopen a saved session: chat history and any pending code card / feedback come back."""
+    stop_before_switch()
+    st.session_state.messages = []
+    if build_session(settings, thread_id=thread_id):
+        restored = agent.restore_session(st.session_state.session)
+        st.session_state.messages = list(restored.messages)
+        st.session_state.payload = restored.payload
+        st.session_state.status = restored.status
+        st.session_state.last_error = restored.last_error
+        st.session_state.card_id += 1  # Fresh widget keys for the restored card
+    st.rerun()
+
+
+def short_date(iso: str) -> str:
+    """'2026-11-16T09:30:00+00:00' -> '16.11. 10:30' in local time; the raw text if unparsable."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m. %H:%M")
+    except ValueError:
+        return iso
+
+
+def sessions_list(settings: dict[str, Any]) -> None:
+    """Saved sessions, newest first; a click reopens one. Untitled ones (never used) are hidden,
+    except the open session."""
+    st.header("Sessions")
+    current = current_thread_id()
+    entries = [s for s in agent.list_sessions() if s.title or s.thread_id == current]
+    if not entries:
+        st.caption("No saved sessions yet.")
+        return
+    for entry in entries:
+        is_current = entry.thread_id == current
+        label = f"{entry.title or 'New session'} · {short_date(entry.updated_at)}"
+        if st.button(
+            label,
+            key=f"session_{entry.thread_id}",
+            type="primary" if is_current else "secondary",
+            disabled=is_current,
+            help="Open session" if not is_current else "Current session",
+            width="stretch",
+        ):
+            open_session(entry.thread_id, settings)
 
 
 def render_event(event: agent.Event) -> None:
@@ -220,10 +285,7 @@ def sidebar() -> dict[str, Any]:
         }
 
         if st.button("New session", key="new_session", width="stretch"):
-            # Silence the old loop first; the shared Renardo runtime stays alive for the next one
-            if st.session_state.session is not None or st.session_state.playing:
-                notify(agent.stop_playback())
-            st.session_state.playing = False
+            stop_before_switch()
             st.session_state.messages = []
             build_session(settings)
             st.rerun()
@@ -231,6 +293,8 @@ def sidebar() -> dict[str, Any]:
         applied = st.session_state.applied_settings
         if st.session_state.session is not None and applied is not None and settings != applied:
             st.info("Settings apply to the next session.")
+
+        sessions_list(settings)
 
         st.header("Playback")
         code = current_code()

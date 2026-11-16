@@ -17,6 +17,9 @@ chroma_db/
 data/chroma/
 data/tracks/
 
+# Long-term memory (LangGraph checkpoints + session index)
+data/memory/
+
 # Tool-Caches
 .ruff_cache/
 .pytest_cache/

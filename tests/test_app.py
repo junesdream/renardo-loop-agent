@@ -11,7 +11,8 @@ from streamlit.testing.v1 import AppTest
 
 from renardo_loop_agent import session as session_mod
 from renardo_loop_agent.llm import LLMConfigError
-from renardo_loop_agent.session import Event
+from renardo_loop_agent.memory.sessions import SessionInfo
+from renardo_loop_agent.session import Event, RestoredSession
 
 APP = str(Path(__file__).resolve().parents[1] / "src" / "renardo_loop_agent" / "app.py")
 TIMEOUT = 30  # The first run imports langgraph & co.
@@ -42,13 +43,23 @@ class FakeAgent:
         self.stops = 0
         self.log: list[str] = []  # Order of create_session / stop_playback calls
         self.runtime = False  # Whether a Renardo runtime "exists"
+        self.sessions: list[SessionInfo] = []  # What list_sessions returns
+        self.restored: dict[str, RestoredSession] = {}  # restore_session result per thread_id
 
     def create_session(self, **kwargs: Any) -> Any:
         if self.config_error:
             raise LLMConfigError("OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your key.")
         self.created.append(kwargs)
         self.log.append("create")
-        return SimpleNamespace(graph=None, config={"configurable": {"thread_id": "fake"}})
+        thread_id = kwargs.get("thread_id") or "fake"
+        return SimpleNamespace(graph=None, config={"configurable": {"thread_id": thread_id}})
+
+    def list_sessions(self, limit: int = 30) -> list[SessionInfo]:
+        return list(self.sessions)
+
+    def restore_session(self, session: Any) -> RestoredSession:
+        self.log.append("restore")
+        return self.restored[session.config["configurable"]["thread_id"]]
 
     def start_input(self, text: str, play_enabled: bool = True) -> dict[str, Any]:
         return {"text": text, "play_enabled": play_enabled}
@@ -94,6 +105,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "play_code",
         "stop_playback",
         "runtime_running",
+        "list_sessions",
+        "restore_session",
     ):
         monkeypatch.setattr(session_mod, name, getattr(agent, name))
     monkeypatch.setattr(session_mod, "save_code", lambda code, name: f"OK: saved to outputs/{name}.py")
@@ -568,3 +581,97 @@ def test_history_renders_decided_code_with_wrapped_lines(fake: FakeAgent) -> Non
     assert history_code[0].proto.wrap_lines is True
     assert history_code[0].proto.language == "python"
     assert "```" not in assistant[-1].markdown[0].value  # No Markdown code block any more
+
+
+# ---------------------------------------------------------------- sessions (long-term memory)
+
+T1 = SessionInfo("t1", "Hypnotic loop with kick and snare", "2026-11-15T09:00:00+00:00", "2026-11-15T09:30:00+00:00")
+T2 = SessionInfo("t2", "Acid bassline", "2026-11-16T08:00:00+00:00", "2026-11-16T08:10:00+00:00")
+UNTITLED = SessionInfo("t3", "", "2026-11-16T09:00:00+00:00", "2026-11-16T09:00:00+00:00")
+
+
+def session_buttons(at: AppTest) -> dict[str, Any]:
+    return {b.key.removeprefix("session_"): b for b in at.button if (b.key or "").startswith("session_")}
+
+
+def test_sidebar_lists_saved_sessions(fake: FakeAgent) -> None:
+    fake.sessions = [T2, T1, UNTITLED]
+    at = start_app()
+
+    buttons = session_buttons(at)
+    assert list(buttons) == ["t2", "t1"]  # Newest first; never-used untitled sessions are hidden
+    assert buttons["t1"].label.startswith("Hypnotic loop with kick and snare · ")
+    assert any(h.value == "Sessions" for h in at.sidebar.header)
+
+
+def test_sidebar_without_sessions_shows_hint(fake: FakeAgent) -> None:
+    at = start_app()
+    assert session_buttons(at) == {}
+    assert any("No saved sessions yet" in c.value for c in at.sidebar.caption)
+
+
+def test_opening_a_session_restores_history_and_code_card(fake: FakeAgent) -> None:
+    fake.sessions = [T1]
+    fake.restored["t1"] = RestoredSession(
+        messages=[
+            {"role": "user", "text": "Hypnotic loop with kick and snare"},
+            {"role": "assistant", "text": "First idea.", "code": "k1 >> play('x...', dur=1/4)"},
+            {"role": "user", "text": "Add hats"},
+        ],
+        payload=CONFIRM,
+        status="awaiting_confirm",
+    )
+    at = start_app()
+    session_buttons(at)["t1"].click().run()
+
+    assert not at.exception
+    assert fake.created[-1]["thread_id"] == "t1"
+    assert [m.markdown[0].value for m in at.chat_message] == [
+        "Hypnotic loop with kick and snare",
+        "First idea.",
+        "Add hats",
+    ]
+    # The pending proposal is back as a code card
+    assert any(c.value == CODE for c in at.code)
+    assert card_button(at, "play") is not None
+    assert at.chat_input[0].disabled
+    # The open session is marked and cannot be opened again
+    assert session_buttons(at)["t1"].disabled
+
+    # Deciding resumes the reopened thread
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+    assert last_resume(fake) == {"decision": "copy"}
+
+
+def test_opening_a_session_restores_pending_feedback(fake: FakeAgent) -> None:
+    fake.sessions = [T1]
+    fake.restored["t1"] = RestoredSession(
+        messages=[{"role": "user", "text": "Kick"}], payload=FEEDBACK, status="awaiting_feedback"
+    )
+    fake.state["next_idea"] = IDEA
+    at = start_app()
+    session_buttons(at)["t1"].click().run()
+
+    assert "try_next_idea" in button_keys(at)
+    assert not at.chat_input[0].disabled
+
+
+def test_opening_a_session_stops_playback_first(fake: FakeAgent) -> None:
+    fake.sessions = [T1, T2]
+    fake.restored["t2"] = RestoredSession(status="done")
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()  # Something is playing
+    fake.log.clear()
+
+    session_buttons(at)["t2"].click().run()
+
+    assert not at.exception
+    assert fake.log == ["stop", "create", "restore"]
+    assert any("Session finished" in s.value for s in at.success)
+
+
+def test_new_session_creates_a_new_thread(fake: FakeAgent) -> None:
+    at = start_app()
+    at.button(key="new_session").click().run()
+    assert fake.created[-1]["thread_id"] is None

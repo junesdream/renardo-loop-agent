@@ -6,22 +6,29 @@ No print() and no input() here: callers render Events and collect user answers t
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from renardo_loop_agent import llm
+from renardo_loop_agent import llm, prompts
 from renardo_loop_agent.graph import (
     DECISIONS,
     REPLY_TOOL_NAME,
+    SUBMIT_OK_TEXT,
+    SUBMIT_TOOL_NAME,
     build_graph,
     initial_state,
 )
+from renardo_loop_agent.memory import db as memory_db
+from renardo_loop_agent.memory import sessions as session_index
+from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.prompts import ExplanationLevel
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
 from renardo_loop_agent.tools import is_code_error as _is_code_error
@@ -34,6 +41,8 @@ DONE_WORDS = {"done"}
 ERROR_NODES = {"validate", "play", "remind"}
 
 EventKind = Literal["tool_call", "tool_result", "reply", "error"]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -51,6 +60,21 @@ class Session:
 
     graph: Any
     config: dict[str, Any]
+    db_path: Path | None = None  # Memory DB (None: RENARDO_MEMORY_DB or the default)
+
+    @property
+    def thread_id(self) -> str:
+        return str(self.config["configurable"]["thread_id"])
+
+
+@dataclass
+class RestoredSession:
+    """What a front end needs to show a reopened session."""
+
+    messages: list[dict[str, Any]] = field(default_factory=list)  # {"role", "text", "code"?}
+    payload: dict[str, Any] | None = None  # Pending interrupt (code card or feedback)
+    status: str | None = None
+    last_error: str | None = None
 
 
 def shorten(text: str, limit: int) -> str:
@@ -86,10 +110,13 @@ def create_session(
     temperature: float = 0.7,
     enabled_tools: set[str] | None = None,
     explanation: ExplanationLevel = "short",
+    thread_id: str | None = None,
+    db_path: str | Path | None = None,
 ) -> Session:
-    """Build a graph with its own in-memory checkpointer and a fresh thread_id.
+    """Build a graph on the persistent SQLite checkpointer.
 
-    Raises llm.LLMConfigError when the API key is missing.
+    Without thread_id a new session (and its index entry) is created; with thread_id the
+    existing conversation is reopened. Raises llm.LLMConfigError when the API key is missing.
     """
     if not play_enabled:
         base = set(TOOL_REGISTRY) if enabled_tools is None else set(enabled_tools)
@@ -98,11 +125,14 @@ def create_session(
     graph = build_graph(
         enabled_tools=enabled_tools,
         chat_model=chat_model,
-        checkpointer=InMemorySaver(),
+        checkpointer=memory_db.get_checkpointer(db_path),
         explanation=explanation,
     )
-    config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": RECURSION_LIMIT}
-    return Session(graph=graph, config=config)
+    if thread_id is None:
+        thread_id = str(uuid.uuid4())
+        session_index.create(thread_id, db_path=db_path)
+    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
+    return Session(graph=graph, config=config, db_path=Path(db_path) if db_path is not None else None)
 
 
 def start_input(text: str, play_enabled: bool = True) -> dict[str, Any]:
@@ -121,15 +151,113 @@ def run_until_interrupt(
     `on_event` is called for each event as soon as it happens (for live output).
     """
     events: list[Event] = []
-    for chunk in session.graph.stream(graph_input, session.config, stream_mode="updates"):
-        for node, update in chunk.items():
-            if node == "__interrupt__":
-                return events, update[0].value
-            for event in format_events(node, update):
-                events.append(event)
-                if on_event is not None:
-                    on_event(event)
-    return events, None
+    try:
+        for chunk in session.graph.stream(graph_input, session.config, stream_mode="updates"):
+            for node, update in chunk.items():
+                if node == "__interrupt__":
+                    return events, update[0].value
+                for event in format_events(node, update):
+                    events.append(event)
+                    if on_event is not None:
+                        on_event(event)
+        return events, None
+    finally:
+        _remember(session, graph_input)
+
+
+def _first_user_text(graph_input: Any) -> str | None:
+    """The user's prompt if graph_input starts a turn (initial_state), else None."""
+    if not isinstance(graph_input, dict):
+        return None
+    for message in graph_input.get("messages") or []:
+        if isinstance(message, HumanMessage):
+            return str(message.content)
+    return None
+
+
+def _remember(session: Session, graph_input: Any) -> None:
+    """Update the session index: last used now, title from the first prompt.
+
+    The index is only a list for the UI: a DB problem is logged, never raised.
+    """
+    try:
+        session_index.touch(session.thread_id, title=_first_user_text(graph_input), db_path=session.db_path)
+    except sqlite3.Error:
+        logger.warning("Could not update the session index for %s", session.thread_id, exc_info=True)
+
+
+def list_sessions(limit: int = session_index.DEFAULT_LIMIT) -> list[SessionInfo]:
+    """Saved sessions, most recently used first."""
+    return session_index.list_sessions(limit=limit)
+
+
+# HumanMessages the graph adds itself; they are not part of the visible chat
+_PLAY_ERROR_START = prompts.PLAY_ERROR_TEMPLATE.split("{error}")[0]
+
+
+def _is_internal(message: HumanMessage) -> bool:
+    text = str(message.content)
+    return text == prompts.REMINDER or text.startswith(_PLAY_ERROR_START)
+
+
+def _proposal_text(args: dict[str, Any]) -> str:
+    """Same text the UI writes for a decided proposal."""
+    text = str(args.get("explanation") or "")
+    if args.get("next_idea"):
+        text += f"\n\n*Next idea: {args['next_idea']}*"
+    return text.strip()
+
+
+def history_from_messages(
+    messages: Sequence[AnyMessage], pending_confirm: bool = False
+) -> list[dict[str, Any]]:
+    """Rebuild the chat history from the stored graph messages.
+
+    Shows user prompts and feedback, Reject comments, reply_only answers and every proposal
+    that passed validation (with its code). Tool calls, tool results, failed submissions and
+    internal retry messages are left out. With pending_confirm the newest proposal is left out,
+    because the code card shows it.
+    """
+    passed = {
+        m.tool_call_id for m in messages if isinstance(m, ToolMessage) and str(m.content) == SUBMIT_OK_TEXT
+    }
+    history: list[dict[str, Any]] = []
+    proposals: list[int] = []  # Indexes of proposals in history
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            if _is_internal(message):
+                continue
+            text = str(message.content)
+            history.append({"role": "user", "text": "Reject" if text == prompts.REJECT_WITHOUT_COMMENT else text})
+        elif isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                if call["name"] == SUBMIT_TOOL_NAME and call["id"] in passed:
+                    proposals.append(len(history))
+                    history.append(
+                        {"role": "assistant", "text": _proposal_text(call["args"]), "code": str(call["args"].get("code", ""))}
+                    )
+                elif call["name"] == REPLY_TOOL_NAME:
+                    history.append({"role": "assistant", "text": str(call["args"].get("message", "")).strip()})
+    if pending_confirm and proposals:
+        del history[proposals[-1]]
+    return history
+
+
+def restore_session(session: Session) -> RestoredSession:
+    """Chat history, pending interrupt and status of a (re)opened session from its checkpoint."""
+    snapshot = session.graph.get_state(session.config)
+    payload = snapshot.interrupts[0].value if snapshot.interrupts else None
+    values = snapshot.values or {}
+    pending_confirm = isinstance(payload, dict) and payload.get("type") == "confirm"
+    messages = history_from_messages(values.get("messages", []), pending_confirm=pending_confirm)
+    if isinstance(payload, dict):
+        return RestoredSession(messages=messages, payload=payload, status=f"awaiting_{payload.get('type')}")
+    return RestoredSession(
+        messages=messages,
+        payload=None,
+        status=values.get("status"),
+        last_error=values.get("last_error"),
+    )
 
 
 def confirm_value(decision: str, comment: str | None = None) -> dict[str, Any]:

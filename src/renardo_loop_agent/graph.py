@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 SUBMIT_TOOL_NAME = "submit_code"
 REPLY_TOOL_NAME = "reply_only"
+# Tool result for a submit_code call that passed validation (also marks valid proposals in history)
+SUBMIT_OK_TEXT = "Code passed validation. Waiting for the user's decision."
 # Tools the LLM may call directly; play_code is never among them
 LLM_TOOL_NAMES = ("search_sounds", "search_docs", "validate_code")
 # keep = accept code that was already previewed (played) in the UI; handled like copy
@@ -244,7 +246,7 @@ def build_graph(
         tool_messages: list[ToolMessage] = []
         for call in message.tool_calls:
             if call["id"] == submit["id"]:
-                content = error or "Code passed validation. Waiting for the user's decision."
+                content = error or SUBMIT_OK_TEXT
             else:
                 content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
             tool_messages.append(ToolMessage(content=content, tool_call_id=call["id"]))

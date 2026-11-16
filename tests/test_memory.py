@@ -1,0 +1,284 @@
+"""Tests for long-term memory: session index, persistent checkpoints, restoring sessions."""
+
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import Field
+
+from renardo_loop_agent import session as session_mod
+from renardo_loop_agent.graph import SUBMIT_OK_TEXT
+from renardo_loop_agent.memory import db, sessions
+from renardo_loop_agent.prompts import (
+    PLAY_ERROR_TEMPLATE,
+    REJECT_WITHOUT_COMMENT,
+    REMINDER,
+)
+from renardo_loop_agent.session import (
+    create_session,
+    history_from_messages,
+    restore_session,
+    run_until_interrupt,
+    start_input,
+)
+
+GOOD_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)'
+SECOND_CODE = GOOD_CODE + "\nh1 >> play('-.-.', dur=1/2)"
+_ids = itertools.count()
+
+
+# ---------------------------------------------------------------- session index
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """sessions._now() returns increasing fixed timestamps; returns the ones handed out."""
+    handed: list[str] = []
+    counter = itertools.count(1)
+
+    def now() -> str:
+        handed.append(f"2026-11-16T10:00:{next(counter):02d}+00:00")
+        return handed[-1]
+
+    monkeypatch.setattr(sessions, "_now", now)
+    return handed
+
+
+def test_db_path_comes_from_the_environment(memory_db: Path) -> None:
+    assert db.db_path() == memory_db
+    assert db.db_path("/explicit/file.sqlite") == Path("/explicit/file.sqlite")
+
+
+def test_relative_env_path_is_relative_to_the_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(db.DB_ENV_VAR, "data/memory/x.sqlite")
+    assert db.db_path() == db.PROJECT_ROOT / "data" / "memory" / "x.sqlite"
+
+
+def test_create_and_get(clock: list[str], memory_db: Path) -> None:
+    info = sessions.create("t1", title="Make a hypnotic techno loop")
+    assert info == sessions.SessionInfo("t1", "Make a hypnotic techno loop", clock[0], clock[0])
+    assert sessions.get("t1") == info
+    assert sessions.get("missing") is None
+    assert memory_db.exists()
+
+
+def test_create_twice_keeps_the_first_entry(clock: list[str]) -> None:
+    first = sessions.create("t1", title="First")
+    assert sessions.create("t1", title="Second") == first
+
+
+def test_touch_sets_title_once_and_updates_time(clock: list[str]) -> None:
+    sessions.create("t1")
+    sessions.touch("t1", title="Make a hypnotic   techno\nloop")
+    info = sessions.get("t1")
+    assert info is not None and info.title == "Make a hypnotic techno loop"
+    assert info.updated_at == clock[-1] and info.created_at == clock[0]
+
+    sessions.touch("t1", title="Add a bass")  # The first prompt stays the title
+    info = sessions.get("t1")
+    assert info is not None and info.title == "Make a hypnotic techno loop"
+    assert info.updated_at == clock[-1]
+
+
+def test_touch_creates_a_missing_entry(clock: list[str]) -> None:
+    sessions.touch("new", title="Kick only")
+    info = sessions.get("new")
+    assert info is not None and info.title == "Kick only"
+
+
+def test_long_titles_are_shortened() -> None:
+    title = sessions.make_title("word " * 40)
+    assert len(title) == sessions.TITLE_CHARS
+    assert title.endswith("…")
+
+
+def test_list_newest_first(clock: list[str]) -> None:
+    sessions.create("old", title="Old")
+    sessions.create("new", title="New")
+    assert [s.thread_id for s in sessions.list_sessions()] == ["new", "old"]
+
+    sessions.touch("old")  # Used again: moves to the top
+    assert [s.thread_id for s in sessions.list_sessions()] == ["old", "new"]
+    assert [s.thread_id for s in sessions.list_sessions(limit=1)] == ["old"]
+
+
+def test_explicit_db_path_is_a_separate_index(tmp_path: Path, clock: list[str]) -> None:
+    other = tmp_path / "other.sqlite"
+    sessions.create("a", title="A", db_path=other)
+    assert sessions.get("a") is None
+    assert sessions.get("a", db_path=other) is not None
+
+
+def test_index_and_checkpoints_share_one_file(memory_db: Path) -> None:
+    import sqlite3
+
+    sessions.create("t1", title="Kick")
+    db.get_checkpointer()
+    tables = {row[0] for row in sqlite3.connect(memory_db).execute("SELECT name FROM sqlite_master")}
+    assert {"sessions", "checkpoints"} <= tables
+
+
+# ---------------------------------------------------------------- persistent sessions
+
+
+class ScriptedModel(BaseChatModel):
+    """Returns pre-defined AIMessages in order."""
+
+    responses: list[AIMessage] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedModel:  # type: ignore[override]
+        return self
+
+    def _generate(self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+        return ChatResult(generations=[ChatGeneration(message=self.responses.pop(0))])
+
+
+def submit(code: str = GOOD_CODE, explanation: str = "Kick added.", next_idea: str = "Add a bass.") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "submit_code",
+                "args": {"code": code, "explanation": explanation, "next_idea": next_idea},
+                "id": f"call_{next(_ids)}",
+            }
+        ],
+    )
+
+
+@pytest.fixture
+def scripted(monkeypatch: pytest.MonkeyPatch) -> ScriptedModel:
+    """create_session uses one shared ScriptedModel instead of a real LLM."""
+    model = ScriptedModel()
+    monkeypatch.setattr(session_mod.llm, "get_chat_model", lambda **kwargs: model)
+    return model
+
+
+def test_new_session_creates_an_index_entry(scripted: ScriptedModel) -> None:
+    session = create_session()
+    info = sessions.get(session.thread_id)
+    assert info is not None and info.title == ""
+
+
+def test_first_prompt_becomes_the_title(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit()]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a hypnotic techno loop with kick and snare"))
+    info = sessions.get(session.thread_id)
+    assert info is not None and info.title == "Make a hypnotic techno loop with kick and snare"
+
+
+def test_session_survives_a_new_session_object(scripted: ScriptedModel) -> None:
+    """The checkpoint is in SQLite: a new graph/session object with the same thread sees it."""
+    scripted.responses = [submit()]
+    first = create_session()
+    _, payload = run_until_interrupt(first, start_input("Make a raw kick"))
+    assert payload is not None and payload["type"] == "confirm"
+
+    db._checkpointers.clear()  # Like a restart: a new connection to the same file
+    reopened = create_session(thread_id=first.thread_id)
+    assert reopened.graph is not first.graph
+    values = reopened.graph.get_state(reopened.config).values
+    assert values["code"] == GOOD_CODE
+    assert values["status"] == "awaiting_confirmation"
+
+    # The reopened session can be resumed from the pending code card
+    scripted.responses = [submit(SECOND_CODE, explanation="Hats added.")]
+    _, payload = run_until_interrupt(reopened, session_mod.confirm_resume("reject", "Add hats"))
+    assert payload is not None and payload["code"] == SECOND_CODE
+
+
+def test_reopening_restores_history_and_pending_code_card(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit(), submit(SECOND_CODE, explanation="Hats added.", next_idea="Add a bass.")]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    run_until_interrupt(session, session_mod.confirm_resume("reject", "Add hats"))
+
+    restored = restore_session(create_session(thread_id=session.thread_id))
+
+    assert restored.payload is not None
+    assert restored.payload["type"] == "confirm"
+    assert restored.payload["code"] == SECOND_CODE
+    assert restored.status == "awaiting_confirm"  # Same convention as the app: awaiting_<payload type>
+    assert restored.messages == [
+        {"role": "user", "text": "Make a raw kick"},
+        {"role": "assistant", "text": "Kick added.\n\n*Next idea: Add a bass.*", "code": GOOD_CODE},
+        {"role": "user", "text": "Add hats"},
+        # The second proposal is pending: shown by the code card, not in the history
+    ]
+
+
+def test_reopening_restores_pending_feedback(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit()]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    run_until_interrupt(session, session_mod.confirm_resume("copy"))
+
+    restored = restore_session(create_session(thread_id=session.thread_id))
+    assert restored.payload == {"type": "feedback"}
+    assert restored.status == "awaiting_feedback"
+    assert restored.messages[-1]["code"] == GOOD_CODE  # Decided proposal is in the history
+
+
+def test_reopening_a_finished_session(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit()]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    run_until_interrupt(session, session_mod.confirm_resume("copy"))
+    run_until_interrupt(session, session_mod.feedback_resume("done"))
+
+    restored = restore_session(create_session(thread_id=session.thread_id))
+    assert restored.payload is None
+    assert restored.status == "done"
+
+
+def test_list_sessions_via_session_layer(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit()]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    assert next(s.thread_id for s in session_mod.list_sessions()) == session.thread_id
+
+
+# ---------------------------------------------------------------- history_from_messages
+
+
+def test_history_skips_tools_failed_submissions_and_internal_messages() -> None:
+    failed = submit("import os")
+    passed = submit(explanation="Kick added.", next_idea="")
+    reply = AIMessage(
+        content="",
+        tool_calls=[{"name": "reply_only", "args": {"message": "Thanks! Bass next?"}, "id": "r1"}],
+    )
+    search = AIMessage(content="", tool_calls=[{"name": "search_sounds", "args": {"query": "kick"}, "id": "s1"}])
+    messages = [
+        HumanMessage(content="Make a kick"),
+        search,
+        ToolMessage(content="[...]", tool_call_id="s1"),
+        failed,
+        ToolMessage(content="The code was rejected for these reasons: ...", tool_call_id=failed.tool_calls[0]["id"]),
+        HumanMessage(content=REMINDER),
+        passed,
+        ToolMessage(content=SUBMIT_OK_TEXT, tool_call_id=passed.tool_calls[0]["id"]),
+        HumanMessage(content=PLAY_ERROR_TEMPLATE.format(error="ERROR [code]: boom")),
+        HumanMessage(content=REJECT_WITHOUT_COMMENT),
+        HumanMessage(content="Nice"),
+        reply,
+        ToolMessage(content="Reply shown to the user.", tool_call_id="r1"),
+    ]
+    assert history_from_messages(messages) == [
+        {"role": "user", "text": "Make a kick"},
+        {"role": "assistant", "text": "Kick added.", "code": GOOD_CODE},
+        {"role": "user", "text": "Reject"},
+        {"role": "user", "text": "Nice"},
+        {"role": "assistant", "text": "Thanks! Bass next?"},
+    ]
