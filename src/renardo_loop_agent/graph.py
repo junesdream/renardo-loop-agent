@@ -23,14 +23,19 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent import llm, prompts
+from renardo_loop_agent import llm, prompts, variation
 from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.language import (
     DEFAULT_LANGUAGE,
     detect_language,
     language_instruction,
 )
-from renardo_loop_agent.tools import TOOL_REGISTRY, get_tools, validation_error_text
+from renardo_loop_agent.tools import (
+    TOOL_REGISTRY,
+    get_tools,
+    is_error,
+    validation_error_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +65,9 @@ class AgentState(TypedDict):
     status: str
     reply: str | None
     reply_language: str  # ISO 639-1 code, detected from the user's messages
+    # Variation directives for the current proposal: picked once per new request, feedback or
+    # Reject, unchanged during retries (validate errors, reminders, play errors)
+    variations: list[str]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -145,6 +153,7 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "status": "running",
         "reply": None,
         "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
+        "variations": variation.pick_variations(),
     }
 
 
@@ -198,7 +207,10 @@ def build_graph(
         # Transient and last, so it outweighs the English tool results; never stored in state.
         # A HumanMessage, because some providers only accept system text at the start.
         language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
-        response = bound_model.invoke([system, *state["messages"], language])
+        # Same mechanism for the variations of this proposal, just before the language message
+        directives = state.get("variations") or []
+        transient = [HumanMessage(content=variation.variation_message(directives))] if directives else []
+        response = bound_model.invoke([system, *state["messages"], *transient, language])
         return {"messages": [response], "status": "running"}
 
     def remind(state: AgentState) -> dict[str, Any]:
@@ -299,6 +311,7 @@ def build_graph(
             update["attempts"] = 0
             update["last_error"] = None
             update["status"] = "running"
+            update["variations"] = variation.pick_variations()  # New proposal, new variations
             if comment:  # The comment is also a user message
                 update["reply_language"] = _next_language(state, comment)
         return update
@@ -306,7 +319,7 @@ def build_graph(
     def play(state: AgentState) -> dict[str, Any]:
         """Play the confirmed code through the play_code tool."""
         result = str(play_tool.invoke({"code": state["code"]}))
-        if not result.startswith("ERROR"):
+        if not is_error(result):
             return {"last_error": None, "status": "awaiting_feedback"}
 
         update = {
@@ -334,6 +347,7 @@ def build_graph(
             "decision": None,
             "reply": None,
             "reply_language": _next_language(state, text),
+            "variations": variation.pick_variations(),  # New proposal, new variations
             "status": "running",
         }
 

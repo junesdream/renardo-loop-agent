@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +94,71 @@ def test_search_sounds_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> 
         }
     ]
     assert " " not in out.split('"description"')[0]  # compact separators
-    assert calls == [{"query": "acid bass", "k": 3, "style": "acid", "instrument": "bass"}]
+    # The tool always fetches SOUND_CANDIDATES hits and samples among them
+    assert calls == [
+        {"query": "acid bass", "k": tools.SOUND_CANDIDATES, "style": "acid", "instrument": "bass"}
+    ]
+
+
+def make_hits(n: int) -> list[SoundHit]:
+    """n fake hits in score order (best first)."""
+    return [
+        SoundHit(
+            id=f"hit_{i}",
+            style="acid",
+            instrument="bass",
+            bpm=130,
+            description=f"Hit {i}",
+            code=GOOD_CODE,
+            distance=0.1 * i,
+        )
+        for i in range(n)
+    ]
+
+
+def returned_ids(out: str) -> list[str]:
+    return [item["id"] for item in json.loads(out)]
+
+
+def test_search_sounds_samples_3_of_6_in_score_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    hits = make_hits(6)
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda q, **kw: calls.append(kw) or hits)
+    monkeypatch.setattr(tools, "sound_rng", random.Random(42))
+
+    ids = returned_ids(run("search_sounds", query="acid bass"))
+
+    assert calls[0]["k"] == 6
+    assert len(ids) == 3
+    assert len(set(ids)) == 3
+    all_ids = [h.id for h in hits]
+    assert set(ids) <= set(all_ids)
+    assert ids == sorted(ids, key=all_ids.index)  # score order kept
+
+    # Same seed, same selection
+    monkeypatch.setattr(tools, "sound_rng", random.Random(42))
+    assert returned_ids(run("search_sounds", query="acid bass")) == ids
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_search_sounds_returns_all_when_3_or_fewer(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
+    hits = make_hits(n)
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda q, **kw: hits)
+    monkeypatch.setattr(tools, "sound_rng", random.Random(0))
+
+    assert returned_ids(run("search_sounds", query="acid bass")) == [h.id for h in hits]
+
+
+def test_search_sounds_different_seeds_can_differ(monkeypatch: pytest.MonkeyPatch) -> None:
+    hits = make_hits(6)
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda q, **kw: hits)
+
+    selections = set()
+    for seed in range(20):
+        monkeypatch.setattr(tools, "sound_rng", random.Random(seed))
+        selections.add(tuple(returned_ids(run("search_sounds", query="acid bass"))))
+
+    assert len(selections) > 1
 
 
 def test_search_docs_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -150,7 +215,8 @@ def test_validate_code_ok() -> None:
 
 def test_validate_code_blocked() -> None:
     out = run("validate_code", code=BAD_CODE)
-    assert out.startswith("ERROR:")
+    assert out.startswith("ERROR [code]: ")
+    assert tools.is_error(out) and tools.is_code_error(out)
     assert "Imports are not allowed" in out
 
 
@@ -169,7 +235,7 @@ def test_play_code_starts_runner_and_sends(fake_runner: FakeRunner) -> None:
 
 def test_play_code_refuses_blocked_code(fake_runner: FakeRunner) -> None:
     out = run("play_code", code=BAD_CODE)
-    assert out.startswith("ERROR:")
+    assert out.startswith("ERROR [code]: The code was rejected")
     assert "Imports are not allowed" in out
     assert fake_runner.sent == []
     assert fake_runner.started == 0
@@ -181,8 +247,8 @@ def test_play_code_returns_runner_error(fake_runner: FakeRunner) -> None:
         stdout="",
         stderr="themes/default.json warning\nNameError: name 'plucky' is not defined",
     )
-    out = run("play_code", code="p1 >> plucky([0, 1])")
-    assert out.startswith("ERROR: Renardo reported an error")
+    out = run("play_code", code="p1 >> pluck([0, 1])")
+    assert out.startswith("ERROR [code]: Renardo reported an error")
     assert "NameError: name 'plucky' is not defined" in out
     assert "themes/default.json" not in out
 
@@ -193,6 +259,69 @@ def test_play_code_runner_start_failure(fake_runner: FakeRunner) -> None:
 
     fake_runner.start = fail  # type: ignore[method-assign]
     assert run("play_code", code=GOOD_CODE) == "ERROR: SuperCollider is not running."
+
+
+# ---------------------------------------------------------------- code error vs environment error
+
+
+def test_renardo_error_is_code_error(fake_runner: FakeRunner) -> None:
+    fake_runner.result = RunResult(ok=False, stdout="", stderr="NameError: name 'plucky' is not defined")
+    assert tools.is_code_error(run("play_code", code="p1 >> pluck([0, 1])"))
+
+
+def test_guard_rejection_is_code_error(fake_runner: FakeRunner) -> None:
+    assert tools.is_code_error(run("play_code", code=BAD_CODE))
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("SuperCollider is not running. Start SuperCollider and run Renardo.start()."),
+        RuntimeError("Renardo runtime not ready after 15.0 s"),
+        TimeoutError("timed out"),
+        RuntimeError("Renardo runtime failed to start:\nboom"),
+    ],
+)
+def test_environment_errors_are_not_code_errors(fake_runner: FakeRunner, exc: Exception) -> None:
+    def fail() -> None:
+        raise exc
+
+    fake_runner.start = fail  # type: ignore[method-assign]
+    out = run("play_code", code=GOOD_CODE)
+    assert out.startswith("ERROR: ")
+    assert tools.is_error(out)
+    assert not tools.is_code_error(out)
+
+
+def test_environment_error_mentioning_renardo_is_not_code_error(fake_runner: FakeRunner) -> None:
+    """Classification follows the prefix the tool writes, not words inside the message."""
+    def fail() -> None:
+        raise RuntimeError("Renardo reported an error: SuperCollider unreachable")
+
+    fake_runner.start = fail  # type: ignore[method-assign]
+    assert not tools.is_code_error(run("play_code", code=GOOD_CODE))
+
+
+def test_ok_result_is_not_code_error(fake_runner: FakeRunner) -> None:
+    out = run("play_code", code=GOOD_CODE)
+    assert not tools.is_code_error(out)
+    assert not tools.is_error(out)
+
+
+@pytest.mark.parametrize(
+    ("result", "error", "code_error"),
+    [
+        ("OK: code is playing.", False, False),
+        ("OK", False, False),
+        ("ERROR: SuperCollider is not running.", True, False),
+        ("ERROR [code]: Renardo reported an error:\nNameError", True, True),
+        ("ERROR [code]: The code was rejected for these reasons:\n- ...", True, True),
+        ("No sounds found for instrument=kick, style=acid; try without the style filter.", False, False),
+    ],
+)
+def test_is_error_recognises_both_formats(result: str, error: bool, code_error: bool) -> None:
+    assert tools.is_error(result) is error
+    assert tools.is_code_error(result) is code_error
 
 
 def test_stop_playback_sends_clock_clear(fake_runner: FakeRunner) -> None:
@@ -230,7 +359,7 @@ def test_save_track_never_overwrites(tracks_dir: Path) -> None:
 
 def test_save_track_refuses_blocked_code(tracks_dir: Path) -> None:
     out = run("save_track", code=BAD_CODE, name="evil")
-    assert out.startswith("ERROR:")
+    assert out.startswith("ERROR [code]: ")
     assert not tracks_dir.exists() or list(tracks_dir.iterdir()) == []
 
 

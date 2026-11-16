@@ -275,3 +275,37 @@ All decisions made by me, 2026-11-10.
 
 **Alternative**
 - Keep sends `copy`:
+
+## Step 26: Variation, safer previews and real Renardo names
+
+**What**
+- `search_sounds` fetches the top 6 hits and returns a random sample of 3 (injectable `sound_rng`).
+- `VARIATION_RULE` in the system prompt: snippets are templates, vary them, never invent names.
+- `variation.py`: the code picks directives per proposal (always 1 SOUND + 1 RHYTHM, 50 % 1 EFFECT), kept during retries, sent to the LLM with each call. RHYTHM directives never touch the kick; the instruction says to keep the character of the requested style.
+- Code-Guard: `Scale.<name>` and synth names are checked against the installed Renardo package (scales from `Scale.names()`, synths from the SC code library) with "Did you mean" suggestions; scales called like functions are rejected; the first kick player must hit every beat (four-on-the-floor; swing dur lists are allowed).
+- Tool errors: code errors are `ERROR [code]: ...`, environment errors stay `ERROR: ...` (`is_error`, `is_code_error`).
+- UI: after a failed preview Play is shown again; only code errors pre-fill the Reject comment.
+
+**Why**
+- The same prompt in a new session always gave the same loop (deterministic RAG, the LLM copied snippets 1:1).
+- The variation rule in the prompt was ignored (3 sessions almost identical). Like the language fix (Step 19), the code has to enforce it.
+- With more variation the LLM invented names (`Scale.minor(...)`, `Scale.major_pentatonic`), which only failed at runtime after Play.
+- Random directives broke the style: a `dur` list on the kick destroyed the four-on-the-floor of hypnotic techno.
+- "SuperCollider not running" was pre-filled as a Reject comment, but the LLM cannot fix environment errors.
+
+**Alternative**
+- Copy check in validate (reject lines copied 1:1 from snippets): enforces variation, but costs extra LLM rounds.
+- Higher temperature: changes wording, not the code, against strong examples in the context.
+- "No dur list on the kick": would reject our own tested groove/hardgroove snippets with swing.
+- String matching on error texts in app.py: fragile (a test showed an environment error with the same words).
+
+**Learned**
+- A rule in the prompt is a wish, a check in the code is a guarantee (same lesson as Step 19).
+- Variation needs style knowledge, otherwise it sounds forced.
+- Findings:
+  - The kick check also blocks a wanted half-time kick or breakdown. The Arrangement step needs a switch for this.
+  - Renardo runs code line by line: a runtime error in line 3 still plays lines 1-2.
+  - "SynthDef not found" errors only appear in the SuperCollider window, not in the app.
+  - In the CLI play node, environment errors still go back to the LLM and cost an attempt.
+  - The agent sometimes adds a layer that was not asked for (acid: hi-hat).
+- Result: 537 passed, 1 skipped. Browser tests: 3 sessions with the same prompt gave 3 different loops; hypnotic, driving and acid sound clearly different, kick always four-on-the-floor, 0 runtime errors.

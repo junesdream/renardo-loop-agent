@@ -21,7 +21,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
 from pydantic import Field
 
-from renardo_loop_agent import tools
+from renardo_loop_agent import tools, variation
 from renardo_loop_agent.graph import (
     DECISIONS,
     EXPLANATION_FIELD_TEXT,
@@ -39,12 +39,15 @@ from renardo_loop_agent.prompts import (
     REJECT_WITHOUT_COMMENT,
     REMINDER,
     SYSTEM_PROMPT,
+    VARIATION_INSTRUCTION_PREFIX,
+    VARIATION_RULE,
     build_system_prompt,
 )
 from renardo_loop_agent.rag.search import SoundHit
 from renardo_loop_agent.renardo_runner import RunResult
 
 GOOD_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)'
+TRANSIENT_PREFIXES = (LANGUAGE_INSTRUCTION_PREFIX, VARIATION_INSTRUCTION_PREFIX)
 BAD_CODE = "import os"
 _ids = itertools.count()
 
@@ -60,6 +63,16 @@ def ai(*tool_calls: dict[str, Any], content: str = "") -> AIMessage:
 
 
 NEXT_IDEA = "Add a rolling acid bassline."
+
+
+def is_transient(message: Any) -> bool:
+    """Language and variation messages: sent with each LLM call, never stored."""
+    return str(message.content).startswith(TRANSIENT_PREFIXES)
+
+
+def real_user_messages(messages: list[Any]) -> list[HumanMessage]:
+    """HumanMessages without the transient language / variation messages."""
+    return [m for m in messages if isinstance(m, HumanMessage) and not is_transient(m)]
 
 
 def submit(code: str = GOOD_CODE, explanation: str = "Kick added.", next_idea: str = NEXT_IDEA) -> AIMessage:
@@ -267,9 +280,8 @@ def test_reject_comment_leads_to_new_proposal(fake_runner: FakeRunner) -> None:
     assert payload["type"] == "confirm"
     assert payload["code"] == SECOND_CODE
     assert len(model.received) == 2
-    user_messages = [m for m in model.received[-1] if isinstance(m, HumanMessage)]
-    # Last real user message (before the transient language instruction) is the comment
-    assert user_messages[-2].content == "Too boring"
+    # Last real user message (before the transient variation and language messages) is the comment
+    assert real_user_messages(model.received[-1])[-1].content == "Too boring"
     assert fake_runner.sent == []
 
 
@@ -278,8 +290,7 @@ def test_reject_without_comment_uses_default_text(fake_runner: FakeRunner) -> No
     graph, config, _ = start(model)
     resume(graph, config, {"decision": "reject"})
 
-    user_messages = [m for m in model.received[-1] if isinstance(m, HumanMessage)]
-    assert user_messages[-2].content == REJECT_WITHOUT_COMMENT
+    assert real_user_messages(model.received[-1])[-1].content == REJECT_WITHOUT_COMMENT
 
 
 def test_reject_resets_attempts(fake_runner: FakeRunner) -> None:
@@ -354,6 +365,19 @@ def test_no_tool_call_three_times_fails() -> None:
     assert result["status"] == "failed"
 
 
+def test_kick_that_breaks_four_on_the_floor_goes_back_to_agent() -> None:
+    broken_kick = 'k1 >> play("x...x...x...x...", dur=[1/4, 1/4, 1/2, 1/4])'
+    model = ScriptedModel(responses=[submit(broken_kick), submit()])
+    graph, config, result = start(model)
+
+    # The validation error went back to the LLM, which then submitted a steady kick
+    assert interrupt_value(result)["code"] == GOOD_CODE
+    errors = [str(m.content) for m in model.received[1] if isinstance(m, ToolMessage)]
+    assert "breaks four-on-the-floor" in errors[-1]
+    assert "(style)" in errors[-1]
+    assert graph.get_state(config).values["attempts"] == 1
+
+
 def test_play_error_goes_back_to_agent(fake_runner: FakeRunner) -> None:
     fake_runner.result = RunResult(ok=False, stdout="", stderr="NameError: name 'plucky' is not defined")
     model = ScriptedModel(responses=[submit(), submit()])
@@ -367,9 +391,38 @@ def test_play_error_goes_back_to_agent(fake_runner: FakeRunner) -> None:
     error_messages = [
         m
         for m in model.received[1]
-        if isinstance(m, HumanMessage) and not str(m.content).startswith(LANGUAGE_INSTRUCTION_PREFIX)
+        if isinstance(m, HumanMessage) and not is_transient(m)
     ]
     assert "NameError" in str(error_messages[-1].content)
+
+
+def test_play_code_error_and_environment_error_both_count_as_errors(fake_runner: FakeRunner) -> None:
+    """'ERROR [code]: ...' (Renardo error) and 'ERROR: ...' (environment) both go back to the agent."""
+
+    def play_errors(call_index: int) -> list[str]:
+        return [
+            str(m.content)
+            for m in model.received[call_index]
+            if isinstance(m, HumanMessage) and not is_transient(m)
+        ]
+
+    fake_runner.result = RunResult(ok=False, stdout="", stderr="NameError: boom")
+    model = ScriptedModel(responses=[submit(), submit(), submit()])
+    graph, config, _ = start(model)
+
+    resume(graph, config, {"decision": "play"})
+    assert "ERROR [code]: Renardo reported an error" in play_errors(1)[-1]
+
+    def fail() -> None:
+        raise RuntimeError("SuperCollider is not running.")
+
+    fake_runner.is_running = False
+    fake_runner.start = fail  # type: ignore[method-assign]
+    result = resume(graph, config, {"decision": "play"})
+
+    assert interrupt_value(result)["type"] == "confirm"  # Back at the agent, not awaiting feedback
+    assert "ERROR: SuperCollider is not running." in play_errors(2)[-1]
+    assert graph.get_state(config).values["attempts"] == 2
 
 
 def test_play_error_three_times_fails(fake_runner: FakeRunner) -> None:
@@ -621,3 +674,124 @@ def test_submit_without_next_idea_fails_after_max_attempts() -> None:
     assert state["status"] == "failed"
     assert state["last_error"].startswith("ERROR:")
     assert "next_idea" in state["last_error"]
+
+
+# ---------------------------------------------------------------- variations
+
+
+@pytest.fixture
+def scripted_variations(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """pick_variations returns ['v1a', 'v1b'], then ['v2a', 'v2b'], ...; returns the picks made."""
+    picks: list[list[str]] = []
+
+    def pick(rng: Any = None) -> list[str]:
+        n = len(picks) + 1
+        picks.append([f"v{n}a", f"v{n}b"])
+        return picks[-1]
+
+    monkeypatch.setattr(variation, "pick_variations", pick)
+    return picks
+
+
+def variation_messages(messages: list[Any]) -> list[str]:
+    return [
+        str(m.content)
+        for m in messages
+        if isinstance(m, HumanMessage) and str(m.content).startswith(VARIATION_INSTRUCTION_PREFIX)
+    ]
+
+
+def test_variation_instruction_reaches_the_llm(scripted_variations: list[list[str]]) -> None:
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start(model)
+
+    sent = model.received[0]
+    expected = variation.variation_message(["v1a", "v1b"])
+    # Second to last, right before the language message
+    assert sent[-2].content == expected
+    assert isinstance(sent[-2], HumanMessage)
+    assert str(sent[-1].content).startswith(LANGUAGE_INSTRUCTION_PREFIX)
+    assert "Apply these variations to the snippets" in expected
+    assert "- v1a\n- v1b" in expected
+    # Never stored in the history
+    stored = graph.get_state(config).values["messages"]
+    assert not any(is_transient(m) for m in stored)
+
+
+def test_real_directives_reach_the_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    import random
+
+    monkeypatch.setattr(variation, "variation_rng", random.Random(7))
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start(model)
+
+    directives = graph.get_state(config).values["variations"]
+    assert len(directives) in (2, 3)
+    assert all(d in variation.VARIATION_DIRECTIVES for d in directives)
+    [message] = variation_messages(model.received[0])
+    assert all(d in message for d in directives)
+
+
+def test_variations_stay_the_same_during_retries(
+    fake_runner: FakeRunner, scripted_variations: list[list[str]]
+) -> None:
+    # validate retry (blocked code), then a play error retry, all for the same proposal
+    fake_runner.result = RunResult(ok=False, stdout="", stderr="NameError: boom")
+    model = ScriptedModel(responses=[submit(BAD_CODE), submit(), submit()])
+    graph, config, _ = start(model)
+    resume(graph, config, {"decision": "play"})
+
+    assert len(model.received) == 3
+    expected = variation.variation_message(["v1a", "v1b"])
+    for sent in model.received:
+        assert variation_messages(sent) == [expected]
+    assert scripted_variations == [["v1a", "v1b"]]  # Picked once
+    assert graph.get_state(config).values["variations"] == ["v1a", "v1b"]
+
+
+def test_variations_stay_the_same_after_a_reminder(scripted_variations: list[list[str]]) -> None:
+    model = ScriptedModel(responses=[ai(content="Here is a loop"), submit()])
+    start(model)
+    assert [variation_messages(sent) for sent in model.received] == [
+        [variation.variation_message(["v1a", "v1b"])]
+    ] * 2
+
+
+def test_reject_picks_new_variations(fake_runner: FakeRunner, scripted_variations: list[list[str]]) -> None:
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE)])
+    graph, config, _ = start(model)
+    resume(graph, config, {"decision": "reject", "comment": "Too boring"})
+
+    assert graph.get_state(config).values["variations"] == ["v2a", "v2b"]
+    assert variation_messages(model.received[-1]) == [variation.variation_message(["v2a", "v2b"])]
+
+
+def test_feedback_picks_new_variations(fake_runner: FakeRunner, scripted_variations: list[list[str]]) -> None:
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE)])
+    graph, config, _ = start(model)
+    resume(graph, config, {"decision": "copy"})
+    resume(graph, config, {"feedback": "Add a bass"})
+
+    assert graph.get_state(config).values["variations"] == ["v2a", "v2b"]
+    assert variation_messages(model.received[-1]) == [variation.variation_message(["v2a", "v2b"])]
+
+
+def test_new_request_picks_new_variations(scripted_variations: list[list[str]]) -> None:
+    """Every new session / user request starts with its own pick."""
+    first = initial_state("Make a hypnotic techno loop")
+    second = initial_state("Make a hypnotic techno loop")
+    assert first["variations"] == ["v1a", "v1b"]
+    assert second["variations"] == ["v2a", "v2b"]
+
+
+def test_no_variation_message_without_directives() -> None:
+    model = ScriptedModel(responses=[submit()])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke({**initial_state("Make a kick"), "variations": []}, config)
+    assert variation_messages(model.received[0]) == []
+
+
+def test_system_prompt_keeps_variation_rule_and_explains_the_message() -> None:
+    assert VARIATION_RULE in SYSTEM_PROMPT
+    assert VARIATION_INSTRUCTION_PREFIX in SYSTEM_PROMPT

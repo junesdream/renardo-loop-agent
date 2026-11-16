@@ -353,7 +353,7 @@ def test_reject_after_preview(fake: FakeAgent) -> None:
 
 
 def test_preview_error_is_shown_and_prefills_comment(fake: FakeAgent) -> None:
-    fake.play_result = "ERROR: Renardo reported an error: NameError"
+    fake.play_result = "ERROR [code]: Renardo reported an error: NameError"
     at = at_code_card(fake)
     card_button(at, "play").click().run()
 
@@ -365,6 +365,86 @@ def test_preview_error_is_shown_and_prefills_comment(fake: FakeAgent) -> None:
     fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
     card_button(at, "reject").click().run()
     assert "NameError" in last_resume(fake)["comment"]
+
+
+SC_ERROR = "ERROR: SuperCollider is not running. Start SuperCollider and run Renardo.start()."
+
+
+def reject_comment_box(at: AppTest) -> Any:
+    return next(w for w in at.text_input if (w.key or "").startswith("reject_comment"))
+
+
+def test_failed_preview_shows_play_keep_reject(fake: FakeAgent) -> None:
+    fake.play_result = SC_ERROR
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+
+    assert not at.exception
+    keys = button_keys(at)
+    assert {"play", "keep", "reject"} <= keys
+    assert "copy" not in keys
+
+
+def test_play_retries_failed_preview(fake: FakeAgent) -> None:
+    fake.play_result = SC_ERROR
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+
+    fake.play_result = "OK: code is playing."  # E.g. the user started SuperCollider
+    runs_before = len(fake.inputs)
+    card_button(at, "play").click().run()
+
+    assert not at.exception
+    assert fake.played == [CODE, CODE]
+    assert len(fake.inputs) == runs_before  # Still only a preview
+    assert not any("Preview failed" in error.value for error in at.error)
+    keys = button_keys(at)
+    assert {"keep", "reject"} <= keys
+    assert "play" not in keys  # Successful preview: Keep / Reject only, as before
+
+
+def test_successful_preview_has_no_play_button(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    assert "play" not in button_keys(at)
+    assert reject_comment_box(at).value == ""
+
+
+def test_environment_error_does_not_prefill_comment(fake: FakeAgent) -> None:
+    fake.play_result = SC_ERROR
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+
+    assert any("SuperCollider is not running" in error.value for error in at.error)
+    assert reject_comment_box(at).value == ""
+
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    card_button(at, "reject").click().run()
+    assert last_resume(fake) == {"decision": "reject", "comment": ""}
+
+
+def test_retry_with_code_error_prefills_comment(fake: FakeAgent) -> None:
+    fake.play_result = SC_ERROR
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    assert reject_comment_box(at).value == ""
+
+    fake.play_result = "ERROR [code]: Renardo reported an error:\nNameError: name 'plucky' is not defined"
+    card_button(at, "play").click().run()
+
+    assert not at.exception
+    assert "NameError" in reject_comment_box(at).value
+
+
+def test_keep_after_failed_preview(fake: FakeAgent) -> None:
+    fake.play_result = SC_ERROR
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+
+    assert not at.exception
+    assert last_resume(fake) == {"decision": "keep"}
 
 
 # ---------------------------------------------------------------- C: play again after stop

@@ -43,7 +43,7 @@ def init_state() -> None:
         "applied_settings": None,  # Settings the current session was built with
         "config_error": None,  # e.g. missing API key
         "card_id": 0,  # Changes per proposal, so the reject comment box starts empty
-        "preview": None,  # {"card": card_id, "result": play_code result} after ▶ Play on a card
+        "preview": None,  # {"card": card_id, "result": play_code result, "attempt": n} after ▶ Play
         "playing": False,  # True after a successful play, False after Stop / New session
         "notice": None,  # Toast text to show after the next rerun
     }
@@ -68,7 +68,7 @@ def notify(text: str) -> None:
 def play(code: str) -> str:
     """Play code through the session layer and remember whether it is playing."""
     result = agent.play_code(code)
-    st.session_state.playing = not result.startswith("ERROR")
+    st.session_state.playing = not agent.is_error(result)
     return result
 
 
@@ -271,10 +271,22 @@ def sidebar() -> dict[str, Any]:
 # ---------------------------------------------------------------- main area
 
 
+def preview_card(card: int, code: str) -> None:
+    """Play the card's code as a preview (again, after a failed one) and rerun."""
+    previous = current_preview()
+    attempt = previous["attempt"] + 1 if previous is not None else 1
+    st.session_state.preview = {"card": card, "result": play(code), "attempt": attempt}
+    st.rerun()  # Card stays; the graph is not resumed
+
+
 def code_card(payload: dict[str, Any]) -> None:
-    """The proposal: ▶ Play previews it; then Keep / Reject. Without preview: Copy / Reject."""
+    """The proposal: ▶ Play previews it; then Keep / Reject. Without preview: Copy / Reject.
+    After a failed preview: ▶ Play (retry) / Keep / Reject."""
     preview = current_preview()
-    preview_error = preview is not None and str(preview["result"]).startswith("ERROR")
+    result = str(preview["result"]) if preview is not None else ""
+    preview_error = agent.is_error(result)
+    # Only code errors go into the reject comment; the agent cannot fix e.g. SuperCollider not running
+    prefill = f"Renardo error while playing: {result}" if agent.is_code_error(result) else ""
     with st.container(border=True):
         st.subheader("Proposal")
         if payload.get("explanation"):
@@ -285,12 +297,12 @@ def code_card(payload: dict[str, Any]) -> None:
         if preview_error:
             st.error(f"Preview failed: {preview['result']}")
 
-        # A new key after the preview, so the box can start with the error text
-        suffix = "preview" if preview is not None else "new"
+        # A new key per preview attempt, so the box starts with the latest error text
+        attempt = preview["attempt"] if preview is not None else 0
         comment = st.text_input(
             "Comment for Reject (optional)",
-            value=f"Renardo error while playing: {preview['result']}" if preview_error else "",
-            key=f"reject_comment_{st.session_state.card_id}_{suffix}",
+            value=prefill,
+            key=f"reject_comment_{st.session_state.card_id}_{attempt}",
             placeholder="e.g. darker, less hi-hats",
         )
         # Buttons are identified by key alone, so every card gets its own keys;
@@ -299,10 +311,15 @@ def code_card(payload: dict[str, Any]) -> None:
         columns = st.columns(3)
         if preview is None:
             if payload.get("play_enabled") and columns[0].button("▶ Play", key=f"play_{card}", type="primary"):
-                st.session_state.preview = {"card": card, "result": play(payload["code"])}
-                st.rerun()  # Card stays; the graph is not resumed
+                preview_card(card, payload["code"])
             if columns[1].button("Copy", key=f"copy_{card}", help="Accept without playing"):
                 decide(payload, "copy")
+        elif preview_error:
+            # E.g. start SuperCollider, then try again
+            if columns[0].button("▶ Play", key=f"play_{card}", type="primary", help="Try the preview again"):
+                preview_card(card, payload["code"])
+            if columns[1].button("Keep", key=f"keep_{card}", help="Accept the loop anyway"):
+                decide(payload, "keep")
         elif columns[0].button("Keep", key=f"keep_{card}", type="primary", help="Accept the previewed loop"):
             decide(payload, "keep")
         if columns[2].button("Reject", key=f"reject_{card}", help="The agent makes a new proposal"):

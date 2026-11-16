@@ -4,7 +4,25 @@ from __future__ import annotations
 
 import pytest
 
-from renardo_loop_agent.code_guard import MAX_CODE_CHARS, check_code
+from renardo_loop_agent import code_guard
+from renardo_loop_agent.code_guard import (
+    MAX_CODE_CHARS,
+    RenardoNames,
+    check_code,
+    get_renardo_names,
+)
+
+# Fixed names, so these tests do not depend on the installed renardo package
+FAKE_NAMES = RenardoNames(
+    scales=frozenset({"major", "minor", "dorian", "majorPentatonic", "minorPentatonic", "chromatic"}),
+    synths=frozenset({"play", "pluck", "bass", "dbass", "acidbass", "sawbass", "blip", "MidiOut"}),
+)
+
+
+@pytest.fixture(autouse=True)
+def fake_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """check_code() without explicit names uses FAKE_NAMES."""
+    monkeypatch.setattr(code_guard, "get_renardo_names", lambda: FAKE_NAMES)
 
 MULTI_PLAYER_BLOCK = """\
 d1 >> play("x-o-")
@@ -101,12 +119,12 @@ def test_to_feedback_lists_line_and_message() -> None:
 
 @pytest.mark.parametrize("name", ["d1", "p1", "s1", "hh", "k2", "a0"])
 def test_valid_player_names_are_allowed(name: str) -> None:
-    assert check_code(f'{name} >> play("x...")').ok
+    assert check_code(f'{name} >> play("x...", dur=1/4)').ok
 
 
 @pytest.mark.parametrize("name", ["sn1", "P1", "p", "kick", "Hh"])
 def test_invalid_player_names_are_blocked(name: str) -> None:
-    result = check_code(f'{name} >> play("x...")')
+    result = check_code(f'{name} >> play("x...", dur=1/4)')
     assert not result.ok
     assert result.issues[0].kind == "player"
     assert f"Invalid player name '{name}'" in result.issues[0].message
@@ -128,3 +146,260 @@ def test_normal_variables_are_still_allowed() -> None:
 
 def test_player_in_expression_with_plus_is_checked() -> None:
     assert not check_code("lead >> pluck([0]) + var([0, 3], 8)").ok
+
+
+# ---------------------------------------------------------------- Renardo names: scales
+
+
+def name_issues(code: str, names: RenardoNames | None = None) -> list[str]:
+    result = check_code(code, names)
+    return [issue.message for issue in result.issues if issue.kind == "name"]
+
+
+def test_unknown_scale_with_suggestion() -> None:
+    result = check_code("p1 >> pluck([0, 2, 4], scale=Scale.major_pentatonic)")
+    assert not result.ok
+    assert result.issues[0].kind == "name"
+    assert result.issues[0].message == "Unknown scale 'major_pentatonic'. Did you mean: majorPentatonic?"
+    assert "Line 1 (name): Unknown scale 'major_pentatonic'" in result.to_feedback()
+
+
+def test_unknown_scale_close_typo_is_suggested() -> None:
+    messages = name_issues("Scale.default = Scale.dorain")
+    assert messages and "Did you mean: dorian" in messages[0]
+
+
+def test_unknown_scale_without_close_match_gives_hint() -> None:
+    messages = name_issues("p1 >> pluck([0], scale=Scale.xyzzy)")
+    assert messages == [
+        "Unknown scale 'xyzzy'. Use a scale from the retrieved snippets or docs (e.g. minor, major, dorian)."
+    ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "p1 >> pluck([0, 2, 4], scale=Scale.minor)",
+        "Scale.default = Scale.majorPentatonic",
+        'Scale.default.set("minor")',
+        "p1 >> pluck([0, 2], scale=Scale.choose())",
+    ],
+)
+def test_valid_scale_passes(code: str) -> None:
+    assert check_code(code).ok, check_code(code).to_feedback()
+
+
+def test_scale_called_as_function_is_an_error() -> None:
+    result = check_code("p1 >> pluck([0, 2, 4], scale=Scale.minor([0, 2]))")
+    assert not result.ok
+    messages = [i.message for i in result.issues]
+    assert len(messages) == 1
+    assert messages[0].startswith("Scale.minor is a scale, not a function")
+    assert "scale=Scale.minor" in messages[0]
+
+
+# ---------------------------------------------------------------- Renardo names: synths
+
+
+def test_unknown_synth_with_suggestion() -> None:
+    result = check_code("b1 >> acid_bass([0, 3], dur=1/2)")
+    assert not result.ok
+    assert result.issues[0].kind == "name"
+    assert result.issues[0].message == "Unknown synth 'acid_bass'. Did you mean: acidbass?"
+
+
+def test_unknown_synth_typo_suggests_close_names() -> None:
+    messages = name_issues("p1 >> plucky([0, 1])")
+    assert messages and messages[0].startswith("Unknown synth 'plucky'. Did you mean: pluck")
+
+
+def test_unknown_synth_without_close_match_gives_hint() -> None:
+    assert name_issues("s1 >> zzzzqq([0])") == [
+        "Unknown synth 'zzzzqq'. Use a synth from the retrieved snippets or docs (e.g. play, pluck, bass)."
+    ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'd1 >> play("x-o-")',
+        "b1 >> bass([0, 3], dur=4)",
+        "p1 >> pluck([0, 2]).every(4, 'reverse')",
+        "p1 >> pluck([0, 2]) + (0, 2)",
+        "p1 >> blip",
+        "m1 >> MidiOut([0, 2])",
+    ],
+)
+def test_valid_synth_passes(code: str) -> None:
+    assert check_code(code).ok, check_code(code).to_feedback()
+
+
+def test_synth_inside_method_chain_is_checked() -> None:
+    assert name_issues("p1 >> plcuk([0, 2]).every(4, 'reverse')")
+
+
+def test_explicit_names_override_the_loaded_ones() -> None:
+    names = RenardoNames(scales=frozenset({"minor"}), synths=frozenset({"play", "keys"}))
+    assert check_code("k1 >> keys([0])", names).ok
+    assert not check_code("p1 >> pluck([0])", names).ok
+
+
+# ---------------------------------------------------------------- Renardo names: loading
+
+
+def test_loading_failure_skips_the_name_checks(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken() -> frozenset[str]:
+        raise ImportError("No module named 'renardo'")
+
+    monkeypatch.undo()  # Use the real (cached) loader, not FAKE_NAMES
+    monkeypatch.setattr(code_guard, "_load_scale_names", broken)
+    monkeypatch.setattr(code_guard, "_load_synth_names", broken)
+    get_renardo_names.cache_clear()
+    try:
+        with caplog.at_level("WARNING", logger="renardo_loop_agent.code_guard"):
+            names = code_guard.get_renardo_names()
+        assert names == RenardoNames(scales=None, synths=None)
+        assert "skipping the scale check" in caplog.text
+        assert "skipping the synth check" in caplog.text
+
+        # Code with invented names is not blocked; security checks still run
+        assert check_code("p1 >> gibtsnicht([0], scale=Scale.nope)").ok
+        assert not check_code("import os").ok
+    finally:
+        get_renardo_names.cache_clear()  # The next caller loads the real names again
+
+
+def test_partial_loading_failure_keeps_the_other_check() -> None:
+    names = RenardoNames(scales=None, synths=frozenset({"play"}))
+    assert check_code("p1 >> play('x', scale=Scale.nope)", names).ok
+    assert not check_code("p1 >> pluck([0])", names).ok
+
+
+def test_names_are_loaded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.undo()
+    monkeypatch.setattr(code_guard, "_load_scale_names", lambda: calls.append("s") or frozenset({"minor"}))
+    monkeypatch.setattr(code_guard, "_load_synth_names", lambda: calls.append("y") or frozenset({"play"}))
+    get_renardo_names.cache_clear()
+    try:
+        code_guard.get_renardo_names()
+        code_guard.get_renardo_names()
+        assert calls == ["s", "y"]
+    finally:
+        get_renardo_names.cache_clear()
+
+
+def test_real_renardo_names_load_from_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The installed renardo package provides real scale and synth names (no SuperCollider)."""
+    pytest.importorskip("renardo")
+    monkeypatch.undo()
+    get_renardo_names.cache_clear()
+    try:
+        scales = code_guard._load_scale_names()
+        assert {"major", "minor", "majorPentatonic"} <= scales
+        assert "major_pentatonic" not in scales
+        try:
+            synths = code_guard._load_synth_names()
+        except RuntimeError as exc:  # SC code pack not downloaded on this machine
+            pytest.skip(str(exc))
+        assert {"play", "pluck", "bass"} <= synths
+    finally:
+        get_renardo_names.cache_clear()
+
+
+# ---------------------------------------------------------------- kick: four-on-the-floor
+
+
+def style_issues(code: str) -> list[str]:
+    return [issue.message for issue in check_code(code).issues if issue.kind == "style"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'k1 >> play("x...x...x...x...", dur=1/4)',
+        'k1 >> play("V...V...V...V.x.", dur=1/4)',  # Extra kick between beats is fine
+        'k1 >> play("x...x...x...x..v", dur=[0.28, 0.22])',  # Swing keeps every beat
+        'k1 >> play("X...X...X...X..x", dur=P[0.27, 0.23])',
+        'k1 >> play("x", dur=1)',
+        'k1 >> play("x")',  # Default dur 1: one kick per beat
+        'k1 >> play("x.x.", dur=1/2)',
+        'k1 >> play("x...x...", dur=1/4, sample=2, lpf=linvar([600, 4000], 16))',
+        'k1 >> play("x...x...", dur=1/4).every(4, "stutter", 2)',
+    ],
+)
+def test_four_on_the_floor_kick_passes(code: str) -> None:
+    assert style_issues(code) == []
+
+
+def test_kick_dur_list_that_breaks_the_beat_is_an_error() -> None:
+    result = check_code('k1 >> play("x...x...x...x...", dur=[1/4, 1/4, 1/2, 1/4])')
+    assert not result.ok
+    [issue] = result.issues
+    assert issue.kind == "style"
+    assert issue.line == 1
+    assert issue.message.startswith("Kick player 'k1' breaks four-on-the-floor")
+    assert "dur=[1 / 4, 1 / 4, 1 / 2, 1 / 4]" in issue.message
+    assert "The kick must hit every beat" in issue.message
+    assert "apply rhythm variations to other players" in issue.message
+    assert "Line 1 (style)" in result.to_feedback()
+
+
+@pytest.mark.parametrize(
+    ("code", "missing"),
+    [
+        ('k1 >> play("x.......", dur=1/4)', "no kick on beat 2 (of 2)"),  # Half-time
+        ('k1 >> play("x...")', "no kick on beat 2, 3, 4 (of 4)"),  # Default dur 1
+        ('k1 >> play("x..x..x.", dur=1/4)', "no kick on beat"),  # Broken pattern
+    ],
+)
+def test_kick_pattern_with_missing_beats_is_an_error(code: str, missing: str) -> None:
+    [message] = style_issues(code)
+    assert missing in message
+
+
+def test_kick_that_never_lines_up_with_whole_beats_is_an_error() -> None:
+    [message] = style_issues('k1 >> play("x", dur=0.3)')
+    assert "does not line up with whole beats" in message
+
+
+def test_only_the_first_kick_player_is_checked() -> None:
+    code = (
+        'k1 >> play("x...x...x...x...", dur=1/4)\n'
+        'k2 >> play("..v...v...v...v.", dur=1/4)'  # Offbeat layer, not the main kick
+    )
+    assert style_issues(code) == []
+
+
+def test_first_kick_player_in_source_order_is_checked() -> None:
+    code = (
+        'k1 >> play("x.......", dur=1/4)\n'
+        'k2 >> play("x...x...x...x...", dur=1/4)'
+    )
+    [message] = style_issues(code)
+    assert "'k1'" in message
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'd1 >> play("x-o-")',  # Mixed drum pattern: kick cannot be separated
+        'k1 >> play("(V.).(.x.)(v.)", dur=1/4)',  # Parentheses: alternating pattern
+        'k1 >> play("x.[xx].", dur=1/4)',  # Brackets: sub-beats
+        'k1 >> play("x.......", dur=var([1/4, 1/2], 8))',  # dur not a plain number
+        'k1 >> play("x.......", dur=PDur(3, 8))',
+    ],
+)
+def test_unverifiable_kick_is_skipped(code: str) -> None:
+    assert style_issues(code) == []
+
+
+def test_non_kick_players_may_use_dur_lists() -> None:
+    code = (
+        'k1 >> play("x...x...x...x...", dur=1/4)\n'
+        'h1 >> play("-.-.--.-", dur=[1/4, 1/4, 1/2])\n'
+        "b1 >> bass([0, 3], dur=[3/4, 3/4, 1/2])"
+    )
+    assert check_code(code).ok

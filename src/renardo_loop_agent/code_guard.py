@@ -1,13 +1,18 @@
 """Static safety check for LLM-generated Renardo code before it reaches the runtime.
 
-The code is only parsed with ast, never executed.
+The code is only parsed with ast, never executed. Besides security, it checks Renardo names
+the LLM tends to invent (scales, synths), so they fail here instead of at runtime after Play.
 """
 
 from __future__ import annotations
 
 import ast
+import difflib
+import functools
 import logging
+import math
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel
@@ -15,6 +20,7 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 MAX_CODE_CHARS = 5000
+REJECTED_HEADER = "The code was rejected for these reasons:"  # First line of to_feedback()
 
 # Builtins that could escape the live-coding sandbox
 BLOCKED_CALLS = {
@@ -60,6 +66,111 @@ BLOCKED_NAMES = {
 # setting core.INSTANCIATE_FOXDOT_PLAYERS is enabled (the default); other names raise NameError.
 PLAYER_NAME_RE = re.compile(r"[a-z][a-z0-9]")
 
+# ---------------------------------------------------------------- Renardo names
+
+# Public helpers on Renardo's Scale object that are not scales (renardo/lib/Scale.py, class __scale__)
+SCALE_HELPERS = frozenset({"default", "choose", "names", "scales", "library", "get_scale"})
+
+# Player targets that are not files in the SC code library:
+# - play: the sampler, loaded from special_sccode/play1.py / play2.py
+#   (renardo/runtime/synthdefs_initialisation.py)
+# - MidiOut: MIDI output (renardo/sc_backend/Midi.py, imported in renardo/runtime/__init__.py)
+EXTRA_SYNTHS = frozenset({"play", "MidiOut"})
+
+
+@dataclass(frozen=True)
+class RenardoNames:
+    """Real Renardo names; a set that is None is not checked (it could not be loaded)."""
+
+    scales: frozenset[str] | None
+    synths: frozenset[str] | None
+
+
+def _load_scale_names() -> frozenset[str]:
+    """All scale names, from renardo.lib.Scale (pure Python, no SuperCollider needed)."""
+    from renardo.lib.Scale import Scale
+
+    names = frozenset(Scale.names())
+    if not names:
+        raise RuntimeError("renardo.lib.Scale has no scales")
+    return names
+
+
+def _load_synth_names() -> frozenset[str]:
+    """All instrument SynthDefs of the activated SC code banks, plus play and MidiOut.
+
+    Reads the file names in the user's SC code library (one .py file per instrument, file name =
+    synth name) the same way renardo/runtime/synthdefs_initialisation.py does, but without
+    loading anything into SuperCollider or starting the runtime.
+    """
+    from renardo.gatherer.sccode_management.scresource_library import SCResourceLibrary
+    from renardo.settings_manager import settings
+
+    library = SCResourceLibrary(settings.get_path("SCCODE_LIBRARY"))
+    active = settings.get("sc_backend.ACTIVATED_SCCODE_BANKS")
+    names = {
+        resource.name
+        for bank in library
+        if bank.name in active
+        for category in bank.instruments
+        for resource in category
+    }
+    if not names:  # e.g. SC code pack not downloaded yet: checking would block every synth
+        raise RuntimeError("no instruments found in the Renardo SC code library")
+    return frozenset(names) | EXTRA_SYNTHS
+
+
+@functools.cache
+def get_renardo_names() -> RenardoNames:
+    """Load the real names once; a part that fails to load is logged and skipped (None)."""
+    scales: frozenset[str] | None = None
+    synths: frozenset[str] | None = None
+    try:
+        scales = _load_scale_names()
+    except Exception:
+        logger.exception("Could not load Renardo scale names, skipping the scale check")
+    try:
+        synths = _load_synth_names()
+    except Exception:
+        logger.exception("Could not load Renardo synth names, skipping the synth check")
+    return RenardoNames(scales=scales, synths=synths)
+
+
+def suggest(name: str, candidates: frozenset[str], n: int = 3) -> list[str]:
+    """Closest real names to `name`, ignoring case and underscores (major_pentatonic ->
+    majorPentatonic)."""
+    by_key = {c.lower().replace("_", ""): c for c in candidates}
+    key = name.lower().replace("_", "")
+    if key in by_key:
+        return [by_key[key]]
+    return [by_key[k] for k in difflib.get_close_matches(key, list(by_key), n=n, cutoff=0.6)]
+
+
+def _unknown_message(what: str, name: str, candidates: frozenset[str], hint: str) -> str:
+    matches = suggest(name, candidates)
+    if matches:
+        return f"Unknown {what} '{name}'. Did you mean: {', '.join(matches)}?"
+    return f"Unknown {what} '{name}'. {hint}"
+
+
+def _player_synth(node: ast.expr) -> ast.Name | None:
+    """The synth name in the right side of `p1 >> ...`.
+
+    Handles pluck(...), pluck, pluck(...).every(...) and pluck(...) + (0, 2).
+    """
+    while True:
+        if isinstance(node, ast.Name):
+            return node
+        if isinstance(node, ast.Call):
+            node = node.func
+        elif isinstance(node, ast.Attribute):
+            node = node.value
+        elif isinstance(node, ast.BinOp):
+            node = node.left
+        else:
+            return None
+
+
 # Statements that have no place in a Renardo live-coding block
 _BLOCKED_STATEMENTS: dict[type[ast.AST], str] = {
     ast.While: "While loops are not allowed",
@@ -74,7 +185,7 @@ _BLOCKED_STATEMENTS: dict[type[ast.AST], str] = {
 class GuardIssue(BaseModel):
     """A single problem found in a code block."""
 
-    kind: Literal["syntax", "security", "size", "player"]
+    kind: Literal["syntax", "security", "size", "player", "name", "style"]
     message: str
     line: int | None
 
@@ -89,7 +200,7 @@ class GuardResult(BaseModel):
         """Return a short text listing all issues, for use as LLM retry feedback."""
         if self.ok:
             return "No issues found."
-        lines = ["The code was rejected for these reasons:"]
+        lines = [REJECTED_HEADER]
         for issue in self.issues:
             where = f"Line {issue.line}" if issue.line is not None else "Code"
             lines.append(f"- {where} ({issue.kind}): {issue.message}")
@@ -97,10 +208,28 @@ class GuardResult(BaseModel):
 
 
 class _SecurityVisitor(ast.NodeVisitor):
-    """Collect all security issues in an AST."""
+    """Collect all security and Renardo name issues in an AST."""
 
-    def __init__(self) -> None:
+    def __init__(self, names: RenardoNames) -> None:
         self.issues: list[GuardIssue] = []
+        self.names = names
+
+    def _add_name(self, node: ast.AST, message: str) -> None:
+        self.issues.append(GuardIssue(kind="name", message=message, line=getattr(node, "lineno", None)))
+
+    def _check_synth(self, node: ast.BinOp) -> None:
+        synths = self.names.synths
+        synth = _player_synth(node.right)
+        if synths is None or synth is None or synth.id in synths:
+            return
+        hint = "Use a synth from the retrieved snippets or docs (e.g. play, pluck, bass)."
+        self._add_name(synth, _unknown_message("synth", synth.id, synths, hint))
+
+    def _scale_attr(self, node: ast.expr) -> str | None:
+        """'minor' for Scale.minor, else None."""
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "Scale":
+            return node.attr
+        return None
 
     def _add(self, node: ast.AST, message: str) -> None:
         self.issues.append(
@@ -131,6 +260,8 @@ class _SecurityVisitor(ast.NodeVisitor):
                     line=node.lineno,
                 )
             )
+        if isinstance(node.op, ast.RShift) and isinstance(node.left, ast.Name):
+            self._check_synth(node)
         self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -144,6 +275,13 @@ class _SecurityVisitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_CALLS:
             self._add(node, f"Call to '{node.func.id}' is not allowed")
+        scale = self._scale_attr(node.func)
+        if scale is not None and self.names.scales is not None and scale in self.names.scales:
+            self._add_name(
+                node,
+                f"Scale.{scale} is a scale, not a function: do not call it. "
+                f"Use it as a value, e.g. scale=Scale.{scale} or Scale.default = Scale.{scale}.",
+            )
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
@@ -156,11 +294,182 @@ class _SecurityVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr.startswith("_"):
             self._add(node, f"Attributes starting with '_' are not allowed: {node.attr}")
+        else:
+            self._check_scale(node)
         self.generic_visit(node)
 
+    def _check_scale(self, node: ast.Attribute) -> None:
+        scales = self.names.scales
+        scale = self._scale_attr(node)
+        if scales is None or scale is None or scale in scales or scale in SCALE_HELPERS:
+            return
+        hint = "Use a scale from the retrieved snippets or docs (e.g. minor, major, dorian)."
+        self._add_name(node, _unknown_message("scale", scale, scales, hint))
 
-def check_code(code: str) -> GuardResult:
-    """Check a Renardo code block for syntax, size and security problems."""
+
+# ---------------------------------------------------------------- kick: four-on-the-floor
+
+# All styles in scope are four-on-the-floor techno, so the kick must hit every beat.
+# Drum characters from renardo's samples.SYMBOLS_DESCRIPTION; '.' and whitespace are rests.
+KICK_CHARS = frozenset("xXvV")
+REST_CHARS = frozenset(". ")
+DEFAULT_DUR = 1.0  # Renardo's default dur for a player
+_BEAT_TOLERANCE = 1e-6
+_MAX_CYCLES = 4  # Pattern/dur cycles to try until they line up with whole beats
+_MAX_EVENTS = 4096
+
+
+@dataclass(frozen=True)
+class _KickPlayer:
+    name: str
+    pattern: str
+    dur: ast.expr | None
+    line: int
+
+
+def _number(node: ast.expr) -> float | None:
+    """Value of a plain numeric expression like 1/4, 0.25 or 3*0.5; None for anything else."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int | float) and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = _number(node.operand)
+        return -value if value is not None else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub | ast.Mult | ast.Div):
+        left, right = _number(node.left), _number(node.right)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        return left / right if right else None
+    return None
+
+
+def _dur_values(node: ast.expr | None) -> list[float] | None:
+    """dur as a list of beats (single value, list, tuple or P[...]); None if not plain numbers."""
+    if node is None:
+        return [DEFAULT_DUR]
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "P":
+        node = node.slice  # P[1/4, 1/2] -> Tuple
+        if not isinstance(node, ast.Tuple):
+            node = ast.Tuple(elts=[node])
+    items = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
+    values = [_number(item) for item in items]
+    if not values or any(v is None or v <= 0 for v in values):
+        return None  # e.g. var(...), PDur(...), rest(...): cannot be checked statically
+    return [v for v in values if v is not None]
+
+
+def _play_call(node: ast.expr) -> ast.Call | None:
+    """The play(...) call on the right of `k1 >> ...`, also inside .every(...) chains."""
+    while True:
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                return node if node.func.id == "play" else None
+            node = node.func
+        elif isinstance(node, ast.Attribute):
+            node = node.value
+        elif isinstance(node, ast.BinOp):
+            node = node.left
+        else:
+            return None
+
+
+def _first_kick_player(tree: ast.AST) -> _KickPlayer | None:
+    """The first player (in source order) whose play pattern contains a kick character."""
+    assignments = sorted(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.RShift) and isinstance(node.left, ast.Name)
+        ),
+        key=lambda node: (node.lineno, node.col_offset),
+    )
+    for node in assignments:
+        call = _play_call(node.right)
+        if call is None or not call.args:
+            continue
+        first = call.args[0]
+        if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+            continue
+        if KICK_CHARS & set(first.value):
+            dur = next((kw.value for kw in call.keywords if kw.arg == "dur"), None)
+            assert isinstance(node.left, ast.Name)
+            return _KickPlayer(node.left.id, first.value, dur, node.lineno)
+    return None
+
+
+def _kick_events(pattern: str, durs: list[float]) -> tuple[list[float], float] | None:
+    """Start times of the kick hits and the total length, over enough cycles to end on a whole
+    beat; None if pattern and dur never line up with whole beats."""
+    events = math.lcm(len(pattern), len(durs))
+    for cycles in range(1, _MAX_CYCLES + 1):
+        count = events * cycles
+        if count > _MAX_EVENTS:
+            return None
+        time, hits = 0.0, []
+        for i in range(count):
+            if pattern[i % len(pattern)] in KICK_CHARS:
+                hits.append(time)
+            time += durs[i % len(durs)]
+        if abs(time - round(time)) < _BEAT_TOLERANCE and round(time) > 0:
+            return hits, float(round(time))
+    return None
+
+
+def check_kick_four_on_the_floor(tree: ast.AST) -> list[GuardIssue]:
+    """The kick player must hit every beat (four-on-the-floor).
+
+    Only checked when it can be checked reliably: the first kick player uses a kick-only
+    pattern (kick characters and rests) and a dur of plain numbers. Mixed drum patterns
+    ("x-o-"), brackets/parentheses and dur values like var(...) or PDur(...) are skipped.
+    Swing dur lists such as [0.28, 0.22] pass, because every beat still gets a hit.
+    """
+    kick = _first_kick_player(tree)
+    if kick is None or not set(kick.pattern) <= KICK_CHARS | REST_CHARS:
+        return []
+    durs = _dur_values(kick.dur)
+    if durs is None:
+        return []
+
+    dur_text = ast.unparse(kick.dur) if kick.dur is not None else f"{DEFAULT_DUR:g} (default)"
+    fix = (
+        f"Keep the kick pattern and dur from the snippet, e.g. {kick.name} >> "
+        'play("x...x...x...x...", dur=1/4), and apply rhythm variations to other players.'
+    )
+    timing = _kick_events(kick.pattern, durs)
+    if timing is None:
+        message = (
+            f"Kick player '{kick.name}' breaks four-on-the-floor: pattern {kick.pattern!r} with "
+            f"dur={dur_text} does not line up with whole beats. {fix}"
+        )
+        return [GuardIssue(kind="style", message=message, line=kick.line)]
+
+    hits, total = timing
+    missing = [
+        beat
+        for beat in range(int(total))
+        if not any(abs(hit - beat) < _BEAT_TOLERANCE for hit in hits)
+    ]
+    if not missing:
+        return []
+    shown = ", ".join(str(beat + 1) for beat in missing[:8]) + (", ..." if len(missing) > 8 else "")
+    message = (
+        f"Kick player '{kick.name}' breaks four-on-the-floor: pattern {kick.pattern!r} with "
+        f"dur={dur_text} has no kick on beat {shown} (of {int(total)}). The kick must hit "
+        f"every beat. {fix}"
+    )
+    return [GuardIssue(kind="style", message=message, line=kick.line)]
+
+
+def check_code(code: str, names: RenardoNames | None = None) -> GuardResult:
+    """Check a Renardo code block for syntax, size, security and Renardo name problems.
+
+    `names` defaults to the real names from the installed renardo package (loaded once).
+    """
     if not code.strip():
         return _blocked([GuardIssue(kind="syntax", message="Code is empty", line=None)])
 
@@ -173,7 +482,8 @@ def check_code(code: str) -> GuardResult:
     except SyntaxError as exc:
         return _blocked([GuardIssue(kind="syntax", message=exc.msg, line=exc.lineno)])
 
-    visitor = _SecurityVisitor()
+    visitor = _SecurityVisitor(names if names is not None else get_renardo_names())
+    visitor.issues.extend(check_kick_four_on_the_floor(tree))
     visitor.visit(tree)
     if visitor.issues:
         return _blocked(visitor.issues)

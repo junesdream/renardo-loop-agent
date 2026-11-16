@@ -233,6 +233,24 @@ def test_play_code_calls_the_play_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent == [{"code": 'k1 >> play("x...")'}]
 
 
+def test_is_code_error_separates_code_and_environment_errors() -> None:
+    code_errors = [
+        "ERROR [code]: Renardo reported an error:\nNameError: name 'x' is not defined",
+        "ERROR [code]: The code was rejected for these reasons:\n- Line 1 (import): ...",
+    ]
+    env_errors = [
+        "ERROR: SuperCollider is not running.",
+        "ERROR: Renardo runtime not ready after 15.0 s",
+        "ERROR: Renardo reported an error: SuperCollider unreachable",  # From an exception message
+    ]
+    for result in code_errors:
+        assert session_mod.is_error(result) and session_mod.is_code_error(result)
+    for result in env_errors:
+        assert session_mod.is_error(result) and not session_mod.is_code_error(result)
+    assert not session_mod.is_error("OK: code is playing.")
+    assert not session_mod.is_code_error("OK: code is playing.")
+
+
 
 # ---------------------------------------------------------------- runtime_running
 

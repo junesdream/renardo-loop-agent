@@ -24,6 +24,8 @@ from renardo_loop_agent.graph import (
 )
 from renardo_loop_agent.prompts import ExplanationLevel
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
+from renardo_loop_agent.tools import is_code_error as _is_code_error
+from renardo_loop_agent.tools import is_error as _is_error
 
 RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
 ARGS_CHARS = 120
@@ -171,8 +173,23 @@ def final_state(session: Session) -> dict[str, Any]:
 
 
 def play_code(code: str) -> str:
-    """Play code directly (UI preview / play again); returns 'OK: ...' or 'ERROR: ...'."""
+    """Play code directly (UI preview / play again).
+
+    Returns 'OK: ...', 'ERROR [code]: ...' (code error) or 'ERROR: ...' (environment error).
+    """
     return str(TOOL_REGISTRY["play_code"].invoke({"code": code}))
+
+
+def is_error(result: str) -> bool:
+    """True if a tool result (play_code, save_code, ...) is an error of either kind."""
+    return _is_error(result)
+
+
+def is_code_error(result: str) -> bool:
+    """True if a play_code result is a code error the agent can fix (Renardo error, guard
+    rejection); False for OK results and environment errors (SuperCollider not running,
+    runtime not ready, timeout)."""
+    return _is_code_error(result)
 
 
 def runtime_running() -> bool:

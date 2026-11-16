@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import random
 import re
 import subprocess
 import threading
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.rag import search as rag_search
-from renardo_loop_agent.rag.search import RAGIndexError
+from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
 from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
 from renardo_loop_agent.sound_library import (
     Instrument,
@@ -35,6 +36,23 @@ MAX_NAME_CHARS = 50
 DEFAULT_TRACK_NAME = "track"
 MAX_ERROR_CHARS = 1500  # Keep error text short for the LLM context
 STOP_CODE = "Clock.clear()"
+
+# Tool errors come in two formats:
+# - "ERROR [code]: ..." for problems in the code itself (Renardo error, code guard rejection),
+#   which the LLM can fix. Only the tools write this marker; _safe always writes "ERROR: ",
+#   so no exception message can produce it.
+# - "ERROR: ..." for everything else, e.g. environment problems (SuperCollider not running,
+#   runtime not ready, timeout) and invalid arguments.
+ERROR_PREFIX = "ERROR: "
+CODE_ERROR_PREFIX = "ERROR [code]: "
+RENARDO_ERROR_PREFIX = f"{CODE_ERROR_PREFIX}Renardo reported an error:"
+
+# search_sounds fetches more hits than it returns and samples among them, so the same
+# prompt does not always yield the same snippets (and therefore the same loop)
+SOUND_CANDIDATES = 6
+SOUND_SAMPLE_SIZE = 3
+# Module-level RNG; tests replace it with a seeded random.Random for deterministic results
+sound_rng: random.Random = random.Random()
 
 # Errors a tool expects and reports as "ERROR: ..." text
 EXPECTED_ERRORS: tuple[type[BaseException], ...] = (
@@ -116,11 +134,21 @@ def _short(text: str) -> str:
 
 
 def _guard_error(code: str) -> str | None:
-    """Return 'ERROR: ...' feedback if the code guard blocks the code, else None."""
+    """Return 'ERROR [code]: ...' feedback if the code guard blocks the code, else None."""
     result = check_code(code)
     if result.ok:
         return None
-    return f"ERROR: {result.to_feedback()}"
+    return f"{CODE_ERROR_PREFIX}{result.to_feedback()}"
+
+
+def is_error(result: str) -> bool:
+    """True for any tool error, in either format ('ERROR: ...' or 'ERROR [code]: ...')."""
+    return result.startswith((ERROR_PREFIX, CODE_ERROR_PREFIX))
+
+
+def is_code_error(result: str) -> bool:
+    """True if a tool result is an error in the code, not in the environment."""
+    return result.startswith(CODE_ERROR_PREFIX)
 
 
 def validation_error_text(exc: ValidationError) -> str:
@@ -183,7 +211,13 @@ class SearchSoundsArgs(BaseModel):
         ),
     )
     # No ge/le here: an out-of-range k must reach the tool and come back as ERROR text
-    k: int = Field(default=5, description="Number of results, between 1 and 20.")
+    k: int = Field(
+        default=SOUND_SAMPLE_SIZE,
+        description=(
+            f"Maximum number of results, between 1 and 20. At most {SOUND_SAMPLE_SIZE} are returned, "
+            "sampled at random from the best matches."
+        ),
+    )
 
     @field_validator("style", mode="before")
     @classmethod
@@ -229,12 +263,25 @@ class SaveTrackArgs(BaseModel):
 # ---------------------------------------------------------------- tool functions
 
 
+def _sample_hits(hits: list[SoundHit], size: int) -> list[SoundHit]:
+    """Pick `size` hits at random from `hits`, keeping their score order."""
+    if len(hits) <= size:
+        return list(hits)
+    picked = sorted(sound_rng.sample(range(len(hits)), size))
+    return [hits[i] for i in picked]
+
+
+
 @_safe
 def search_sounds_tool(
-    query: str, style: str | None = None, instrument: str | None = None, k: int = 5
+    query: str, style: str | None = None, instrument: str | None = None, k: int = SOUND_SAMPLE_SIZE
 ) -> str:
-    """Search the sound library and return hits as compact JSON."""
-    hits = rag_search.search_sounds(query, k=k, style=style, instrument=instrument)
+    """Search the sound library and return a random sample of the top hits as compact JSON."""
+    # k still goes to the search so an out-of-range value is rejected there
+    candidates = rag_search.search_sounds(
+        query, k=max(k, SOUND_CANDIDATES), style=style, instrument=instrument
+    )
+    hits = _sample_hits(candidates, min(k, SOUND_SAMPLE_SIZE))
     if not hits and (style or instrument):
         hint = "try without the style filter" if style else "try a different query or no instrument filter"
         return f"No sounds found for instrument={instrument}, style={style}; {hint}."
@@ -269,7 +316,7 @@ def play_code_tool(code: str) -> str:
     result = runner.send(code)
     if result.ok:
         return "OK: code is playing."
-    return f"ERROR: Renardo reported an error:\n{_short(_error_text(result))}"
+    return f"{RENARDO_ERROR_PREFIX}\n{_short(_error_text(result))}"
 
 
 @_safe
@@ -321,7 +368,8 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "'techno' means no style filter because every sound is techno. Optional instrument "
             "filter: kick, bass, synth, hihat, percussion, pad, fx, full_loop (snare, clap and rim "
             "belong to 'percussion'). "
-            "Returns a JSON list with id, style, instrument, bpm, description and code."
+            "Returns a JSON list with id, style, instrument, bpm, description and code: a random "
+            "sample of the best matches, so repeated searches can return different snippets."
         ),
         args_schema=SearchSoundsArgs,
         handle_validation_error=validation_error_text,
@@ -354,8 +402,9 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
         name="play_code",
         description=(
             "Validate and play Renardo code live. Players with the same name (e.g. k1, b1) are "
-            "replaced, others keep playing. Returns 'OK: code is playing.' or 'ERROR: ...' with "
-            "the guard feedback or the Renardo error message, which you should fix and retry."
+            "replaced, others keep playing. Returns 'OK: code is playing.', "
+            "'ERROR [code]: ...' with the guard feedback or the Renardo error message (fix the code "
+            "and retry), or 'ERROR: ...' for other problems."
         ),
         args_schema=CodeArgs,
         handle_validation_error=validation_error_text,
@@ -372,8 +421,8 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
         name="save_track",
         description=(
             "Validate and save Renardo code as a track file in the outputs folder under a short name. "
-            "Never overwrites: an existing name gets a _2, _3 ... suffix. Returns the saved path "
-            "or 'ERROR: ...'."
+            "Never overwrites: an existing name gets a _2, _3 ... suffix. Returns the saved path, "
+            "'ERROR [code]: ...' if the code guard rejects the code, or 'ERROR: ...'."
         ),
         args_schema=SaveTrackArgs,
         handle_validation_error=validation_error_text,
