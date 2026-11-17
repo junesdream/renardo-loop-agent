@@ -14,7 +14,9 @@ from helpers import (  # Shared scripted LLM and message helpers
 )
 
 from renardo_loop_agent import session as session_mod
+from renardo_loop_agent import tools
 from renardo_loop_agent.cli import answer, answer_confirm, main, parse_args, shorten
+from renardo_loop_agent.renardo_runner import RunResult
 
 
 def feed(monkeypatch: pytest.MonkeyPatch, *lines: str) -> None:
@@ -170,6 +172,51 @@ def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert "=== Arrangement: hypnotic, 3 min, 130 BPM ===" in out
     assert out.index(KICK_AND_HATS) < out.rindex(HATS_ONLY)
     assert "Status: arrangement_done" in out
+
+
+class PlayRunner:
+    """Fake Renardo runner for the CLI: records what is played."""
+
+    def __init__(self) -> None:
+        self.is_running = False
+        self.sent: list[str] = []
+
+    def start(self) -> None:
+        self.is_running = True
+
+    def send(self, code: str) -> RunResult:
+        self.sent.append(code)
+        return RunResult(ok=True, stdout="", stderr="")
+
+    def stop(self) -> None:
+        self.is_running = False
+
+
+def test_cli_arrange_play_is_a_preview_then_keep(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = PlayRunner()
+    tools.set_runner(runner)
+    prompts: list[str] = []
+    answers = iter(["a", "p", "k", "k"])
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    model = scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
+    monkeypatch.setattr("builtins.input", fake_input)
+    try:
+        assert main(["--arrange", "hypnotic", "3"]) == 0
+    finally:
+        tools.set_runner(None)
+    out = capsys.readouterr().out
+    assert runner.sent[0] == KICK_AND_HATS
+    # After play, the same section asks again: [p]lay / [k]eep / [r]eject
+    assert prompts[1:3] == ["[p]lay / [k]eep / [r]eject: ", "[p]lay / [k]eep / [r]eject: "]
+    assert "Playing this section. Keep it, reject it or play it again." in out
+    assert out.count("=== Section 1/2 – main") == 2
+    assert len(model.received) == 3  # Plan, section 1, section 2: no LLM call for the preview
 
 
 def test_cli_arrange_reject_then_approve(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

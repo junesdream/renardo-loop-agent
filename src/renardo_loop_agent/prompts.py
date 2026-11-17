@@ -309,9 +309,12 @@ SECTION_CONTEXT_TEMPLATE = """\
 {prefix}
 Build section {index}/{total} of the arrangement: {name}, bars {start_bar}-{end_bar} \
 ({bars} bars, {start} to {end}).
+Style: {style}; use style='{style}' in search_sounds.
 Layers in this section: {layers}.
 {kick}
 Notes: {notes}
 {previous}
+Keep the existing players of the previous section unchanged (especially the kick) unless this \
+section's layers or kick_rule require a change; only add or remove layers.
 Submit the COMPLETE code of this section with submit_code. Players of the previous section that \
 this section does not need: leave them out and add a stop call (e.g. b1.stop())."""

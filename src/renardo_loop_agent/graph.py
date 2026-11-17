@@ -32,7 +32,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent import llm, prompts, variation
+from renardo_loop_agent import llm, playback, prompts, variation
 from renardo_loop_agent.arrangement import (
     BAR_STEP,
     BAR_TOLERANCE,
@@ -55,7 +55,6 @@ from renardo_loop_agent.language import (
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.sound_library import Style
 from renardo_loop_agent.tools import (
-    TOOL_REGISTRY,
     get_tools,
     is_error,
     kick_rule_from_state,
@@ -416,6 +415,7 @@ def section_context_message(state: AgentState) -> str:
         prefix=prompts.SECTION_CONTEXT_PREFIX,
         index=index + 1,
         total=len(plan.sections),
+        style=plan.style,
         name=section.name,
         start_bar=timing.start_bar,
         end_bar=timing.end_bar,
@@ -492,7 +492,6 @@ def build_graph(
     planner_model = model.bind_tools([*planner_tools, submit_plan_tool])
     planner_prompt = prompts.build_planner_prompt()
     bound_model = model.bind_tools([*llm_tools, submit_code_tool, reply_only_tool])
-    play_tool = TOOL_REGISTRY["play_code"]
 
     # ------------------------------------------------------------ planner nodes (mode "arrange")
 
@@ -729,15 +728,16 @@ def build_graph(
 
     def hitl(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         """Ask the user to play, copy, keep or reject the validated code."""
-        answer = interrupt(
-            {
-                "type": "confirm",
-                "code": state["code"],
-                "explanation": state.get("explanation", ""),
-                "next_idea": state.get("next_idea", ""),
-                "play_enabled": state.get("play_enabled", False),
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "confirm",
+            "code": state["code"],
+            "explanation": state.get("explanation", ""),
+            "next_idea": state.get("next_idea", ""),
+            "play_enabled": state.get("play_enabled", False),
+        }
+        if is_arrange(state):  # True right after a play preview of this proposal
+            payload["played"] = state.get("decision") == "play"
+        answer = interrupt(payload)
         decision = answer.get("decision") if isinstance(answer, dict) else None
         if decision not in DECISIONS:
             raise ValueError(f"Invalid decision {decision!r}; expected one of {', '.join(DECISIONS)}")
@@ -769,11 +769,17 @@ def build_graph(
         return update
 
     def play(state: AgentState) -> dict[str, Any]:
-        """Play the confirmed code through the play_code tool."""
-        result = str(play_tool.invoke({"code": state["code"], "kick_rule": kick_rule_from_state(state)}))
+        """Play the confirmed code through playback (the play_code tool).
+
+        Arrangement: first stop the players of the code playing now that this proposal does not
+        set, e.g. a player of a rejected preview. Loop mode sends the code as before."""
+        arrange = is_arrange(state)
+        result = playback.play(state["code"], kick_rule_from_state(state), stop_previous=arrange)
         if not is_error(result):
-            if is_arrange(state):  # Played and accepted: store the section, then next_section
-                return {"last_error": None, "status": "running", **section_accepted(state)}
+            if arrange:
+                # Only a preview: back to hitl for the same section, keep or reject decides.
+                # decision stays "play", so hitl can tell the user the code is playing.
+                return {"last_error": None, "status": "awaiting_confirmation"}
             return {"last_error": None, "status": "awaiting_feedback"}
 
         update = {
@@ -858,7 +864,8 @@ def build_graph(
         return "feedback"  # copy and keep: no (second) play
 
     def route_after_play(state: AgentState) -> str:
-        return route_retry(state, "next_section" if is_arrange(state) else "feedback")
+        # Arrangement: playing is a preview, the section is accepted with keep in hitl
+        return route_retry(state, "hitl" if is_arrange(state) else "feedback")
 
     def route_after_next_section(state: AgentState) -> str:
         return END if state.get("status") == ARRANGEMENT_DONE else "agent"
@@ -931,7 +938,7 @@ def build_graph(
         "validate", lambda s: route_retry(s, "hitl"), ["agent", "hitl", END]
     )
     builder.add_conditional_edges("hitl", route_after_hitl, ["play", "agent", "feedback", "next_section"])
-    builder.add_conditional_edges("play", route_after_play, ["agent", "feedback", "next_section", END])
+    builder.add_conditional_edges("play", route_after_play, ["agent", "feedback", "hitl", END])
     builder.add_conditional_edges("feedback", route_after_feedback, ["agent", END])
 
     return builder.compile(checkpointer=checkpointer or InMemorySaver())

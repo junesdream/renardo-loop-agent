@@ -455,8 +455,8 @@ def test_play_section_stops_players_when_jumping(playback: list[dict[str, Any]])
     session = stub_session([S1, S2, S3])
     assert play_section(session, 0).startswith("OK")
     assert play_section(session, 2).startswith("OK")
-    assert playback[0] == {"code": S1, "kick_rule": "four_on_floor"}
-    assert playback[1] == {"code": "h1.stop()\n" + S3, "kick_rule": "four_on_floor"}
+    assert playback[0] == {"code": S1, "kick_rule": "four_on_floor", "stop_lines": []}
+    assert playback[1] == {"code": S3, "kick_rule": "four_on_floor", "stop_lines": ["h1.stop()"]}
     assert last_played_code() == S3
 
 
@@ -464,7 +464,7 @@ def test_play_section_passes_the_section_kick_rule(playback: list[dict[str, Any]
     session = stub_session([S1, S2, S3])
     play_section(session, 0)
     play_section(session, 1)
-    assert playback[1] == {"code": S2, "kick_rule": "none"}  # S2 stops k1 itself
+    assert playback[1] == {"code": S2, "kick_rule": "none", "stop_lines": []}  # S2 stops k1 itself
 
 
 def test_play_section_after_stop_playback_has_no_stop_lines(playback: list[dict[str, Any]]) -> None:
@@ -474,13 +474,15 @@ def test_play_section_after_stop_playback_has_no_stop_lines(playback: list[dict[
     assert last_played_code() == ""
     play_section(session, 2)
     assert playback[1]["code"] == S3
+    assert playback[1]["stop_lines"] == []
 
 
 def test_play_code_is_remembered_for_play_section(playback: list[dict[str, Any]]) -> None:
     session_mod.play_code(S1)
     assert last_played_code() == S1
     play_section(stub_session([S1, S2, S3]), 2)
-    assert playback[1]["code"] == "h1.stop()\n" + S3
+    assert playback[1]["code"] == S3
+    assert playback[1]["stop_lines"] == ["h1.stop()"]
 
 
 def test_failed_play_keeps_the_last_played_code(playback: list[dict[str, Any]]) -> None:

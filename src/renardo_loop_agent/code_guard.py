@@ -221,12 +221,37 @@ SCALE_HELPERS = frozenset({"default", "choose", "names", "scales", "library", "g
 EXTRA_SYNTHS = frozenset({"play", "MidiOut"})
 
 
+# Player methods that take the name of another method as a string, and the position of that
+# argument: p1.every(8, "reverse"), p1.after(16, "stop"), p1.never("reverse").
+# Renardo resolves the name at runtime (renardo/lib/Player/Repeat.py, get_method_by_name):
+# a Player method, a Pattern method (applied to the degree), or "attr.method" (a Pattern method
+# applied to that attribute, e.g. "dur.reverse"). An unknown name raises
+# "TypeError: fill is not a valid method for type Player" only when the line runs.
+STRING_METHOD_CALLS: dict[str, int] = {"every": 1, "after": 1, "never": 0}
+
+# Shown when a method name is unknown and nothing similar exists (only those that really exist)
+COMMON_METHODS = (
+    "reverse",
+    "shuffle",
+    "rotate",
+    "stutter",
+    "palindrome",
+    "mirror",
+    "trim",
+    "offadd",
+    "jump",
+    "degrade",
+    "stop",
+)
+
+
 @dataclass(frozen=True)
 class RenardoNames:
     """Real Renardo names; a set that is None is not checked (it could not be loaded)."""
 
     scales: frozenset[str] | None
     synths: frozenset[str] | None
+    methods: frozenset[str] | None = None  # Player and Pattern methods (for .every(n, "name"))
 
 
 def _load_scale_names() -> frozenset[str]:
@@ -263,11 +288,30 @@ def _load_synth_names() -> frozenset[str]:
     return frozenset(names) | EXTRA_SYNTHS
 
 
+def _load_method_names() -> frozenset[str]:
+    """Public methods of Player and Pattern: the names .every() / .after() / .never() accept
+    (pure Python, no SuperCollider needed)."""
+    from renardo.lib.Patterns import Pattern
+    from renardo.lib.Player import Player
+
+    names = {
+        name
+        for cls in (Player, Pattern)
+        for name in dir(cls)
+        if not name.startswith("_") and callable(getattr(cls, name, None))
+    }
+    names |= set(getattr(Player, "method_synonyms", {}) or {})
+    if not names:
+        raise RuntimeError("renardo Player and Pattern have no methods")
+    return frozenset(names)
+
+
 @functools.cache
 def get_renardo_names() -> RenardoNames:
     """Load the real names once; a part that fails to load is logged and skipped (None)."""
     scales: frozenset[str] | None = None
     synths: frozenset[str] | None = None
+    methods: frozenset[str] | None = None
     try:
         scales = _load_scale_names()
     except Exception:
@@ -276,7 +320,11 @@ def get_renardo_names() -> RenardoNames:
         synths = _load_synth_names()
     except Exception:
         logger.exception("Could not load Renardo synth names, skipping the synth check")
-    return RenardoNames(scales=scales, synths=synths)
+    try:
+        methods = _load_method_names()
+    except Exception:
+        logger.exception("Could not load Renardo method names, skipping the method name check")
+    return RenardoNames(scales=scales, synths=synths, methods=methods)
 
 
 def suggest(name: str, candidates: frozenset[str], n: int = 3) -> list[str]:
@@ -418,6 +466,7 @@ class _SecurityVisitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_CALLS:
             self._add(node, f"Call to '{node.func.id}' is not allowed")
+        self._check_method_name(node)
         scale = self._scale_attr(node.func)
         if scale is not None and self.names.scales is not None and scale in self.names.scales:
             self._add_name(
@@ -442,6 +491,39 @@ class _SecurityVisitor(ast.NodeVisitor):
         else:
             self._check_scale(node)
         self.generic_visit(node)
+
+    def _check_method_name(self, node: ast.Call) -> None:
+        """The method name string in p1.every(8, "reverse") and similar calls.
+
+        Renardo looks the name up with getattr, so it is checked like an attribute (security,
+        always) and against the real Player and Pattern methods (only if they could be loaded).
+        """
+        if not isinstance(node.func, ast.Attribute) or node.func.attr not in STRING_METHOD_CALLS:
+            return
+        position = STRING_METHOD_CALLS[node.func.attr]
+        if len(node.args) <= position:
+            return
+        arg = node.args[position]
+        if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+            return
+        call = f".{node.func.attr}()"
+        parts = arg.value.split(".")
+        for part in parts:
+            if part.startswith("_") or part in BLOCKED_ATTRIBUTES or part in BLOCKED_NAMES:
+                self._add(arg, f"Method name '{arg.value}' in {call} is not allowed")
+                return
+        methods = self.names.methods
+        if methods is None or (len(parts) <= 2 and parts[-1] in methods and all(parts)):
+            return
+        allowed = frozenset(m for m in methods if m not in BLOCKED_ATTRIBUTES and m not in BLOCKED_NAMES)
+        matches = suggest(parts[-1], allowed)
+        hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+        common = ", ".join(m for m in COMMON_METHODS if m in allowed)
+        self._add_name(
+            arg,
+            f"Unknown method '{arg.value}' in {call}: Renardo players have no such method.{hint} "
+            f"Valid methods include: {common}.",
+        )
 
     def _check_scale(self, node: ast.Attribute) -> None:
         scales = self.names.scales

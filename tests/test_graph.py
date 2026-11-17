@@ -20,7 +20,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
 from pydantic import Field, ValidationError
 
-from renardo_loop_agent import tools, variation
+from renardo_loop_agent import playback, tools, variation
 from renardo_loop_agent.arrangement import template_plan
 from renardo_loop_agent.graph import (
     ARRANGEMENT_DONE,
@@ -98,6 +98,14 @@ def fake_runner() -> Iterator[FakeRunner]:
     tools.set_runner(runner)
     yield runner
     tools.set_runner(None)
+
+
+@pytest.fixture(autouse=True)
+def nothing_playing() -> Iterator[None]:
+    """playback remembers the playing code at module level: every test starts with nothing playing."""
+    playback.set_last_played("")
+    yield
+    playback.set_last_played("")
 
 
 @pytest.fixture(autouse=True)
@@ -1159,13 +1167,77 @@ def test_copy_accepts_a_section() -> None:
     assert graph.get_state(config).values["section_codes"] == [SECTION_ONE]
 
 
-def test_play_accepts_a_section_after_playing(fake_runner: FakeRunner) -> None:
+def test_play_is_a_preview_and_returns_to_hitl_for_the_same_section(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, first = start_sections(model)
+    assert interrupt_value(first)["played"] is False
+    result = resume(graph, config, {"decision": "play"})
+    assert fake_runner.sent == [SECTION_ONE]
+    payload = interrupt_value(result)
+    assert payload["type"] == "confirm"
+    assert payload["code"] == SECTION_ONE  # Same section, same proposal
+    assert payload["played"] is True
+    state = graph.get_state(config).values
+    assert state["section_index"] == 0
+    assert state.get("section_codes") in (None, [])
+    assert len(model.received) == 2  # No new LLM call for a preview
+
+    result = resume(graph, config, {"decision": "play"})  # Play again: still the same section
+    assert fake_runner.sent == [SECTION_ONE, SECTION_ONE]
+    assert interrupt_value(result)["code"] == SECTION_ONE
+
+    result = resume(graph, config, {"decision": "keep"})  # Keep accepts it
+    assert interrupt_value(result)["code"] == SECTION_TWO
+    assert interrupt_value(result)["played"] is False
+    assert graph.get_state(config).values["section_codes"] == [SECTION_ONE]
+
+
+def test_preview_after_reject_stops_the_players_of_the_rejected_preview(fake_runner: FakeRunner) -> None:
+    with_pad = SECTION_ONE + "\np1 >> pluck([0, 3], dur=4)"
+    model = ScriptedModel(responses=[two_section_plan(), submit(with_pad), submit(SECTION_ONE)])
+    graph, config, first = start_sections(model)
+    assert interrupt_value(first)["code"] == with_pad
+    resume(graph, config, {"decision": "play"})  # p1 now plays
+    result = resume(graph, config, {"decision": "reject", "comment": "no pad"})
+    assert interrupt_value(result)["code"] == SECTION_ONE  # New proposal without p1
+    resume(graph, config, {"decision": "play"})
+    assert fake_runner.sent == [with_pad, "p1.stop()\n" + SECTION_ONE]
+    assert playback.last_played_code() == SECTION_ONE
+
+
+def test_loop_mode_play_sends_only_the_code(fake_runner: FakeRunner) -> None:
+    """Loop mode is unchanged: no stop lines, even if another code with other players played."""
+    playback.set_last_played("p1 >> pluck([0, 3], dur=4)")
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start(model)
+    result = resume(graph, config, {"decision": "play"})
+    assert interrupt_value(result)["type"] == "feedback"
+    assert fake_runner.sent == [GOOD_CODE]
+    assert playback.last_played_code() == GOOD_CODE
+
+
+def test_reject_after_play_preview_stays_in_the_same_section(fake_runner: FakeRunner) -> None:
+    other = 'k1 >> play("X...X...X...X...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(other)])
+    graph, config, _ = start_sections(model)
+    resume(graph, config, {"decision": "play"})
+    result = resume(graph, config, {"decision": "reject", "comment": "harder kick"})
+    assert interrupt_value(result)["code"] == other
+    assert interrupt_value(result)["played"] is False
+    assert graph.get_state(config).values["section_index"] == 0
+
+
+def test_play_error_in_a_section_goes_back_to_the_agent(fake_runner: FakeRunner) -> None:
+    fake_runner.result = RunResult(ok=False, stdout="", stderr="NameError: boom")
     model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
     graph, config, _ = start_sections(model)
     result = resume(graph, config, {"decision": "play"})
-    assert fake_runner.sent == [SECTION_ONE]
-    assert interrupt_value(result)["code"] == SECTION_TWO
-    assert graph.get_state(config).values["section_index"] == 1
+    assert interrupt_value(result)["code"] == SECTION_TWO  # The agent's fix for the same section
+    errors = [str(m.content) for m in model.received[2] if "Renardo reported an error" in str(m.content)]
+    assert errors and "NameError: boom" in errors[-1]
+    state = graph.get_state(config).values
+    assert state["section_index"] == 0
+    assert state["attempts"] == 1
 
 
 def test_section_message_reaches_the_agent() -> None:
@@ -1186,6 +1258,66 @@ def test_section_message_reaches_the_agent() -> None:
     assert "overrides the four-on-the-floor rule" in second
     assert SECTION_ONE in second  # The previous section is the base
     assert sent[-1].content == language_message("en")  # Language stays last
+
+
+def test_section_message_names_the_style_and_keeps_existing_players() -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE)])
+    start_sections(model)
+    message = section_message(model.received[1])
+    assert "use style='hypnotic' in search_sounds" in message
+    assert (
+        "Keep the existing players of the previous section unchanged (especially the kick) unless "
+        "this section's layers or kick_rule require a change; only add or remove layers."
+    ) in message
+
+
+def searched_styles(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Replace the sound search; returns the style filter of every search."""
+    styles: list[str | None] = []
+
+    def search(query: str, **kwargs: Any) -> list[SoundHit]:
+        styles.append(kwargs.get("style"))
+        return []
+
+    monkeypatch.setattr(tools.rag_search, "search_sounds", search)
+    return styles
+
+
+def test_search_sounds_in_a_section_uses_the_plan_style(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Missing, 'techno' or unknown style -> the plan's style; another valid style is kept."""
+    styles = searched_styles(monkeypatch)
+    model = ScriptedModel(
+        responses=[
+            two_section_plan(),
+            ai(call("search_sounds", query="kick")),
+            ai(call("search_sounds", query="kick", style="techno")),
+            ai(call("search_sounds", query="kick", style="polka")),
+            ai(call("search_sounds", query="kick", style="detroit")),
+            submit(SECTION_ONE),
+        ]
+    )
+    _graph, _config, result = start_sections(model)
+    assert interrupt_value(result)["code"] == SECTION_ONE
+    assert styles == ["hypnotic", "hypnotic", "hypnotic", "detroit"]
+
+
+def test_search_sounds_in_the_planner_uses_the_requested_style(monkeypatch: pytest.MonkeyPatch) -> None:
+    styles = searched_styles(monkeypatch)
+    model = ScriptedModel(responses=[ai(call("search_sounds", query="pad", style="techno")), submit_plan()])
+    start_arrange(model)
+    assert styles == ["hypnotic"]
+
+
+def test_search_sounds_in_loop_mode_keeps_no_style(monkeypatch: pytest.MonkeyPatch) -> None:
+    styles = searched_styles(monkeypatch)
+    start(ScriptedModel(responses=[ai(call("search_sounds", query="kick", style="techno")), submit()]))
+    assert styles == [None]
+
+
+def test_search_sounds_schema_has_no_state() -> None:
+    model = ScriptedModel()
+    build_graph(chat_model=model)
+    assert "state" not in model.bound_tool_schemas["search_sounds"]["parameters"]["properties"]
 
 
 def test_section_message_is_not_stored_and_replaces_memory_context() -> None:

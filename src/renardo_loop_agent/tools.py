@@ -15,13 +15,14 @@ from typing import Annotated, Any
 
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt import InjectedState
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from renardo_loop_agent.code_guard import KickRule, check_code
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
 from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
 from renardo_loop_agent.sound_library import (
+    STYLES,
     Instrument,
     Style,
     normalize_instrument,
@@ -36,6 +37,7 @@ TRACKS_DIR = PROJECT_ROOT / "outputs"  # Created on first save; git-ignored
 MAX_NAME_CHARS = 50
 DEFAULT_TRACK_NAME = "track"
 MAX_ERROR_CHARS = 1500  # Keep error text short for the LLM context
+MAX_CODE_LINE_CHARS = 300  # The failing code line quoted in a Renardo error
 STOP_CODE = "Clock.clear()"
 
 # Tool errors come in two formats:
@@ -47,6 +49,8 @@ STOP_CODE = "Clock.clear()"
 ERROR_PREFIX = "ERROR: "
 CODE_ERROR_PREFIX = "ERROR [code]: "
 RENARDO_ERROR_PREFIX = f"{CODE_ERROR_PREFIX}Renardo reported an error:"
+# exec_loop.py compiles each block as "<renardo>", so this frame is the line in the sent code
+RENARDO_FRAME_RE = re.compile(r'File "<renardo>", line (\d+)')
 
 # search_sounds fetches more hits than it returns and samples among them, so the same
 # prompt does not always yield the same snippets (and therefore the same loop)
@@ -158,6 +162,28 @@ def kick_rule_from_state(state: Any) -> KickRule:
     return rule if rule in ("four_on_floor", "free", "none") else "four_on_floor"
 
 
+def _valid_style(value: object) -> str | None:
+    """The normalized style, or None if it is missing, generic ('techno') or unknown."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return normalize_style(value)
+    except ValueError:
+        return None
+
+
+def style_from_state(state: Any) -> str | None:
+    """Style of the arrangement in arrangement mode (the plan's, else the request's); None
+    otherwise or when the state has no valid style."""
+    if not isinstance(state, dict) or state.get("mode") != "arrange":
+        return None
+    for source in (state.get("plan"), state.get("arrange_request")):
+        style = source.get("style") if isinstance(source, dict) else None
+        if style in STYLES:
+            return str(style)
+    return None
+
+
 def is_error(result: str) -> bool:
     """True for any tool error, in either format ('ERROR: ...' or 'ERROR [code]: ...')."""
     return result.startswith((ERROR_PREFIX, CODE_ERROR_PREFIX))
@@ -182,10 +208,81 @@ def _to_json(items: list[dict[str, Any]]) -> str:
     return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
 
 
-def _error_text(result: RunResult) -> str:
-    """Renardo stderr without known harmless warnings."""
-    lines = [line for line in result.stderr.splitlines() if line.strip() and HARMLESS_STDERR not in line]
-    return "\n".join(lines)
+def _error_lines(result: RunResult) -> list[str]:
+    """Renardo stderr lines without empty lines and known harmless warnings."""
+    return [line for line in result.stderr.splitlines() if line.strip() and HARMLESS_STDERR not in line]
+
+
+def _clip(text: str, limit: int) -> str:
+    """Cut text to `limit` characters, with '...' in the middle."""
+    if len(text) <= limit:
+        return text
+    half = (limit - 3) // 2
+    return f"{text[:half]}...{text[len(text) - (limit - 3 - half):]}"
+
+
+def shorten_middle(lines: list[str], limit: int) -> str:
+    """Join lines; if longer than `limit`, drop whole lines from the middle, never from the end.
+
+    About a third of the budget goes to the first lines, the rest to the last lines (where the
+    failing frame and the exception are). A last line that alone is too long keeps its end.
+    """
+    text = "\n".join(lines)
+    if len(text) <= limit:
+        return text
+    marker = "... ({} lines omitted) ..."
+    budget = max(limit - len(marker.format(len(lines))) - 1, 0)
+    head: list[str] = []
+    used = 0
+    for line in lines[:-1]:
+        if used + len(line) + 1 > budget // 3:
+            break
+        head.append(line)
+        used += len(line) + 1
+    tail: list[str] = []
+    for line in reversed(lines[len(head) :]):
+        if used + len(line) + 1 > budget:
+            break
+        tail.insert(0, line)
+        used += len(line) + 1
+    if not tail:  # The last line alone does not fit: keep its end
+        tail = ["..." + lines[-1][-max(budget - used - 3, 1) :]]
+    omitted = len(lines) - len(head) - len(tail)
+    middle = [marker.format(omitted)] if omitted else []
+    return "\n".join([*head, *middle, *tail])
+
+
+def renardo_error_text(stderr_lines: list[str], sent_code: str, line_offset: int = 0) -> str:
+    """The Renardo error as the LLM sees it, in this order:
+
+    - the exception line (type and message, the last line of the traceback),
+    - the line number in the user's code (frame "<renardo>") and that code line,
+    - the traceback, shortened only in the middle, so its end is always kept.
+
+    `line_offset` is the number of lines sent before the user's code (stop lines), so the line
+    number refers to the code the LLM wrote. Errors without a "<renardo>" frame (e.g. raised
+    later in Renardo's clock thread) get no code line.
+    """
+    lines = [line for line in stderr_lines if line.strip()]
+    if not lines:
+        return ""
+    if len(lines) == 1:  # A single message, no traceback: nothing to summarize
+        return shorten_middle(lines, MAX_ERROR_CHARS)
+    # Traceback frames and source lines are indented; the exception line is not
+    error_line = next((line for line in reversed(lines) if not line[0].isspace()), lines[-1]).strip()
+    summary = [_clip(error_line, MAX_CODE_LINE_CHARS)]
+    frames = RENARDO_FRAME_RE.findall("\n".join(lines))
+    code_lines = sent_code.splitlines()
+    if frames and 1 <= int(frames[-1]) <= len(code_lines):
+        sent_line = int(frames[-1])
+        code_line = _clip(code_lines[sent_line - 1].strip(), MAX_CODE_LINE_CHARS)
+        if sent_line > line_offset:
+            summary.append(f"Line {sent_line - line_offset} of your code: {code_line}")
+        else:
+            summary.append(f"In a stop line sent before your code: {code_line}")
+    label = "Traceback:" if any(line.startswith("Traceback") for line in lines) else "Renardo output:"
+    head = "\n".join([*summary, label])
+    return f"{head}\n{shorten_middle(lines, max(MAX_ERROR_CHARS - len(head), 200))}"
 
 
 def sanitize_track_name(name: str) -> str:
@@ -236,6 +333,21 @@ class SearchSoundsArgs(BaseModel):
         ),
     )
 
+    # Injected by the graph's ToolNode, hidden from the LLM: in arrangement mode a missing,
+    # generic ('techno') or unknown style is replaced by the plan's style
+    state: Annotated[dict[str, Any] | None, InjectedState] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _style_from_plan(cls, data: object) -> object:
+        """Arrangement mode: use the plan's style unless the LLM gave another valid style."""
+        if not isinstance(data, dict):
+            return data
+        plan_style = style_from_state(data.get("state"))
+        if plan_style is not None and _valid_style(data.get("style")) is None:
+            return {**data, "style": plan_style}
+        return data
+
     @field_validator("style", mode="before")
     @classmethod
     def _normalize_style(cls, value: object) -> object:
@@ -278,6 +390,8 @@ class PlayCodeArgs(CodeArgs):
     """Arguments for play_code (never bound to the LLM; called by the graph and the session)."""
 
     kick_rule: KickRule = "four_on_floor"
+    # Sent before `code` (stop lines of an arrangement section); error line numbers skip them
+    stop_lines: list[str] = Field(default_factory=list)
 
 
 class NoArgs(BaseModel):
@@ -306,9 +420,15 @@ def _sample_hits(hits: list[SoundHit], size: int) -> list[SoundHit]:
 
 @_safe
 def search_sounds_tool(
-    query: str, style: str | None = None, instrument: str | None = None, k: int = SOUND_SAMPLE_SIZE
+    query: str,
+    style: str | None = None,
+    instrument: str | None = None,
+    k: int = SOUND_SAMPLE_SIZE,
+    state: dict[str, Any] | None = None,
 ) -> str:
-    """Search the sound library and return a random sample of the top hits as compact JSON."""
+    """Search the sound library and return a random sample of the top hits as compact JSON.
+
+    `state` is only used by SearchSoundsArgs (plan style in arrangement mode)."""
     # k still goes to the search so an out-of-range value is rejected there
     candidates = rag_search.search_sounds(
         query, k=max(k, SOUND_CANDIDATES), style=style, instrument=instrument
@@ -339,19 +459,24 @@ def validate_code_tool(code: str, state: dict[str, Any] | None = None) -> str:
 
 
 @_safe
-def play_code_tool(code: str, kick_rule: KickRule = "four_on_floor") -> str:
-    """Validate, then send code to the shared Renardo runner."""
-    blocked = _guard_error(code, kick_rule)
+def play_code_tool(
+    code: str, kick_rule: KickRule = "four_on_floor", stop_lines: list[str] | None = None
+) -> str:
+    """Validate, then send the stop lines and the code to the shared Renardo runner."""
+    stops = list(stop_lines or [])
+    # Guarded separately, so guard line numbers also refer to `code`; stop lines have no kick
+    blocked = _guard_error(code, kick_rule) or (_guard_error("\n".join(stops), "free") if stops else None)
     if blocked:
         return blocked
+    sent = "\n".join([*stops, code])
 
     runner = get_runner()
     if not runner.is_running:
         runner.start()
-    result = runner.send(code)
+    result = runner.send(sent)
     if result.ok:
         return "OK: code is playing."
-    return f"{RENARDO_ERROR_PREFIX}\n{_short(_error_text(result))}"
+    return f"{RENARDO_ERROR_PREFIX}\n{renardo_error_text(_error_lines(result), sent, len(stops))}"
 
 
 @_safe
@@ -363,7 +488,7 @@ def stop_playback_tool() -> str:
     result = runner.send(STOP_CODE)
     if result.ok:
         return "OK: playback stopped."
-    return f"ERROR: could not stop playback:\n{_short(_error_text(result))}"
+    return f"ERROR: could not stop playback:\n{renardo_error_text(_error_lines(result), STOP_CODE)}"
 
 
 @_safe

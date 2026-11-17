@@ -259,16 +259,20 @@ def test_loading_failure_skips_the_name_checks(
     monkeypatch.undo()  # Use the real (cached) loader, not FAKE_NAMES
     monkeypatch.setattr(code_guard, "_load_scale_names", broken)
     monkeypatch.setattr(code_guard, "_load_synth_names", broken)
+    monkeypatch.setattr(code_guard, "_load_method_names", broken)
     get_renardo_names.cache_clear()
     try:
         with caplog.at_level("WARNING", logger="renardo_loop_agent.code_guard"):
             names = code_guard.get_renardo_names()
-        assert names == RenardoNames(scales=None, synths=None)
+        assert names == RenardoNames(scales=None, synths=None, methods=None)
         assert "skipping the scale check" in caplog.text
         assert "skipping the synth check" in caplog.text
+        assert "skipping the method name check" in caplog.text
 
         # Code with invented names is not blocked; security checks still run
         assert check_code("p1 >> gibtsnicht([0], scale=Scale.nope)").ok
+        assert check_code('p1 >> pluck([0]).every(8, "gibtsnicht")').ok
+        assert not check_code('p1 >> pluck([0]).every(8, "kill")').ok
         assert not check_code("import os").ok
     finally:
         get_renardo_names.cache_clear()  # The next caller loads the real names again
@@ -285,11 +289,12 @@ def test_names_are_loaded_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.undo()
     monkeypatch.setattr(code_guard, "_load_scale_names", lambda: calls.append("s") or frozenset({"minor"}))
     monkeypatch.setattr(code_guard, "_load_synth_names", lambda: calls.append("y") or frozenset({"play"}))
+    monkeypatch.setattr(code_guard, "_load_method_names", lambda: calls.append("m") or frozenset({"reverse"}))
     get_renardo_names.cache_clear()
     try:
         code_guard.get_renardo_names()
         code_guard.get_renardo_names()
-        assert calls == ["s", "y"]
+        assert calls == ["s", "y", "m"]
     finally:
         get_renardo_names.cache_clear()
 
@@ -310,6 +315,103 @@ def test_real_renardo_names_load_from_the_package(monkeypatch: pytest.MonkeyPatc
         assert {"play", "pluck", "bass"} <= synths
     finally:
         get_renardo_names.cache_clear()
+
+
+# ---------------------------------------------------------------- method names in .every() / .after() / .never()
+
+METHOD_NAMES = RenardoNames(
+    scales=None,
+    synths=None,
+    methods=frozenset({"reverse", "shuffle", "stutter", "rotate", "palindrome", "stop", "follow", "kill"}),
+)
+
+
+def method_issues(code: str, names: RenardoNames = METHOD_NAMES) -> list[code_guard.GuardIssue]:
+    return check_code(code, names, kick_rule="free").issues
+
+
+def test_unknown_method_name_in_every_is_rejected() -> None:
+    issues = method_issues('s1 >> blip([0, 3, 5], dur=1/4).every(8, "fill")')
+    assert len(issues) == 1
+    assert issues[0].kind == "name"
+    assert issues[0].line == 1
+    assert "Unknown method 'fill' in .every()" in issues[0].message
+    assert "Valid methods include: reverse, shuffle, rotate, stutter, palindrome, stop." in issues[0].message
+    assert "kill" not in issues[0].message  # Blocked names are never suggested
+
+
+def test_unknown_method_name_gets_a_suggestion() -> None:
+    issues = method_issues('s1.every(4, "revers")')
+    assert "Did you mean: reverse?" in issues[0].message
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        's1 >> blip([0, 3]).every(8, "reverse")',
+        's1 >> blip([0, 3]).every(8, "shuffle")',
+        's1 >> blip([0, 3]).every(4, "stutter", 4, cycle=8)',
+        "s1 >> blip([0, 3]).every(8, 'rotate')",
+        's1.every(4, "dur.reverse")',  # Pattern method applied to an attribute
+        's1.after(16, "stop")',
+        's1.never("reverse")',
+        "s1.every(4, method_name)",  # Not a string literal: not checked
+        "s1 >> blip([0, 3]).every(8)",  # Missing name: Renardo reports it
+    ],
+)
+def test_valid_or_unchecked_method_names_pass(code: str) -> None:
+    assert method_issues(code) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    ['s1.after(16, "stopp")', 's1.never("fill")', 's1.every(4, "dur.fill")', 's1.every(4, "a.b.reverse")', 's1.every(4, "")'],
+)
+def test_unknown_method_names_are_rejected_in_every_form(code: str) -> None:
+    assert [issue.kind for issue in method_issues(code)] == ["name"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    ['s1.every(4, "kill")', 's1.every(4, "__class__")', 's1.after(4, "reload")', 's1.every(4, "dur._x")'],
+)
+def test_blocked_method_names_are_security_issues_even_without_renardo(code: str) -> None:
+    no_names = RenardoNames(scales=None, synths=None, methods=None)
+    issues = method_issues(code, no_names)
+    assert [issue.kind for issue in issues] == ["security"]
+    assert "is not allowed" in issues[0].message
+
+
+def test_method_names_are_skipped_without_the_library() -> None:
+    no_names = RenardoNames(scales=None, synths=None, methods=None)
+    assert method_issues('s1 >> blip([0, 3]).every(8, "fill")', no_names) == []
+
+
+def test_real_renardo_method_names() -> None:
+    """Checked against the installed package: fill does not exist, the common methods do."""
+    pytest.importorskip("renardo")
+    methods = code_guard._load_method_names()
+    assert "fill" not in methods
+    assert {"reverse", "shuffle", "stutter", "rotate", "palindrome", "stop", "every"} <= methods
+    names = RenardoNames(scales=None, synths=None, methods=methods)
+    assert not check_code('s1 >> blip([0, 3]).every(8, "fill")', names, kick_rule="free").ok
+    for method in ("reverse", "shuffle", "stutter", "rotate", "palindrome"):
+        assert check_code(f's1 >> blip([0, 3]).every(8, "{method}")', names, kick_rule="free").ok
+
+
+def test_all_kept_library_snippets_pass_the_real_method_check() -> None:
+    pytest.importorskip("renardo")
+    names = RenardoNames(scales=None, synths=None, methods=code_guard._load_method_names())
+    results = json.loads((DATA_DIR / "audition_results.json").read_text(encoding="utf-8"))
+    kept = {sid for sid, entry in results.items() if entry.get("status") == "keep"}
+    lines = (DATA_DIR / "sound_library.jsonl").read_text(encoding="utf-8").splitlines()
+    snippets = [json.loads(line) for line in lines if line.strip()]
+    failures = {
+        s["id"]: check_code(s["code"], names=names).to_feedback()
+        for s in snippets
+        if s["id"] in kept and not check_code(s["code"], names=names).ok
+    }
+    assert failures == {}
 
 
 # ---------------------------------------------------------------- kick: four-on-the-floor

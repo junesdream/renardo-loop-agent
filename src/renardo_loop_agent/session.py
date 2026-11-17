@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -18,8 +17,8 @@ from typing import Any, Literal
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from renardo_loop_agent import llm, prompts
-from renardo_loop_agent.arrangement import ArrangementPlan, section_timing, stop_lines
+from renardo_loop_agent import llm, playback, prompts
+from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
 from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.graph import (
     ARRANGEMENT_DONE,
@@ -452,26 +451,9 @@ def arrangement_progress(state: dict[str, Any] | None) -> dict[str, Any] | None:
     return progress
 
 
-# The code playing in the shared Renardo runtime. It lives at module level, not in Session,
-# because there is one Renardo runtime per process (like the runner in tools.runner_provider),
-# shared by every session. Streamlit runs each browser session in its own thread, so every
-# read-play-update sequence holds _playback_lock: otherwise one thread could compute stop lines
-# from a code that another thread has just replaced or stopped. RLock: the helpers below take
-# it again inside a locked sequence.
-_playback_lock = threading.RLock()
-_last_played = ""
-
-
 def last_played_code() -> str:
     """The code played last with play_code / play_section; '' after stop_playback."""
-    with _playback_lock:
-        return _last_played
-
-
-def _set_last_played(code: str) -> None:
-    global _last_played
-    with _playback_lock:
-        _last_played = code
+    return playback.last_played_code()
 
 
 def play_section(session: Session, index: int) -> str:
@@ -487,12 +469,7 @@ def play_section(session: Session, index: int) -> str:
         return f"ERROR: section {index + 1} has no accepted code yet."
     code = codes[index]
     kick_rule: KickRule = sections[index].get("kick_rule", "four_on_floor")
-    with _playback_lock:  # Stop lines, play and update in one step
-        stops = stop_lines(last_played_code(), code)
-        result = str(TOOL_REGISTRY["play_code"].invoke({"code": "\n".join([*stops, code]), "kick_rule": kick_rule}))
-        if not _is_error(result):
-            _set_last_played(code)
-    return result
+    return playback.play(code, kick_rule, stop_previous=True)
 
 
 def final_state(session: Session) -> dict[str, Any]:
@@ -511,11 +488,7 @@ def play_code(code: str, kick_rule: KickRule = "four_on_floor") -> str:
 
     Returns 'OK: ...', 'ERROR [code]: ...' (code error) or 'ERROR: ...' (environment error).
     """
-    with _playback_lock:
-        result = str(TOOL_REGISTRY["play_code"].invoke({"code": code, "kick_rule": kick_rule}))
-        if not _is_error(result):
-            _set_last_played(code)
-    return result
+    return playback.play(code, kick_rule)
 
 
 def is_error(result: str) -> bool:
@@ -538,11 +511,7 @@ def runtime_running() -> bool:
 
 def stop_playback() -> str:
     """Silence all players but keep the Renardo runtime alive."""
-    with _playback_lock:
-        result = str(TOOL_REGISTRY["stop_playback"].invoke({}))
-        if not _is_error(result):
-            _set_last_played("")  # Nothing plays: the next section needs no stop lines
-    return result
+    return playback.stop()
 
 
 def save_code(code: str, name: str) -> str:
@@ -552,8 +521,4 @@ def save_code(code: str, name: str) -> str:
 
 def shutdown() -> None:
     """Stop the shared Renardo runner if it is running."""
-    with _playback_lock:
-        runner = runner_provider.peek()
-        if runner is not None and runner.is_running:
-            runner.stop()
-        _set_last_played("")
+    playback.shutdown()

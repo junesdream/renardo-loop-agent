@@ -98,14 +98,19 @@ def print_event(event: Event) -> None:
 def answer_confirm(payload: dict[str, Any], arrange: bool = False) -> dict[str, Any]:
     """Show the proposal and return the resume value for the confirm interrupt.
 
-    In arrangement mode the choices are play / keep / reject (keep accepts the section).
+    In arrangement mode the choices are play / keep / reject (keep accepts the section); play is
+    only a preview, so after it the same proposal comes back ("played") and only the choices are
+    shown again.
     """
-    print(f"\n{payload.get('explanation', '')}")
-    if payload.get("next_idea"):
-        print(f"Next idea: {payload['next_idea']}")
-    print()
-    print(payload.get("code", ""))
-    print()
+    if payload.get("played"):
+        print("\nPlaying this section. Keep it, reject it or play it again.")
+    else:
+        print(f"\n{payload.get('explanation', '')}")
+        if payload.get("next_idea"):
+            print(f"Next idea: {payload['next_idea']}")
+        print()
+        print(payload.get("code", ""))
+        print()
     accept_key, accept = ("k", "keep") if arrange else ("c", "copy")
     choices = {accept_key: accept, "r": "reject"}
     prompt = f"[{accept_key}]{accept[1:]} / [r]eject: "
