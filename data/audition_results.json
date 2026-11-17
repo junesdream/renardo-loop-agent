@@ -491,5 +491,270 @@
   "hard_full_loop_01": {
     "status": "keep",
     "rating": 5
+  },
+  "hypnotic_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hypnotic_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hypnotic_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hypnotic_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hypnotic_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hypnotic_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "raw_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "raw_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "raw_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "raw_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "raw_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "raw_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "deep_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "deep_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "deep_kick_05": {
+    "status": "keep",
+    "rating": 1,
+    "comment": "1"
+  },
+  "deep_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "deep_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "deep_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "driving_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "driving_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "driving_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "driving_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "driving_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "driving_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "groove_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "groove_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "groove_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "groove_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "groove_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "groove_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hardgroove_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hardgroove_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hardgroove_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hardgroove_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hardgroove_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hardgroove_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "berlin_minimal_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "berlin_minimal_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "berlin_minimal_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "berlin_minimal_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "berlin_minimal_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "berlin_minimal_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "detroit_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "detroit_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "detroit_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "detroit_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "detroit_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "detroit_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "industrial_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "industrial_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "industrial_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "industrial_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "industrial_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "industrial_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "acid_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "acid_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "acid_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "acid_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "acid_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "acid_hihat_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hard_kick_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hard_kick_04": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hard_kick_05": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hard_hihat_02": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hard_hihat_03": {
+    "status": "keep",
+    "rating": 1
+  },
+  "hard_hihat_04": {
+    "status": "keep",
+    "rating": 1
   }
 }

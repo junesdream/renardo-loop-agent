@@ -1,7 +1,10 @@
 """Interactive CLI to listen to and rate snippets from the sound library.
 
 Usage:
-    uv run python -m renardo_loop_agent.audition --style hypnotic [--seconds 10]
+    uv run python -m renardo_loop_agent.audition [--style hypnotic] [--seconds 10]
+
+Without --seconds a snippet plays until you answer (rate, drop, replay or quit); with
+--seconds N it stops after N seconds (full_loop: 2 * N) and then waits for your answer.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ logger = logging.getLogger(__name__)
 PROMPT = "[1-5] rate & keep / d drop / c comment / r replay / q quit: "
 COMMENT_PROMPT = "Comment (optional, Enter to skip): "
 FINAL_STATUSES = {"keep", "drop"}  # Errors are retried on the next run
+STOP_CODE = "Clock.clear()"
 
 Results = dict[str, dict[str, Any]]
 
@@ -34,7 +38,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Listen to and rate sound library snippets.")
     parser.add_argument("--style", choices=STYLES, help="only audition this style")
     parser.add_argument(
-        "--seconds", type=float, default=10.0, help="play time per snippet (full_loop gets double)"
+        "--seconds",
+        type=float,
+        default=None,
+        help="stop each snippet after N seconds (full_loop gets double); default: play until you answer",
     )
     parser.add_argument("--file", type=Path, default=Path("data/sound_library.jsonl"))
     parser.add_argument("--results", type=Path, default=Path("data/audition_results.json"))
@@ -56,21 +63,28 @@ def save_results(path: Path, results: Results) -> None:
     tmp.replace(path)
 
 
-def play(runner: RenardoRunner, snippet: SoundSnippet, seconds: float) -> dict[str, Any] | None:
-    """Play a snippet for a while; return an error result if Renardo rejected it."""
+def play(runner: RenardoRunner, snippet: SoundSnippet, seconds: float | None) -> dict[str, Any] | None:
+    """Play a snippet; return an error result if Renardo rejected it.
+
+    With `seconds` it stops after that time (full_loop: double). With None it keeps playing:
+    audition() stops it once the user answers.
+    """
     if snippet.bpm is not None:
         runner.send(f"Clock.bpm = {snippet.bpm}")
 
     result = runner.send(snippet.code)
     if not result.ok:
         logger.error("Snippet %s failed:\n%s", snippet.id, result.stderr)
-        runner.send("Clock.clear()")
+        runner.send(STOP_CODE)
         return {"status": "error", "stderr": result.stderr}
 
+    if seconds is None:
+        print("  playing until you answer ...")
+        return None
     duration = seconds * 2 if snippet.instrument == "full_loop" else seconds
     print(f"  playing for {duration:g} s ...")
     time.sleep(duration)
-    runner.send("Clock.clear()")
+    runner.send(STOP_CODE)
     return None
 
 
@@ -94,8 +108,8 @@ def ask_comment() -> str:
         return ""
 
 
-def audition(runner: RenardoRunner, snippet: SoundSnippet, seconds: float) -> dict[str, Any]:
-    """Play one snippet until the user rates or drops it."""
+def audition(runner: RenardoRunner, snippet: SoundSnippet, seconds: float | None) -> dict[str, Any]:
+    """Play one snippet until the user rates or drops it (r plays it again the same way)."""
     print(f"\n=== {snippet.id} ({snippet.instrument}, bpm {snippet.bpm}) ===")
     print(f"  {snippet.description}")
     comment = ""
@@ -113,6 +127,9 @@ def audition(runner: RenardoRunner, snippet: SoundSnippet, seconds: float) -> di
                 print(f"  current comment: {comment}")
             comment = ask_comment() or comment
             answer = ask()
+
+        if seconds is None:
+            runner.send(STOP_CODE)  # Unlimited: it played while you listened, stop it now
 
         if answer == "q":
             raise QuitSession
