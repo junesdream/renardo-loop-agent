@@ -296,7 +296,7 @@ def _unknown_message(what: str, name: str, candidates: frozenset[str], hint: str
     return f"Unknown {what} '{name}'. {hint}"
 
 
-def _player_synth(node: ast.expr) -> ast.Name | None:
+def player_synth(node: ast.expr) -> ast.Name | None:
     """The synth name in the right side of `p1 >> ...`.
 
     Handles pluck(...), pluck, pluck(...).every(...) and pluck(...) + (0, 2).
@@ -362,7 +362,7 @@ class _SecurityVisitor(ast.NodeVisitor):
 
     def _check_synth(self, node: ast.BinOp) -> None:
         synths = self.names.synths
-        synth = _player_synth(node.right)
+        synth = player_synth(node.right)
         if synths is None or synth is None or synth.id in synths:
             return
         hint = "Use a synth from the retrieved snippets or docs (e.g. play, pluck, bass)."

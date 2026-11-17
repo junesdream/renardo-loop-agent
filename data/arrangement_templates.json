@@ -1,0 +1,136 @@
+{
+  "hypnotic": {
+    "default_bpm": 130,
+    "notes": "Long sections and few changes: the loop slowly pulls the listener in. Layers come in one at a time, the breakdown is a short pad/synth wash without kick.",
+    "sections": [
+      {"name": "intro", "share": 0.14, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats only, set the trance-like pulse."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "hihat", "bass", "percussion"], "kick_rule": "four_on_floor", "notes": "Rolling bass enters, add one percussion layer."},
+      {"name": "main", "share": 0.30, "layers": ["kick", "hihat", "bass", "percussion", "synth"], "kick_rule": "four_on_floor", "notes": "Repetitive synth motif, slow filter movement."},
+      {"name": "breakdown", "share": 0.10, "layers": ["pad", "synth", "fx"], "kick_rule": "none", "notes": "Kick out, pad and the synth motif with long reverb."},
+      {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "bass", "percussion", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Back in with everything, add a subtle fx layer."},
+      {"name": "outro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Strip back to kick and hats for mixing out."}
+    ]
+  },
+  "raw": {
+    "default_bpm": 135,
+    "notes": "Gritty, loop-based and percussion-heavy. Few melodic elements; the breakdown keeps distorted percussion and noise instead of pads.",
+    "sections": [
+      {"name": "intro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Dry kick with rough percussion."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "percussion", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Add hats and a dark, short bass."},
+      {"name": "main", "share": 0.28, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Full groove with noisy fx hits."},
+      {"name": "breakdown", "share": 0.08, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Short tension: percussion and noise only."},
+      {"name": "main", "share": 0.26, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Return with a harsh synth stab."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Back to kick and percussion."}
+    ]
+  },
+  "deep": {
+    "default_bpm": 124,
+    "notes": "Warm and smooth: pads are present from the start, transitions are soft and the breakdown is long and atmospheric.",
+    "sections": [
+      {"name": "intro", "share": 0.14, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Soft kick, hats and a warm pad."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Round sub bass enters."},
+      {"name": "main", "share": 0.26, "layers": ["kick", "hihat", "bass", "pad", "synth"], "kick_rule": "four_on_floor", "notes": "Gentle chord synth on top."},
+      {"name": "breakdown", "share": 0.14, "layers": ["pad", "synth"], "kick_rule": "none", "notes": "Long, atmospheric pad and chords."},
+      {"name": "main", "share": 0.20, "layers": ["kick", "hihat", "bass", "pad", "synth", "percussion"], "kick_rule": "four_on_floor", "notes": "Everything back, add light percussion."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "pad"], "kick_rule": "four_on_floor", "notes": "Kick and pad fade the track out."}
+    ]
+  },
+  "driving": {
+    "default_bpm": 132,
+    "notes": "Constant forward energy. A short breakdown is followed by a second build where the kick returns freely (rolls, half-time) before the last main.",
+    "sections": [
+      {"name": "intro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Punchy kick and offbeat hats."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "hihat", "bass", "percussion"], "kick_rule": "four_on_floor", "notes": "Pumping bass and claps."},
+      {"name": "main", "share": 0.28, "layers": ["kick", "hihat", "bass", "percussion", "synth"], "kick_rule": "four_on_floor", "notes": "Driving synth riff."},
+      {"name": "breakdown", "share": 0.10, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Riff alone with a riser."},
+      {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "bass", "synth", "fx"], "kick_rule": "free", "notes": "Kick comes back as a roll or half-time."},
+      {"name": "main", "share": 0.20, "layers": ["kick", "hihat", "bass", "percussion", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Peak: all layers."},
+      {"name": "outro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats for the mix."}
+    ]
+  },
+  "groove": {
+    "default_bpm": 128,
+    "notes": "Percussion and swing carry the track. The breakdown keeps percussion and bass so the groove never stops completely.",
+    "sections": [
+      {"name": "intro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Kick with swung percussion."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "percussion", "hihat"], "kick_rule": "four_on_floor", "notes": "Shuffled hats join."},
+      {"name": "main", "share": 0.28, "layers": ["kick", "percussion", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Funky bassline."},
+      {"name": "breakdown", "share": 0.10, "layers": ["percussion", "bass"], "kick_rule": "none", "notes": "Kick out, groove of percussion and bass stays."},
+      {"name": "main", "share": 0.24, "layers": ["kick", "percussion", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Add a short synth stab."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Back to kick and percussion."}
+    ]
+  },
+  "hardgroove": {
+    "default_bpm": 140,
+    "notes": "Fast, loopy and relentless. Long main parts and only a very short breakdown, so the dance floor keeps moving.",
+    "sections": [
+      {"name": "intro", "share": 0.10, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Kick with busy percussion loop."},
+      {"name": "build", "share": 0.12, "layers": ["kick", "percussion", "hihat"], "kick_rule": "four_on_floor", "notes": "Fast hats add drive."},
+      {"name": "main", "share": 0.30, "layers": ["kick", "percussion", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Tight, bouncy bass."},
+      {"name": "breakdown", "share": 0.06, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Very short percussion break."},
+      {"name": "main", "share": 0.32, "layers": ["kick", "percussion", "hihat", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Full loop with fx hits."},
+      {"name": "outro", "share": 0.10, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Kick and percussion for the mix."}
+    ]
+  },
+  "berlin_minimal": {
+    "default_bpm": 126,
+    "notes": "Reduced and gradual: small changes over long stretches. The breakdown only removes the kick and keeps clicks and fx.",
+    "sections": [
+      {"name": "intro", "share": 0.14, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Dry kick and ticking hats."},
+      {"name": "build", "share": 0.16, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Clicks and rim shots, very sparse."},
+      {"name": "main", "share": 0.28, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Minimal sub bass."},
+      {"name": "breakdown", "share": 0.08, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Kick out, clicks and echo fx."},
+      {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "One small synth blip is the only new element."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Back to kick and hats."}
+    ]
+  },
+  "detroit": {
+    "default_bpm": 128,
+    "notes": "Melodic and soulful: pads and synth chords are the heart of the track, so the breakdown is long and keeps pad and synth.",
+    "sections": [
+      {"name": "intro", "share": 0.12, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Kick, hats and a string-like pad."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Bass and the first chord stabs."},
+      {"name": "main", "share": 0.26, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Chords and pad together."},
+      {"name": "breakdown", "share": 0.14, "layers": ["pad", "synth"], "kick_rule": "none", "notes": "Pad and synth melody alone."},
+      {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "bass", "synth", "pad", "percussion"], "kick_rule": "four_on_floor", "notes": "Everything back, add claps."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Kick, hats and pad to close."}
+    ]
+  },
+  "industrial": {
+    "default_bpm": 138,
+    "notes": "Harsh and mechanical: noise fx throughout, a sparse free kick in intro and outro, and only a short breakdown.",
+    "sections": [
+      {"name": "intro", "share": 0.10, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Sparse, broken kick with metallic noise."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "percussion", "fx"], "kick_rule": "four_on_floor", "notes": "Kick locks in, add metallic percussion."},
+      {"name": "main", "share": 0.30, "layers": ["kick", "percussion", "bass", "fx", "hihat"], "kick_rule": "four_on_floor", "notes": "Distorted bass and hats."},
+      {"name": "breakdown", "share": 0.06, "layers": ["fx", "synth"], "kick_rule": "none", "notes": "Short noise and drone."},
+      {"name": "main", "share": 0.30, "layers": ["kick", "percussion", "bass", "fx", "synth", "hihat"], "kick_rule": "four_on_floor", "notes": "Full force with the drone synth."},
+      {"name": "outro", "share": 0.10, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Kick breaks apart into noise."}
+    ]
+  },
+  "acid": {
+    "default_bpm": 132,
+    "notes": "The squelchy acid bass is the lead. It enters early, and the breakdown leaves the acid line alone with fx while its filter opens.",
+    "sections": [
+      {"name": "intro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats."},
+      {"name": "build", "share": 0.14, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Acid line enters with a closed filter."},
+      {"name": "main", "share": 0.26, "layers": ["kick", "hihat", "bass", "percussion"], "kick_rule": "four_on_floor", "notes": "Filter opens, add claps."},
+      {"name": "breakdown", "share": 0.10, "layers": ["bass", "fx"], "kick_rule": "none", "notes": "Acid line alone, resonance up."},
+      {"name": "main", "share": 0.28, "layers": ["kick", "hihat", "bass", "percussion", "synth"], "kick_rule": "four_on_floor", "notes": "Peak with an extra synth."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats."}
+    ]
+  },
+  "hard": {
+    "default_bpm": 150,
+    "notes": "Fast and intense: short sections, a very short breakdown and a quick rebuild where the kick returns freely before the peak.",
+    "sections": [
+      {"name": "intro", "share": 0.08, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Hard kick and hats right away."},
+      {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Rumble bass and claps."},
+      {"name": "main", "share": 0.26, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Aggressive synth lead."},
+      {"name": "breakdown", "share": 0.06, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Short lead and riser."},
+      {"name": "build", "share": 0.06, "layers": ["synth", "fx", "percussion"], "kick_rule": "free", "notes": "Snare roll, kick may come back early."},
+      {"name": "main", "share": 0.30, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Peak with all layers."},
+      {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats for the mix."}
+    ]
+  }
+}

@@ -1,0 +1,276 @@
+"""Tests for arrangement plans: models, timing, plan check, stop lines and style templates."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from renardo_loop_agent import arrangement
+from renardo_loop_agent.arrangement import (
+    ArrangementPlan,
+    Section,
+    bars_for_minutes,
+    check_plan,
+    load_templates,
+    section_timing,
+    stop_lines,
+    template_plan,
+)
+from renardo_loop_agent.sound_library import STYLES
+
+DRUMS = ["kick", "hihat"]
+
+
+def section(name: str = "main", bars: int = 16, **kwargs: Any) -> Section:
+    return Section(name=name, bars=bars, layers=kwargs.pop("layers", DRUMS), **kwargs)
+
+
+def plan(sections: list[Section], minutes: float = 3, bpm: int = 130) -> ArrangementPlan:
+    return ArrangementPlan(style="hypnotic", bpm=bpm, minutes=minutes, sections=sections)
+
+
+def valid_plan() -> ArrangementPlan:
+    """3 minutes at 130 BPM = 98 bars; the sections add up to 96."""
+    return plan(
+        [
+            section("intro", 16),
+            section("build", 16, layers=["kick", "hihat", "bass"]),
+            section("main", 32, layers=["kick", "hihat", "bass", "synth"]),
+            section("breakdown", 16, layers=["pad"], kick_rule="none"),
+            section("outro", 16),
+        ]
+    )
+
+
+# ---------------------------------------------------------------- timing
+
+
+def test_bars_for_minutes() -> None:
+    assert bars_for_minutes(3, 130) == 98  # 3 * 130 / 4 = 97.5
+    assert bars_for_minutes(6, 128) == 192
+    assert bars_for_minutes(10, 180) == 450
+
+
+def test_sixteen_bars_at_130_bpm() -> None:
+    timing = section_timing(plan([section("main", 16)]))
+    assert len(timing) == 1
+    assert round(timing[0].duration_s, 2) == 29.54
+    assert timing[0].start_s == 0
+    assert (timing[0].start_bar, timing[0].end_bar) == (1, 16)
+
+
+def test_start_bars_and_times_over_several_sections() -> None:
+    timing = section_timing(valid_plan())
+    assert [t.index for t in timing] == [1, 2, 3, 4, 5]
+    assert [t.name for t in timing] == ["intro", "build", "main", "breakdown", "outro"]
+    assert [(t.start_bar, t.end_bar) for t in timing] == [(1, 16), (17, 32), (33, 64), (65, 80), (81, 96)]
+    bar_s = 4 * 60 / 130
+    assert [round(t.start_s, 2) for t in timing] == [round(bar * bar_s, 2) for bar in (0, 16, 32, 64, 80)]
+    assert [round(t.duration_s, 2) for t in timing] == [29.54, 29.54, 59.08, 29.54, 29.54]
+
+
+# ---------------------------------------------------------------- check_plan
+
+
+def test_valid_plan_has_no_errors() -> None:
+    assert check_plan(valid_plan()) == []
+
+
+def test_repeated_section_names_are_allowed() -> None:
+    sections = [section("main", 48), section("breakdown", 4, layers=["pad"], kick_rule="none"), section("main", 44)]
+    assert check_plan(plan(sections)) == []
+
+
+def test_plan_too_short() -> None:
+    errors = check_plan(plan([section("main", 64)]))  # Target 98
+    assert len(errors) == 1
+    assert "64 bars" in errors[0]
+    assert "too short" in errors[0]
+
+
+def test_plan_too_long() -> None:
+    errors = check_plan(plan([section("main", 128)]))
+    assert len(errors) == 1
+    assert "too long" in errors[0]
+
+
+def test_plan_within_tolerance_passes() -> None:
+    assert check_plan(plan([section("main", 92), section("outro", 4)])) == []  # 96 of 98
+    assert check_plan(plan([section("main", 104)])) == []  # 104 of 98: +6
+
+
+def test_plan_without_main() -> None:
+    errors = check_plan(plan([section("intro", 48), section("outro", 48)]))
+    assert errors == ["The plan needs at least one 'main' section."]
+
+
+def test_kick_rule_none_in_main_is_an_error() -> None:
+    errors = check_plan(plan([section("main", 96, layers=["pad"], kick_rule="none")]))
+    assert len(errors) == 1
+    assert "Section 1 (main)" in errors[0]
+    assert "kick_rule 'none'" in errors[0]
+
+
+def test_kick_rule_none_with_kick_layer_is_an_error() -> None:
+    sections = [section("main", 80), section("breakdown", 16, layers=["kick", "pad"], kick_rule="none")]
+    errors = check_plan(plan(sections))
+    assert len(errors) == 1
+    assert "Section 2 (breakdown)" in errors[0]
+    assert "'kick'" in errors[0]
+
+
+def test_free_kick_rule_is_allowed_everywhere() -> None:
+    assert check_plan(plan([section("main", 96, kick_rule="free")])) == []
+
+
+# ---------------------------------------------------------------- model limits
+
+
+@pytest.mark.parametrize("bars", [6, 18, 0, 132, 2])
+def test_invalid_bars(bars: int) -> None:
+    with pytest.raises(ValidationError):
+        section("main", bars)
+
+
+def test_empty_layers() -> None:
+    with pytest.raises(ValidationError):
+        Section(name="main", bars=16, layers=[])
+
+
+def test_unknown_layer_and_section_name() -> None:
+    with pytest.raises(ValidationError):
+        Section(name="main", bars=16, layers=["guitar"])  # type: ignore[list-item]
+    with pytest.raises(ValidationError):
+        Section(name="drop", bars=16, layers=DRUMS)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("minutes", [2, 11])
+def test_minutes_out_of_range(minutes: float) -> None:
+    with pytest.raises(ValidationError):
+        plan([section()], minutes=minutes)
+
+
+@pytest.mark.parametrize("bpm", [99, 181])
+def test_bpm_out_of_range(bpm: int) -> None:
+    with pytest.raises(ValidationError):
+        plan([section()], bpm=bpm)
+
+
+def test_section_count_limits() -> None:
+    with pytest.raises(ValidationError):
+        plan([])
+    with pytest.raises(ValidationError):
+        plan([section("main", 8)] * 13)
+
+
+# ---------------------------------------------------------------- stop_lines
+
+PREV = 'k1 >> play("x...x...", dur=1/4)\nh1 >> play("-.-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+
+
+def test_dropped_player_gets_a_stop_line() -> None:
+    curr = 'h1 >> play("-.-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+    assert stop_lines(PREV, curr) == ["k1.stop()"]
+
+
+def test_kept_players_get_no_stop_line() -> None:
+    curr = 'k1 >> play("x...x...", dur=1/4)\nh1 >> play("--", dur=1/4)\nb1 >> bass([0, 5]).every(4, "reverse")'
+    assert stop_lines(PREV, curr) == []
+
+
+def test_several_dropped_players_in_source_order() -> None:
+    assert stop_lines(PREV, "p1 >> pads([0, 2], dur=4)") == ["k1.stop()", "h1.stop()", "b1.stop()"]
+
+
+def test_players_stopped_in_the_current_code_are_skipped() -> None:
+    curr = 'k1.stop()\nh1 >> play("-.-.", dur=1/4)'
+    assert stop_lines(PREV, curr) == ["b1.stop()"]
+
+
+def test_player_set_twice_gets_one_stop_line() -> None:
+    prev = 'k1 >> play("x")\nk1 >> play("x...")'
+    assert stop_lines(prev, 'h1 >> play("-")') == ["k1.stop()"]
+
+
+@pytest.mark.parametrize(("prev", "curr"), [("k1 >> play(", 'h1 >> play("-")'), (PREV, "h1 >> play(")])
+def test_invalid_code_gives_no_stop_lines(prev: str, curr: str) -> None:
+    assert stop_lines(prev, curr) == []
+
+
+# ---------------------------------------------------------------- templates
+
+
+def test_templates_cover_all_styles() -> None:
+    templates = load_templates()
+    assert set(templates) == set(STYLES)
+    for template in templates.values():
+        assert template.notes
+        assert any(s.name == "main" for s in template.sections)
+
+
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("minutes", [3, 6, 10])
+@pytest.mark.parametrize("bpm", [None, 100, 180])
+def test_template_plan_passes_check_plan(style: str, minutes: float, bpm: int | None) -> None:
+    """Default tempo and both tempo limits: the plan passes check_plan() and every section is an
+    8-bar phrase within the section limits."""
+    result = template_plan(style, minutes, bpm)  # type: ignore[arg-type]
+    assert result.style == style
+    assert result.minutes == minutes
+    assert result.bpm == (bpm if bpm is not None else load_templates()[style].default_bpm)
+    assert check_plan(result) == []
+    for s in result.sections:
+        assert s.bars % arrangement.TEMPLATE_BAR_STEP == 0
+        assert arrangement.TEMPLATE_BAR_STEP <= s.bars <= arrangement.MAX_SECTION_BARS
+
+
+def test_template_bar_step_is_eight() -> None:
+    assert arrangement.TEMPLATE_BAR_STEP == 8
+    assert arrangement.BAR_STEP == 4  # The Section model still allows 4-bar fills
+    assert section("main", 12).bars == 12
+
+
+def test_template_plan_keeps_layers_and_kick_rules() -> None:
+    template = load_templates()["detroit"]
+    result = template_plan("detroit", 6)
+    assert [s.name for s in result.sections] == [s.name for s in template.sections]
+    assert [s.layers for s in result.sections] == [s.layers for s in template.sections]
+    assert [s.kick_rule for s in result.sections] == [s.kick_rule for s in template.sections]
+
+
+def test_template_shares_must_add_up(tmp_path: Any) -> None:
+    path = tmp_path / "templates.json"
+    path.write_text(
+        '{"hypnotic": {"default_bpm": 130, "notes": "x", "sections": '
+        '[{"name": "main", "share": 0.5, "layers": ["kick"]}]}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="add up to 1"):
+        load_templates(path)
+
+
+def test_templates_must_match_the_styles(tmp_path: Any) -> None:
+    path = tmp_path / "templates.json"
+    path.write_text(
+        '{"hypnotic": {"default_bpm": 130, "notes": "x", "sections": '
+        '[{"name": "main", "share": 1.0, "layers": ["kick"]}]}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing"):
+        load_templates(path)
+
+
+def test_template_sections_are_capped_at_the_section_limit(tmp_path: Any) -> None:
+    """A section that would need more than 128 bars is capped; the rest is not forced in."""
+    templates = json.loads(arrangement.DEFAULT_TEMPLATES_PATH.read_text(encoding="utf-8"))
+    templates["hypnotic"]["sections"] = [
+        {"name": "main", "share": 0.9, "layers": ["kick"]},  # 405 of 450 bars at 10 min, 180 BPM
+        {"name": "outro", "share": 0.1, "layers": ["kick"]},
+    ]
+    path = tmp_path / "templates.json"
+    path.write_text(json.dumps(templates), encoding="utf-8")
+    result = template_plan("hypnotic", 10, 180, path=path)
+    assert [s.bars for s in result.sections] == [128, 128]
