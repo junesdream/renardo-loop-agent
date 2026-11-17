@@ -728,3 +728,11 @@ def test_no_kept_snippet_uses_loop() -> None:
     lines = (DATA_DIR / "sound_library.jsonl").read_text(encoding="utf-8").splitlines()
     snippets = [json.loads(line) for line in lines if line.strip()]
     assert not [s["id"] for s in snippets if s["id"] in kept and "loop(" in s["code"].replace(".loop(", "")]
+
+
+@pytest.mark.parametrize(
+    "code", ["Server.record('take.aiff')", "Server.stopRecording()", "Server.loadRecorder()", "s1.record('x')"]
+)
+def test_recording_commands_stay_blocked_for_llm_code(code: str) -> None:
+    """Recording is app code only (recording.py sends it straight to the runner)."""
+    assert not check_code(code, kick_rule="free").ok

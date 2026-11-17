@@ -313,7 +313,7 @@ def test_cli_arrange_export_after_the_end(
     monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     prompts: list[str] = []
-    answers = iter(["a", "k", "k", "x", "e"])  # 'x' is asked again
+    answers = iter(["a", "k", "k", "x", "e", "q"])  # 'x' is asked again; export, then quit the menu
 
     def fake_input(prompt: str = "") -> str:
         prompts.append(prompt)
@@ -327,7 +327,7 @@ def test_cli_arrange_export_after_the_end(
     py_file = folder / "hypnotic_3min_130bpm.py"
     assert json_file.exists() and py_file.exists()
     assert str(json_file) in out and str(py_file) in out
-    assert prompts[-1] == "\n[e]xport / [q]uit: "
+    assert prompts[-2:] == [cli.PERFORM_PROMPT, cli.PERFORM_PROMPT]
     assert json.loads(json_file.read_text(encoding="utf-8"))["complete"] is True
     assert "Clock.bpm = 130" in py_file.read_text(encoding="utf-8")
 
@@ -429,7 +429,7 @@ def test_cli_arrange_quit_offers_export_when_a_section_is_done(
     monkeypatch.setattr(cli, "stop_playback", lambda: stops.append("stop") or "OK: playback stopped.")
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     prompts: list[str] = []
-    answers = iter(["a", "k", "q", "e"])  # Keep section 1, quit at section 2, export
+    answers = iter(["a", "k", "q", "e", "q"])  # Keep section 1, quit at section 2, export, leave
 
     def fake_input(prompt: str = "") -> str:
         prompts.append(prompt)
@@ -438,7 +438,7 @@ def test_cli_arrange_quit_offers_export_when_a_section_is_done(
     monkeypatch.setattr("builtins.input", fake_input)
     assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
     out = capsys.readouterr().out
-    assert "\n[e]xport / [q]uit: " in prompts
+    assert cli.PERFORM_PROMPT in prompts
     assert "Arrangement cancelled." in out
     assert stops == ["stop"]
     exported = json.loads((tmp_path / "outputs" / "arrangements" / "hypnotic_3min_130bpm.json").read_text(encoding="utf-8"))
@@ -459,10 +459,157 @@ def test_cli_arrange_quit_before_any_section_skips_the_export(
 
     monkeypatch.setattr("builtins.input", fake_input)
     assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
-    assert "\n[e]xport / [q]uit: " not in prompts
+    assert cli.PERFORM_PROMPT not in prompts
     assert "Arrangement cancelled." in capsys.readouterr().out
 
 
 def test_seed_option() -> None:
     assert parse_args(["--seed", "7"]).seed == 7
     assert parse_args([]).seed is None
+
+
+# ---------------------------------------------------------------- auto-play / record / export / quit menu
+
+
+class FakePlayer:
+    """Stands in for autoplay.player: finishes at once."""
+
+    def __init__(self, error: str | None = None) -> None:
+        self.error = error
+        self.started: list[Any] = []
+        self.cancelled = 0
+
+    def start(self, cues: Any, on_finish: Any = None) -> str | None:
+        if self.error is None:
+            self.started.append(cues)
+        return self.error
+
+    @property
+    def running(self) -> bool:
+        return False
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return True
+
+    def cancel(self) -> None:
+        self.cancelled += 1
+
+    def status(self) -> Any:
+        from renardo_loop_agent.autoplay import Status
+
+        return Status()
+
+
+class FakeRecording:
+    def __init__(self, tmp_path: Path) -> None:
+        import threading
+
+        from renardo_loop_agent.recording import RecordingResult
+
+        self.path = tmp_path / "take.aiff"
+        self.done = threading.Event()
+        self.done.set()
+        self.result = RecordingResult(files=[tmp_path / "take.wav", tmp_path / "take.mp3"], warnings=["note"])
+
+    def wait(self, timeout: float | None = None) -> Any:
+        return self.result
+
+    def cancel(self) -> None:
+        pass
+
+
+DONE_STATE = {
+    "mode": "arrange",
+    "status": "arrangement_done",
+    "plan": {"style": "hypnotic", "bpm": 130, "minutes": 3, "sections": [{"name": "main", "bars": 96, "layers": ["kick"]}]},
+    "section_codes": ['k1 >> play("x...x...x...x...", dur=1/4)'],
+    "section_stops": [[]],
+    "section_index": 1,
+}
+
+
+def test_menu_auto_play_then_quit(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from renardo_loop_agent import autoplay
+
+    player = FakePlayer()
+    monkeypatch.setattr(autoplay, "player", player)
+    feed(monkeypatch, "a", "q")
+    cli.offer_export(DONE_STATE)
+    assert len(player.started) == 1
+    assert "Auto-play finished." in capsys.readouterr().out
+
+
+def test_menu_auto_play_shows_why_it_cannot_start(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from renardo_loop_agent import autoplay
+
+    monkeypatch.setattr(autoplay, "player", FakePlayer(error="SuperCollider server is not running – run Renardo.start;"))
+    feed(monkeypatch, "a", "q")
+    cli.offer_export(DONE_STATE)
+    assert "SuperCollider server is not running" in capsys.readouterr().out
+
+
+def test_menu_record_prints_the_files(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from renardo_loop_agent import recording
+
+    monkeypatch.setattr(recording, "record_arrangement", lambda state: FakeRecording(tmp_path))
+    feed(monkeypatch, "r", "q")
+    cli.offer_export(DONE_STATE)
+    out = capsys.readouterr().out
+    assert str(tmp_path / "take.wav") in out and str(tmp_path / "take.mp3") in out
+    assert "! note" in out
+
+
+def test_menu_record_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from renardo_loop_agent import recording
+
+    def refuse(state: Any) -> Any:
+        raise recording.RecordingError("SuperCollider server is not running")
+
+    monkeypatch.setattr(recording, "record_arrangement", refuse)
+    feed(monkeypatch, "r", "q")
+    cli.offer_export(DONE_STATE)
+    assert "Recording failed: SuperCollider server is not running" in capsys.readouterr().out
+
+
+def test_menu_export_then_quit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
+    prompts: list[str] = []
+    answers = iter(["x", "e", "q"])
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    cli.offer_export(DONE_STATE)
+    assert prompts == [cli.PERFORM_PROMPT] * 3
+    assert (tmp_path / "outputs" / "arrangements" / "hypnotic_3min_130bpm.json").exists()
+
+
+def test_wait_until_done_cancels_on_ctrl_c() -> None:
+    cancelled: list[bool] = []
+
+    def interrupted() -> bool:
+        raise KeyboardInterrupt
+
+    cli.wait_until_done(interrupted, lambda: cancelled.append(True))
+    assert cancelled == [True]
+
+
+def test_wait_until_done_cancels_on_q(monkeypatch: pytest.MonkeyPatch) -> None:
+    cancelled: list[bool] = []
+    monkeypatch.setattr(cli, "_quit_typed", lambda timeout: True)
+    cli.wait_until_done(lambda: False, lambda: cancelled.append(True))
+    assert cancelled == [True]
+
+
+def test_wait_until_done_returns_when_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "_quit_typed", lambda timeout: False)
+    states = iter([False, False, True])
+    cancelled: list[bool] = []
+    cli.wait_until_done(lambda: next(states), lambda: cancelled.append(True))
+    assert cancelled == []

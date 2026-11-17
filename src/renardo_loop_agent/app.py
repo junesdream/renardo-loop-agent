@@ -15,7 +15,7 @@ from typing import Any
 import streamlit as st
 from langgraph.errors import GraphRecursionError
 
-from renardo_loop_agent import llm, ui_arrangement
+from renardo_loop_agent import llm, ui_arrangement, ui_recording
 from renardo_loop_agent import session as agent
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.prompts import EXPLANATION_LEVELS
@@ -35,6 +35,7 @@ MODES = ("Loop", "Arrangement")
 def init_state() -> None:
     """Create all session_state keys on the first run of a browser session."""
     if "session" not in st.session_state and agent.runtime_running():
+        ui_recording.stop()  # A reload ends auto-play too
         agent.stop_playback()
     defaults: dict[str, Any] = {
         "session": None,  # agent.Session or None
@@ -136,6 +137,7 @@ def build_session(settings: dict[str, Any], thread_id: str | None = None) -> boo
 
 def stop_before_switch() -> None:
     """Silence the old loop before another session; the Renardo runtime stays alive."""
+    ui_recording.stop()  # Auto-play / recording of the old session end too
     if st.session_state.session is not None or st.session_state.playing:
         notify(agent.stop_playback())
     st.session_state.playing = False
@@ -386,6 +388,7 @@ def sidebar() -> dict[str, Any]:
         st.header("Playback")
         code = current_code()
         if st.button("Stop", key="stop", width="stretch"):
+            ui_recording.stop()  # Also auto-play and a running recording
             st.session_state.playing = False
             notify(agent.stop_playback())
             st.rerun()
@@ -536,6 +539,8 @@ def main() -> None:
         feedback_panel()
     elif st.session_state.status == "done":
         st.success("Session finished. Type a new idea to start the next one.")
+    if st.session_state.playing or st.session_state.get("perf_recording") is not None:
+        ui_recording.loop_controls()  # Record the playing loop (30 s)
     elif st.session_state.status == "failed":
         st.error(f"The agent stopped: {st.session_state.last_error or 'unknown error'}")
 

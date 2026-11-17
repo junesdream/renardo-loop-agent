@@ -7,15 +7,19 @@ Arrangement: uv run python -m renardo_loop_agent.cli --arrange STYLE MINUTES [--
 from __future__ import annotations
 
 import argparse
+import io
 import logging
+import select
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pydantic import ValidationError
 
+from renardo_loop_agent import autoplay, recording
 from renardo_loop_agent.export import save_arrangement
 from renardo_loop_agent.graph import ARRANGEMENT_DONE, SECTION_FAILED, initial_state
 from renardo_loop_agent.llm import LLMConfigError
@@ -304,18 +308,91 @@ def run_arrangement(session: Session, style: str, minutes: float, bpm: int | Non
     return 0 if done else 1
 
 
+PERFORM_PROMPT = "\n[a]uto-play / [r]ecord / [e]xport / [q]uit: "
+
+
 def offer_export(state: dict[str, Any]) -> None:
-    """[e]xport writes the arrangement as .json and .py (outputs/arrangements); [q]uit ends."""
-    while (key := input("\n[e]xport / [q]uit: ").strip().lower()[:1]) not in ("e", "q"):
-        pass
-    if key == "q":
-        return
+    """The menu after an arrangement (or before quitting one): auto-play, record, export, until
+    q. Auto-play and recording stop with Ctrl+C or q + Enter."""
+    while True:
+        key = input(PERFORM_PROMPT).strip().lower()[:1]
+        if key == "q":
+            return
+        if key == "a":
+            auto_play(state)
+        elif key == "r":
+            record(state)
+        elif key == "e":
+            export(state)
+
+
+def export(state: dict[str, Any]) -> None:
+    """Write the arrangement as .json and .py (outputs/arrangements)."""
     try:
         json_path, py_path = save_arrangement(state)
     except (OSError, ValueError) as exc:
         print(f"Export failed: {exc}", file=sys.stderr)
         return
     print(f"Exported:\n  {json_path}\n  {py_path}")
+
+
+def _quit_typed(timeout: float) -> bool:
+    """True if 'q' + Enter was typed within `timeout` seconds; without a usable stdin it only waits."""
+    try:
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+    except (OSError, ValueError, io.UnsupportedOperation):  # e.g. stdin replaced in tests
+        time.sleep(timeout)
+        return False
+    return bool(ready) and sys.stdin.readline().strip().lower() == QUIT_KEY
+
+
+def wait_until_done(is_done: Callable[[], bool], cancel: Callable[[], None], poll: float = 0.5) -> None:
+    """Wait for auto-play / a recording; Ctrl+C or q + Enter cancels it cleanly."""
+    try:
+        while not is_done():
+            if _quit_typed(poll):
+                cancel()
+                return
+    except KeyboardInterrupt:
+        cancel()
+
+
+def auto_play(state: dict[str, Any]) -> None:
+    """Play the finished sections at their start times."""
+    player = autoplay.player
+    error = player.start(autoplay.build_cues(state))
+    if error is not None:
+        print(error)
+        return
+    print("Auto-play running. Stop with Ctrl+C or q + Enter.")
+    wait_until_done(lambda: not player.running, player.cancel)
+    player.wait()
+    status = player.status()
+    print("Auto-play stopped." if status.cancelled else "Auto-play finished.")
+    if status.error:
+        print(f"  ✗ {status.error}")
+
+
+def record(state: dict[str, Any]) -> None:
+    """Record the arrangement while it auto-plays; prints the files (WAV + MP3 or M4A)."""
+    try:
+        rec = recording.record_arrangement(state)
+    except recording.RecordingError as exc:
+        print(f"Recording failed: {exc}")
+        return
+    print(f"Recording to {rec.path.parent}. Stop with Ctrl+C or q + Enter (the part so far is kept).")
+    wait_until_done(rec.done.is_set, rec.cancel)
+    result = rec.wait()
+    if result is None:
+        return
+    for warning in result.warnings:
+        print(f"  ! {warning}")
+    if result.error:
+        print(f"  ✗ {result.error}")
+    if result.files:
+        print("Recorded" + (" (stopped early)" if result.cancelled else "") + ":")
+        for path in result.files:
+            print(f"  {path}")
 
 
 # ---------------------------------------------------------------- main

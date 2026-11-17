@@ -1091,3 +1091,131 @@ def test_play_section_error_is_shown(fake: FakeAgent, monkeypatch: pytest.Monkey
     at = at_section(fake, {**CONFIRM, "code": SECTION_TWO, "played": False}, arrangement_values(1, [SECTION_ONE]))
     at.button(key="play_section_0").click().run()
     assert any(e.value == error for e in at.error)
+
+
+# ---------------------------------------------------------------- auto-play and recording
+
+
+class IdlePlayer:
+    """Stands in for autoplay.player in the UI: records start / cancel, never runs."""
+
+    def __init__(self, error: str | None = None) -> None:
+        self.error = error
+        self.started: list[Any] = []
+        self.cancelled = 0
+        self.running = False
+
+    def start(self, cues: Any, on_finish: Any = None) -> str | None:
+        self.started.append(cues)
+        return self.error
+
+    def cancel(self) -> None:
+        self.cancelled += 1
+
+    def status(self) -> Any:
+        from renardo_loop_agent.autoplay import Status
+
+        return Status()
+
+
+class DoneRecording:
+    """A finished recording with real (tiny) files."""
+
+    def __init__(self, folder: Path, warnings: list[str] | None = None) -> None:
+        import threading
+
+        from renardo_loop_agent.recording import RecordingResult
+
+        folder.mkdir(parents=True, exist_ok=True)
+        wav, mp3 = folder / "take.wav", folder / "take.mp3"
+        wav.write_bytes(b"RIFF....WAVE")
+        mp3.write_bytes(b"ID3")
+        self.path = folder / "take.aiff"
+        self.done = threading.Event()
+        self.done.set()
+        self.result = RecordingResult(files=[wav, mp3], warnings=warnings or [])
+
+    def cancel(self) -> None:
+        pass
+
+
+@pytest.fixture
+def idle_player(monkeypatch: pytest.MonkeyPatch) -> IdlePlayer:
+    from renardo_loop_agent import autoplay
+
+    player = IdlePlayer()
+    monkeypatch.setattr(autoplay, "player", player)
+    return player
+
+
+def test_perform_buttons_appear_from_one_finished_section(fake: FakeAgent, idle_player: IdlePlayer) -> None:
+    payload = {**CONFIRM, "code": SECTION_ONE, "played": False}
+    at = at_section(fake, payload, arrangement_values(0, []))
+    assert not [b for b in at.button if b.key in ("auto_play", "record_arrangement", "perf_stop")]
+
+    at = at_section(fake, {**CONFIRM, "code": SECTION_TWO, "played": False}, arrangement_values(1, [SECTION_ONE]))
+    for key in ("auto_play", "record_arrangement", "perf_stop"):
+        assert at.button(key=key) is not None
+    assert at.button(key="perf_stop").disabled  # Nothing runs yet
+
+
+def test_auto_play_button_starts_the_player(fake: FakeAgent, idle_player: IdlePlayer) -> None:
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="auto_play").click().run()
+    assert not at.exception
+    [cues] = idle_player.started
+    assert [cue.code.splitlines()[-1] for cue in cues][:1] == [SECTION_ONE.splitlines()[-1]]
+
+
+def test_auto_play_error_is_shown(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent import autoplay
+
+    monkeypatch.setattr(autoplay, "player", IdlePlayer(error="SuperCollider server is not running – run Renardo.start;"))
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="auto_play").click().run()
+    assert any("SuperCollider server is not running" in e.value for e in at.error)
+
+
+def test_record_arrangement_offers_downloads_and_audio(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import recording
+
+    monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path, ["lameenc note"]))
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert not at.exception
+    labels = {d.proto.label for d in at.get("download_button")}
+    assert {"Download WAV", "Download MP3"} <= labels
+    assert at.get("audio")
+    assert any(w.value == "lameenc note" for w in at.warning)
+
+
+def test_record_arrangement_error_is_shown(fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent import recording
+
+    def refuse(values: Any) -> Any:
+        raise recording.RecordingError("SuperCollider server is not running")
+
+    monkeypatch.setattr(recording, "record_arrangement", refuse)
+    at = at_section(fake, None, arrangement_values(1, [SECTION_ONE]))
+    at.button(key="record_arrangement").click().run()
+    assert any("SuperCollider server is not running" in e.value for e in at.error)
+
+
+def test_loop_record_button_records_the_playing_loop(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import recording
+
+    seconds: list[float] = []
+    monkeypatch.setattr(recording, "record_loop", lambda s: seconds.append(s) or DoneRecording(tmp_path))
+    at = at_code_card(fake)
+    assert not [b for b in at.button if b.key == "record_loop"]  # Nothing plays yet
+    at.session_state["playing"] = True
+    at.run()
+    assert at.button(key="record_loop").label == "⏺ Record loop (30 s)"
+    at.button(key="record_loop").click().run()
+    assert not at.exception
+    assert seconds == [30.0]
+    assert {"Download WAV", "Download MP3"} <= {d.proto.label for d in at.get("download_button")}

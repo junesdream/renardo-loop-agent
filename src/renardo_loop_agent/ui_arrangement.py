@@ -19,6 +19,7 @@ import streamlit as st
 from pydantic import ValidationError
 
 from renardo_loop_agent import session as agent
+from renardo_loop_agent import ui_recording
 from renardo_loop_agent.arrangement import (
     MAX_SECTION_BARS,
     MIN_SECTION_BARS,
@@ -472,4 +473,5 @@ def render(settings: dict[str, Any], ui: AppHelpers) -> None:
     section_cards(progress, payload, ui)
     if progress.get("done"):
         st.success("Arrangement finished: all sections are done.")
+    ui_recording.arrangement_controls(values)  # From one finished section on
     export_buttons(values, complete=bool(progress.get("done")))

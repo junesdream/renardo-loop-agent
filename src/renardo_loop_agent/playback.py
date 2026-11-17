@@ -53,6 +53,28 @@ def play(code: str, kick_rule: KickRule = "four_on_floor", *, stop_previous: boo
     return result
 
 
+def send_app_code(code: str, playing: str | None = None) -> str:
+    """Send code the application wrote itself (auto-play cues, recording commands) straight to
+    the runner, under the playback lock. Never LLM code: that goes through play() and the guard.
+
+    `playing`: the code that plays afterwards (remembered for stop lines); None leaves it as is.
+    Returns 'OK: ...' or 'ERROR: ...'.
+    """
+    with _lock:
+        try:
+            runner = runner_provider.get()
+            if not runner.is_running:
+                runner.start()
+            result = runner.send(code)
+        except (OSError, RuntimeError) as exc:
+            return f"ERROR: {exc}"
+        if not result.ok:
+            return f"ERROR: Renardo reported an error:\n{result.stderr.strip()}"
+        if playing is not None:
+            set_last_played(playing)
+        return "OK: sent."
+
+
 def stop() -> str:
     """Silence all players but keep the runtime alive; afterwards nothing counts as playing."""
     with _lock:
