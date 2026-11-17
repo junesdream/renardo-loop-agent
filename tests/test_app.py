@@ -633,7 +633,7 @@ def test_sidebar_lists_saved_sessions(fake: FakeAgent) -> None:
 
     buttons = session_buttons(at)
     assert list(buttons) == ["t2", "t1"]  # Newest first; never-used untitled sessions are hidden
-    assert buttons["t1"].label.startswith("Hypnotic loop with kick and snare · ")
+    assert buttons["t1"].label.startswith("🔁 Hypnotic loop with kick and snare · ")  # Loop session
     assert any(h.value == "Sessions" for h in at.sidebar.header)
 
 

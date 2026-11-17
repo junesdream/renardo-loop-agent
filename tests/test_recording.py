@@ -37,16 +37,21 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 class Renardo:
-    """Fake send: records the commands; Server.record(...) creates the AIFF like sclang would."""
+    """Fake send: records the commands and the sclang scripts they load; a start script creates
+    the AIFF like sclang would."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.scripts: list[str] = []
 
     def __call__(self, code: str, playing: str | None = None) -> str:
         self.sent.append(code)
-        if "Server.record(" in code:
-            path = Path(code.split("Server.record(")[1].rstrip(")").strip("'\""))
-            path.write_bytes(b"FORM....AIFC")
+        if code.startswith("Server.loadSynthDef("):
+            script = Path(code.removeprefix("Server.loadSynthDef(").rstrip(")").strip("'\""))
+            text = script.read_text(encoding="utf-8")
+            self.scripts.append(text)
+            if ".record(" in text:
+                Path(text.split('.record("')[1].split('", numChannels')[0]).write_bytes(b"FORM....AIFC")
         return "OK: sent."
 
 
@@ -84,12 +89,35 @@ def test_recording_path_never_overwrites(folder: Path) -> None:
 # ---------------------------------------------------------------- Renardo commands
 
 
-def test_start_recording_loads_the_recorder_and_records_to_the_app_path(folder: Path, renardo: Renardo) -> None:
+def test_recording_runs_on_renardos_server_with_the_app_path(folder: Path, renardo: Renardo) -> None:
+    """Not Renardo's Server.record (sclang's default server, path lost): an sclang script that
+    records Renardo's server, loaded with Renardo's own file loader."""
     path = recording.new_recording_path("take")
     recording.start_recording(path)
-    assert renardo.sent == [f"Server.loadRecorder()\nServer.record({str(path)!r})"]
+    assert len(renardo.sent) == 1 and renardo.sent[0].startswith("Server.loadSynthDef(")
+    assert renardo.scripts[0].startswith(
+        f'(Server.named[\\renardo] ?? Server.default).record("{path}", numChannels: 2);'
+    )
+    assert path.exists()  # The fake sclang wrote it to exactly this path
     assert recording.stop_recording() == "OK: sent."
-    assert renardo.sent[-1] == "Server.stopRecording()"
+    assert renardo.scripts[-1].startswith("(Server.named[\\renardo] ?? Server.default).stopRecording;")
+    assert not any("Server.record(" in code or "loadRecorder" in code for code in renardo.sent)
+
+
+def test_sclang_string_is_escaped() -> None:
+    assert recording.sc_string('a "b" \\c') == '"a \\"b\\" \\\\c"'
+
+
+def test_scripts_are_written_to_new_files(tmp_path: Path) -> None:
+    first = recording.write_script("1;", tmp_path)
+    second = recording.write_script("2;", tmp_path)
+    assert first != second
+    assert first.read_text(encoding="utf-8") == "1;" and first.suffix == ".scd"
+
+
+def test_missing_file_message_names_the_real_cause() -> None:
+    assert "Renardo's server" in recording.NO_FILE
+    assert "Renardo.start;" in recording.NO_FILE
 
 
 def test_start_recording_without_server_raises(folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,8 +277,8 @@ def test_record_arrangement_records_while_auto_playing(
     result = rec.wait(5)
     assert result is not None and not result.cancelled
     assert result.files == [rec.path.with_suffix(".wav")]
-    assert renardo.sent[0].startswith("Server.loadRecorder()\nServer.record(")
-    assert renardo.sent[1:] == [S1, autoplay.STOP_ALL, "Server.stopRecording()"]
+    assert ".record(" in renardo.scripts[0] and "stopRecording" in renardo.scripts[-1]
+    assert renardo.sent[1:3] == [S1, autoplay.STOP_ALL]  # Between start and stop script
 
 
 def test_cancelled_recording_keeps_the_part_so_far(
@@ -265,7 +293,7 @@ def test_cancelled_recording_keeps_the_part_so_far(
     result = rec.wait(5)
     assert result is not None and result.cancelled is True
     assert result.files == [rec.path.with_suffix(".wav")]  # Converted all the same
-    assert renardo.sent[-1] == "Server.stopRecording()"
+    assert "stopRecording" in renardo.scripts[-1]
     assert autoplay.STOP_ALL in renardo.sent
 
 
@@ -293,7 +321,7 @@ def test_record_loop_records_for_the_given_time(
     finally:
         playback.set_last_played("")
     assert result is not None and not result.cancelled
-    assert renardo.sent[-1] == "Server.stopRecording()"
+    assert "stopRecording" in renardo.scripts[-1]
 
 
 def test_missing_file_is_reported(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,3 +330,32 @@ def test_missing_file_is_reported(folder: Path, monkeypatch: pytest.MonkeyPatch)
     result = recording.finish(folder / "never.aiff", cancelled=False)
     assert result.error == recording.NO_FILE
     assert result.files == []
+
+
+# ---------------------------------------------------------------- defense in depth (guard before sending)
+
+LOOP_CODE = 'f1 >> loop("foxdot", dur=4)'  # Blocked since Decision 36; old sessions may hold it
+
+
+def test_record_loop_refuses_a_code_that_fails_the_guard(folder: Path, renardo: Renardo) -> None:
+    playback.set_last_played(LOOP_CODE)
+    try:
+        with pytest.raises(RecordingError, match="does not pass the code guard"):
+            recording.record_loop(1)
+    finally:
+        playback.set_last_played("")
+    assert renardo.sent == []
+
+
+def test_record_arrangement_skips_invalid_sections(
+    folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    converted(monkeypatch)
+    monkeypatch.setattr(recording, "TAIL_S", 0)
+    plan = {**PLAN, "sections": [PLAN["sections"][0], {"name": "main", "bars": 96, "layers": ["kick", "fx"]}]}
+    state = {**STATE, "plan": plan, "section_codes": [S1, S1 + "\n" + LOOP_CODE], "section_index": 2}
+    time = FakeTime()
+    player = AutoPlayer(clock=time.clock, server_check=lambda: True, sleep=time.sleep)
+    rec = recording.record_arrangement(state, player=player)
+    assert rec.wait(5) is not None
+    assert LOOP_CODE not in "\n".join(renardo.sent)

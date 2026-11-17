@@ -746,3 +746,52 @@ def test_set_seed_makes_variations_and_sound_sampling_reproducible(monkeypatch: 
     first = (variation.pick_variations(opening=True), tools.sound_rng.random())
     session_mod.set_seed(42)
     assert (variation.pick_variations(opening=True), tools.sound_rng.random()) == first
+
+
+# ---------------------------------------------------------------- session list labels (no LLM)
+
+from renardo_loop_agent.memory.sessions import SessionInfo
+
+LOOP_INFO = SessionInfo("t-loop", "Make a raw techno kick", "2026-11-18T09:00:00+00:00", "2026-11-18T09:30:00+00:00")
+ARR_INFO = SessionInfo("t-arr", "Plan a 3-minute hypnotic techno track.", "2026-11-17T09:00:00+00:00", "2026-11-17T09:30:00+00:00")
+SIX = [{"name": "main", "bars": 16, "layers": ["kick"]}] * 6
+
+
+def arranged(status: str, index: int = 2) -> dict[str, Any]:
+    return {"mode": "arrange", "status": status, "plan": {"style": "hypnotic", "minutes": 3, "bpm": 130, "sections": SIX}, "section_index": index}
+
+
+@pytest.mark.parametrize(
+    ("values", "label"),
+    [
+        ({}, "🔁 Make a raw techno kick · 18.11."),
+        ({"mode": "loop", "status": "done"}, "🔁 Make a raw techno kick · 18.11."),
+        (
+            {"mode": "arrange", "status": "awaiting_plan", "plan": None, "arrange_request": {"style": "acid", "minutes": 4.0}},
+            "🎼 acid · 4 min · plan · 18.11.",
+        ),
+        (arranged("awaiting_confirmation"), "🎼 hypnotic · 3 min · section 3/6 · 18.11."),
+        (arranged("section_failed"), "🎼 hypnotic · 3 min · section 3/6 failed · 18.11."),
+        (arranged("arrangement_done", index=6), "🎼 hypnotic · 3 min · done · 18.11."),
+    ],
+)
+def test_session_label_shows_mode_and_state(values: dict[str, Any], label: str) -> None:
+    assert session_mod.session_label(LOOP_INFO, values) == label
+
+
+def test_session_label_shortens_long_loop_titles() -> None:
+    info = SessionInfo("t", "x" * 80, "2026-11-18T09:00:00+00:00", "2026-11-18T09:30:00+00:00")
+    title = session_mod.session_label(info, {}).removeprefix("🔁 ").split(" · ")[0]
+    assert len(title) == session_mod.LABEL_TITLE_CHARS and title.endswith("…")
+
+
+def test_session_label_reads_the_saved_arrangement_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message(), submit(S1), thread_id="t-arr")
+    start_arrangement(session, "hypnotic", 3)
+    assert session_mod.session_label(ARR_INFO).startswith("🎼 hypnotic · 3 min · plan · ")
+    run_until_interrupt(session, plan_approve())
+    assert session_mod.session_label(ARR_INFO).startswith("🎼 hypnotic · 3 min · section 1/3 · ")
+
+
+def test_session_values_of_an_unknown_thread_are_empty() -> None:
+    assert session_mod.session_values("never-used") == {}

@@ -1,17 +1,23 @@
 """Record what Renardo plays: a whole arrangement (with auto-play) or the current loop.
 
-How Renardo records (renardo/sc_backend/server_manager.py, special_sccode/Record.scd):
-- Server.loadRecorder() makes sclang load Record.scd, an OSCFunc for '/foxdot-record'. Renardo
-  never calls it on its own, so it is sent before every recording.
-- Server.record(path) sends [1, path] to it, sclang runs s.record(path); Server.stopRecording()
-  sends [0, ""]. Server.record joins the path with Renardo's RECORDING_DIR, so an absolute path
-  is used as it is.
-- SuperCollider writes its default header format, AIFF (32-bit float), whatever the file
-  extension says. So the file is named .aiff and converted afterwards.
+Why not Renardo's own Server.record / stopRecording (renardo/sc_backend/server_manager.py,
+special_sccode/Record.scd)? Tested with real SuperCollider, it never records:
+- Record.scd calls s.record, i.e. sclang's default server, but Renardo plays on its own server
+  (Server(\renardo, port 57000) unless sc_backend.USE_DEFAULT_SERVER is on).
+- Server.loadRecorder() only asks sclang to load Record.scd (asynchronously); a record message
+  sent right after it arrives before the OSCFunc exists and is lost. Only the later stop message
+  ([0, ""]) arrives: "Started recording to" with an empty path, then "WARNING: Not Recording".
+
+So the app uses the mechanism Renardo uses for every SynthDef instead: Server.loadSynthDef(file)
+sends '/foxdot' to sclang, which interprets the file (Renardo.oscAddSynthDefFromFile). The app
+writes a small .scd that records on Renardo's server, Server.named[\renardo] (the default server
+if Renardo uses that one), with the path in the same file: no race, no change to the Renardo
+package, nothing to set up. SuperCollider writes its default header format, AIFF (32-bit float),
+so the file is named .aiff and converted afterwards.
 
 The commands are app code sent straight to the runner (playback.send_app_code); the code guard
-keeps blocking Server / record for LLM code. Paths are only made here: outputs/recordings/, with
-the safe_files rules (clean names, no path traversal, never overwrite).
+keeps blocking Server, record and loadSynthDef for LLM code. Paths are only made here:
+outputs/recordings/, with the safe_files rules (clean names, no path traversal, never overwrite).
 
 Conversion (macOS afconvert, subprocess without a shell and with a timeout):
 AIFF -> WAV (16-bit PCM); MP3 from the WAV with lameenc; without lameenc an M4A (AAC) with
@@ -21,8 +27,10 @@ afconvert instead. Without afconvert (not macOS) the AIFF stays and the result s
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import wave
@@ -32,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from renardo_loop_agent import autoplay, playback, sc_server, tools
+from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.safe_files import free_stem, inside, sanitize_name
 
 logger = logging.getLogger(__name__)
@@ -46,9 +55,13 @@ MP3_BITRATE = 192
 
 NOTHING_PLAYING = "Nothing is playing: start a loop first, then record it."
 NO_FILE = (
-    "SuperCollider wrote no recording file. Check the SuperCollider post window "
-    "(Renardo records with sclang's default server)."
+    "SuperCollider wrote no recording file. The recorder runs in sclang on Renardo's server: make "
+    "sure Renardo.start; ran in this SuperCollider session, and look for 'Recording channels' or "
+    "an error in the SuperCollider post window."
 )
+# sclang: Renardo's server (the default server if Renardo uses that one)
+RENARDO_SERVER_SC = "(Server.named[\\renardo] ?? Server.default)"
+SCRIPT_DIR_NAME = "renardo-loop-agent-sc"  # In the system temp folder; sclang reads the files
 NO_AFCONVERT = "afconvert was not found (it is part of macOS): the recording stays an AIFF file."
 NO_LAMEENC = "lameenc is not installed: wrote an M4A (AAC) file instead of MP3."
 
@@ -84,19 +97,53 @@ def new_recording_path(name: str, directory: Path | None = None) -> Path:
 # ---------------------------------------------------------------- Renardo commands
 
 
+def sc_string(text: str) -> str:
+    """A sclang string literal ("..." with backslash and quote escaped)."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def start_script(path: Path) -> str:
+    """sclang code that records Renardo's server to `path` (stereo)."""
+    target = sc_string(str(path))
+    return (
+        f"{RENARDO_SERVER_SC}.record({target}, numChannels: 2);\n"
+        f'("renardo-loop-agent: recording to " ++ {target}).postln;\n'
+    )
+
+
+def stop_script() -> str:
+    """sclang code that stops the recording on Renardo's server."""
+    return f'{RENARDO_SERVER_SC}.stopRecording;\n"renardo-loop-agent: recording stopped".postln;\n'
+
+
+def write_script(code: str, directory: Path | None = None) -> Path:
+    """Write sclang code to a new file for Server.loadSynthDef (sclang reads it later)."""
+    folder = directory or Path(tempfile.gettempdir()) / SCRIPT_DIR_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(suffix=".scd", dir=folder)
+    with os.fdopen(handle, "w", encoding="utf-8") as target:
+        target.write(code)
+    return Path(name)
+
+
+def run_script(code: str, send: Callable[[str, str | None], str] | None = None) -> str:
+    """Let sclang run `code` through Renardo's file loader ('/foxdot', as for SynthDefs)."""
+    script = write_script(code)
+    return (send or playback.send_app_code)(f"Server.loadSynthDef({str(script)!r})", None)
+
+
 def start_recording(path: Path, send: Callable[[str, str | None], str] | None = None) -> None:
-    """Load the recorder and start recording to `path` (an app-made path, see above)."""
-    send = send or playback.send_app_code
+    """Start recording Renardo's server to `path` (an app-made path, see above)."""
     if not sc_server.server_running():
         raise RecordingError(sc_server.SERVER_NOT_RUNNING)
-    result = send(f"Server.loadRecorder()\nServer.record({str(path)!r})", None)
+    result = run_script(start_script(path), send)
     if result.startswith("ERROR"):
         raise RecordingError(result)
 
 
 def stop_recording(send: Callable[[str, str | None], str] | None = None) -> str:
     """Stop the recording; returns the runner's 'OK: ...' or 'ERROR: ...'."""
-    return (send or playback.send_app_code)("Server.stopRecording()", None)
+    return run_script(stop_script(), send)
 
 
 def wait_for_file(path: Path, timeout: float = FILE_WAIT_S, sleep: Callable[[float], None] = time.sleep) -> bool:
@@ -261,8 +308,14 @@ class LoopRecording(Recording):
 
 def record_loop(seconds: float = LOOP_SECONDS, name: str = "loop") -> LoopRecording:
     """Record the loop that is playing for `seconds`; returns at once (see `done`)."""
-    if not playback.last_played_code():
+    code = playback.last_played_code()
+    if not code:
         raise RecordingError(NOTHING_PLAYING)
+    # Defense in depth, as for auto-play. kick_rule "free": the code may be an arrangement section
+    # without a kick; security, player and name checks run all the same.
+    check = check_code(code, kick_rule="free")
+    if not check.ok:
+        raise RecordingError(f"The playing code does not pass the code guard: {check.to_feedback()}")
     path = new_recording_path(name)
     start_recording(path)
     recording = LoopRecording(path)

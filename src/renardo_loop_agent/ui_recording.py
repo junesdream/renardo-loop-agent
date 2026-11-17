@@ -106,6 +106,8 @@ def arrangement_controls(values: dict[str, Any]) -> None:
     running = busy()
     with st.container(border=True):
         st.subheader("Perform")
+        for note in autoplay.skipped_sections(values):
+            st.warning(note)
         columns = st.columns(3)
         if columns[0].button("▶ Auto-play arrangement", key="auto_play", disabled=running):
             st.session_state.perf_error = autoplay.player.start(autoplay.build_cues(values))

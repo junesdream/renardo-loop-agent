@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,6 +25,7 @@ from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
 from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.graph import (
     ARRANGEMENT_DONE,
+    AWAITING_PLAN,
     DECISIONS,
     KICK_RESTORED_NOTE,
     PLAN_ACTIONS,
@@ -236,6 +238,64 @@ def clear_memory() -> str:
 def list_sessions(limit: int = session_index.DEFAULT_LIMIT) -> list[SessionInfo]:
     """Saved sessions, most recently used first."""
     return session_index.list_sessions(limit=limit)
+
+
+LABEL_TITLE_CHARS = 40
+
+
+def session_values(thread_id: str, db_path: Path | None = None) -> dict[str, Any]:
+    """The saved graph state of a session, read from its last checkpoint (no graph, no LLM);
+    {} if there is none or it cannot be read."""
+    try:
+        saved = memory_db.get_checkpointer(db_path).get_tuple(
+            {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+        )
+    except Exception:  # A list entry must never break the page
+        logger.warning("Could not read the checkpoint of session %s", thread_id, exc_info=True)
+        return {}
+    if saved is None:
+        return {}
+    return dict(saved.checkpoint.get("channel_values") or {})
+
+
+def _day(iso: str) -> str:
+    """'2026-11-17T09:30:00+00:00' -> '17.11.' in local time; '' if unparsable."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m.")
+    except ValueError:
+        return ""
+
+
+def arrangement_stage(values: dict[str, Any]) -> str:
+    """'plan', 'section 3/6', 'section 3/6 failed' or 'done' for a saved arrangement state."""
+    status = values.get("status")
+    if status == ARRANGEMENT_DONE:
+        return "done"
+    sections = (values.get("plan") or {}).get("sections") or []
+    if not sections or status == AWAITING_PLAN:
+        return "plan"
+    number = min(int(values.get("section_index", 0)) + 1, len(sections))
+    stage = f"section {number}/{len(sections)}"
+    return f"{stage} failed" if status == SECTION_FAILED else stage
+
+
+def session_label(info: SessionInfo, values: dict[str, Any] | None = None) -> str:
+    """List label with mode and state, e.g. '🎼 hypnotic · 3 min · section 3/6 · 17.11.' or
+    '🔁 Make a raw techno kick · 18.11.'. `values` default to the saved state."""
+    if values is None:
+        values = session_values(info.thread_id)
+    day = _day(info.updated_at)
+    if values.get("mode") == "arrange":
+        source = values.get("plan") or values.get("arrange_request") or {}
+        parts = [f"🎼 {source.get('style') or 'arrangement'}"]
+        if source.get("minutes"):
+            parts.append(f"{float(source['minutes']):g} min")
+        parts.append(arrangement_stage(values))
+    else:
+        parts = [f"🔁 {shorten(info.title, LABEL_TITLE_CHARS) if info.title else 'New session'}"]
+    if day:
+        parts.append(day)
+    return " · ".join(parts)
 
 
 def delete_session(thread_id: str) -> str:

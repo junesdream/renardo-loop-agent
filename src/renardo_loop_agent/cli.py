@@ -357,8 +357,14 @@ def wait_until_done(is_done: Callable[[], bool], cancel: Callable[[], None], pol
         cancel()
 
 
+def print_skipped(state: dict[str, Any]) -> None:
+    for note in autoplay.skipped_sections(state):
+        print(f"  ! {note}")
+
+
 def auto_play(state: dict[str, Any]) -> None:
     """Play the finished sections at their start times."""
+    print_skipped(state)
     player = autoplay.player
     error = player.start(autoplay.build_cues(state))
     if error is not None:
@@ -375,6 +381,7 @@ def auto_play(state: dict[str, Any]) -> None:
 
 def record(state: dict[str, Any]) -> None:
     """Record the arrangement while it auto-plays; prints the files (WAV + MP3 or M4A)."""
+    print_skipped(state)
     try:
         rec = recording.record_arrangement(state)
     except recording.RecordingError as exc:

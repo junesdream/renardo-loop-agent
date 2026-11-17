@@ -9,7 +9,6 @@ All agent logic goes through renardo_loop_agent.session. It is imported as a mod
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Any
 
 import streamlit as st
@@ -171,14 +170,6 @@ def open_session(thread_id: str, settings: dict[str, Any]) -> None:
     st.rerun()
 
 
-def short_date(iso: str) -> str:
-    """'2026-11-16T09:30:00+00:00' -> '16.11. 10:30' in local time; the raw text if unparsable."""
-    try:
-        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m. %H:%M")
-    except ValueError:
-        return iso
-
-
 def sessions_list(settings: dict[str, Any]) -> None:
     """Saved sessions, newest first; a click reopens one. Untitled ones (never used) are hidden,
     except the open session."""
@@ -190,7 +181,7 @@ def sessions_list(settings: dict[str, Any]) -> None:
         return
     for entry in entries:
         is_current = entry.thread_id == current
-        label = f"{entry.title or 'New session'} · {short_date(entry.updated_at)}"
+        label = agent.session_label(entry)  # Mode and state from the saved checkpoint
         open_column, delete_column = st.columns([5, 1])
         if open_column.button(
             label,

@@ -181,3 +181,32 @@ def test_default_send_uses_the_playback_lock_path(monkeypatch: pytest.MonkeyPatc
     player.start(build_cues(state([S1])))
     assert player.wait(5)
     assert calls == [(S1, S1), (STOP_ALL, "")]
+
+
+# ---------------------------------------------------------------- defense in depth: guard before sending
+
+OLD_LOOP_SECTION = 'k1 >> play("x...x...x...x...", dur=1/4)\nf1 >> loop("foxdot", dur=4)'
+
+
+def test_section_that_fails_the_guard_is_skipped_with_a_note() -> None:
+    cues, notes = autoplay.plan_cues(state([S1, S2, OLD_LOOP_SECTION]))
+    assert [cue.label for cue in cues] == ["Section 1/3: main", "Section 2/3: breakdown", autoplay.END_LABEL]
+    assert all("loop(" not in cue.code for cue in cues)
+    [note] = notes
+    assert note.startswith("Section 3/3 (main) was skipped: its code does not pass the code guard")
+    assert autoplay.skipped_sections(state([S1, S2, OLD_LOOP_SECTION])) == notes
+
+
+def test_guard_check_uses_the_section_kick_rule() -> None:
+    """A kick in the breakdown (kick_rule none) is skipped, the same code in a main section plays."""
+    cues, notes = autoplay.plan_cues(state([S1, S1, S3]))
+    assert len(notes) == 1 and "Section 2/3 (breakdown)" in notes[0]
+    assert [cue.label for cue in cues][:2] == ["Section 1/3: main", "Section 3/3: main"]
+
+
+def test_player_never_sends_a_skipped_section() -> None:
+    time, sender = FakeTime(), Sender()
+    player = make_player(time, sender)
+    player.start(build_cues(state([S1, OLD_LOOP_SECTION])))
+    assert player.wait(5)
+    assert [code for _, code, _ in sender.sent] == [S1, STOP_ALL]

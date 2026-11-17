@@ -22,6 +22,7 @@ from typing import Any
 
 from renardo_loop_agent import playback, sc_server
 from renardo_loop_agent.arrangement import ArrangementPlan, section_timing, stop_lines
+from renardo_loop_agent.code_guard import check_code
 
 logger = logging.getLogger(__name__)
 
@@ -41,21 +42,36 @@ class Cue:
     playing: str  # The section code that plays after this cue ('' after the final stop)
 
 
-def build_cues(state: dict[str, Any]) -> list[Cue]:
-    """All cues of an arrangement state (see the module docstring); [] without finished sections."""
+def plan_cues(state: dict[str, Any]) -> tuple[list[Cue], list[str]]:
+    """Cues of an arrangement state (see the module docstring) and notes about skipped sections.
+
+    Defense in depth: every section code is checked again with check_code() and the section's
+    kick_rule before it is sent, because the runner gets it without the play_code tool. A section
+    that no longer passes (e.g. an old code with loop() from before the guard blocked it) is
+    skipped like a section that is not built yet, with a note.
+    """
     plan_data = state.get("plan")
     if not plan_data:
-        return []
+        return [], []
     plan = ArrangementPlan.model_validate(plan_data)
     timing = section_timing(plan)
     codes = state.get("section_codes") or []
     cues: list[Cue] = []
+    notes: list[str] = []
     previous = ""
     end = 0.0
     for index, (section, slot) in enumerate(zip(plan.sections, timing, strict=True)):
         code = codes[index] if index < len(codes) else ""
         if not code:
             continue  # Not built yet: the previous section keeps playing
+        check = check_code(code, kick_rule=section.kick_rule)
+        if not check.ok:
+            reason = check.issues[0].message if check.issues else "rejected"
+            notes.append(
+                f"Section {slot.index}/{len(timing)} ({section.name}) was skipped: its code does not "
+                f"pass the code guard ({reason})."
+            )
+            continue
         stops = stop_lines(previous, code)
         cues.append(
             Cue(slot.start_s, "\n".join([*stops, code]), f"Section {slot.index}/{len(timing)}: {section.name}", code)
@@ -64,7 +80,17 @@ def build_cues(state: dict[str, Any]) -> list[Cue]:
         end = slot.start_s + slot.duration_s
     if cues:
         cues.append(Cue(end, STOP_ALL, END_LABEL, ""))
-    return cues
+    return cues, notes
+
+
+def build_cues(state: dict[str, Any]) -> list[Cue]:
+    """The cues only (see plan_cues)."""
+    return plan_cues(state)[0]
+
+
+def skipped_sections(state: dict[str, Any]) -> list[str]:
+    """Notes about finished sections that auto-play / recording skip (see plan_cues)."""
+    return plan_cues(state)[1]
 
 
 def build_schedule(state: dict[str, Any]) -> list[tuple[float, str]]:
