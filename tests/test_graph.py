@@ -44,6 +44,7 @@ from renardo_loop_agent.prompts import (
     LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
     NO_PREVIOUS_SECTION,
+    NO_SECTION_COMMENT,
     PLAN_CONTEXT_PREFIX,
     PLAN_REJECT_WITHOUT_COMMENT,
     PLAN_REMINDER,
@@ -1452,3 +1453,248 @@ def test_section_variations_follow_the_kick_rule(monkeypatch: pytest.MonkeyPatch
     resume(graph, config, {"decision": "keep"})
     assert rules == ["four_on_floor", "none"]
     assert "directive for none" in text_of(model.received[2])
+
+
+# ---------------------------------------------------------------- arrangement: kick continuity, comments, next_idea
+
+KICK_LINE = 'k1 >> play("x...x...x...x...", dur=1/4)'
+BUILD_CODE = KICK_LINE + '\nh1 >> play("..-.", dur=1/4)'
+MAIN_SAME_KICK = KICK_LINE + '\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+MAIN_REFORMATTED_KICK = "k1 >> play('x...x...x...x...',  dur=1 / 4)\nh1 >> play(\"..-.\", dur=1/4)\nb1 >> bass([0, 3])"
+MAIN_CHANGED_KICK = 'k1 >> play("X...X...X...X...", dur=1/4)\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+
+
+def build_main_plan() -> AIMessage:
+    """Two sections that both keep a four-on-the-floor kick (98 bars = 3 minutes at 130 BPM)."""
+    return submit_plan(
+        style="hypnotic",
+        bpm=130,
+        minutes=3,
+        explanation="Build, then main.",
+        sections=[
+            {"name": "build", "bars": 32, "layers": ["kick", "hihat"]},
+            {"name": "main", "bars": 64, "layers": ["kick", "hihat", "bass"]},
+        ],
+    )
+
+
+def section_submit(code: str) -> AIMessage:
+    """submit_code without next_idea, as allowed in arrangement mode."""
+    return ai(call("submit_code", code=code, explanation="Section done."))
+
+
+def start_build_main(model: ScriptedModel) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Approve build_main_plan() and keep the build section: returns the main section result."""
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    return graph, config, resume(graph, config, {"decision": "keep"})
+
+
+def test_changed_kick_in_the_next_section_is_rejected_with_the_previous_line() -> None:
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_CHANGED_KICK), section_submit(MAIN_SAME_KICK)]
+    )
+    graph, config, result = start_build_main(model)
+    assert interrupt_value(result)["code"] == MAIN_SAME_KICK
+    feedback = tool_texts(model.received[3])
+    assert f"Keep the kick line identical: {KICK_LINE}" in feedback
+    assert graph.get_state(config).values["attempts"] == 1
+
+
+def test_dropped_kick_in_the_next_section_is_rejected() -> None:
+    no_kick = 'h1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(no_kick), section_submit(MAIN_SAME_KICK)]
+    )
+    _graph, _config, result = start_build_main(model)
+    assert interrupt_value(result)["code"] == MAIN_SAME_KICK
+    assert f"Keep the kick line identical: {KICK_LINE}" in tool_texts(model.received[3])
+
+
+@pytest.mark.parametrize("main_code", [MAIN_SAME_KICK, MAIN_REFORMATTED_KICK])
+def test_identical_kick_line_passes_ast_normalized(main_code: str) -> None:
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(main_code)])
+    graph, config, result = start_build_main(model)
+    assert interrupt_value(result)["code"] == main_code
+    assert graph.get_state(config).values["attempts"] == 0
+
+
+def test_first_section_may_choose_any_kick() -> None:
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(MAIN_CHANGED_KICK)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert interrupt_value(result)["code"] == MAIN_CHANGED_KICK
+
+
+@pytest.mark.parametrize("comment", ["make the kick harder please", "Die Bassdrum soll härter sein", "more bd"])
+def test_comment_about_the_kick_allows_a_kick_change(comment: str) -> None:
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK), section_submit(MAIN_CHANGED_KICK)]
+    )
+    graph, config, _ = start_build_main(model)
+    result = resume(graph, config, {"decision": "reject", "comment": comment})
+    assert interrupt_value(result)["code"] == MAIN_CHANGED_KICK
+    state = graph.get_state(config).values
+    assert state["section_comment"] == comment
+    assert state["attempts"] == 0
+
+
+def test_comment_without_the_kick_keeps_the_kick_rule() -> None:
+    model = ScriptedModel(
+        responses=[
+            build_main_plan(),
+            section_submit(BUILD_CODE),
+            section_submit(MAIN_SAME_KICK),
+            section_submit(MAIN_CHANGED_KICK),
+            section_submit(MAIN_SAME_KICK),
+        ]
+    )
+    graph, config, _ = start_build_main(model)
+    resume(graph, config, {"decision": "reject", "comment": "louder hats"})
+    assert "Keep the kick line identical" in tool_texts(model.received[4])
+
+
+def test_section_comment_is_cleared_for_the_next_section() -> None:
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK), section_submit(MAIN_SAME_KICK)]
+    )
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    resume(graph, config, {"decision": "reject", "comment": "make the kick harder please"})
+    assert graph.get_state(config).values["section_comment"] == "make the kick harder please"
+    resume(graph, config, {"decision": "keep"})
+    assert graph.get_state(config).values["section_comment"] is None
+
+
+def test_section_message_gives_the_latest_comment_priority() -> None:
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK), section_submit(MAIN_SAME_KICK)]
+    )
+    graph, config, _ = start_build_main(model)
+    assert NO_SECTION_COMMENT in section_message(model.received[2])
+    resume(graph, config, {"decision": "reject", "comment": "add a pad"})
+    message = section_message(model.received[3])
+    assert "User's latest comment for this section: add a pad" in message
+    assert (
+        "The user's latest comment has priority over the plan's layers for this section (e.g. remove "
+        "the kick, add a layer). The kick_rule still applies: a 'none' section must never get a kick."
+    ) in message
+    assert "refers to a layer this section does not have, say so explicitly in the explanation" in message
+    assert "answer it with reply_only and do not change the code" in message
+
+
+def test_question_in_a_section_gets_a_reply_and_keeps_the_proposal() -> None:
+    model = ScriptedModel(
+        responses=[
+            build_main_plan(),
+            section_submit(BUILD_CODE),
+            section_submit(MAIN_SAME_KICK),
+            reply_only("The bass clashes with the hats."),
+        ]
+    )
+    graph, config, _ = start_build_main(model)
+    result = resume(graph, config, {"decision": "reject", "comment": "what is wrong?"})
+    payload = interrupt_value(result)
+    assert payload["type"] == "confirm"  # Back to keep / reject for the same proposal
+    assert payload["code"] == MAIN_SAME_KICK
+    assert payload["played"] is False
+    state = graph.get_state(config).values
+    assert state["reply"] == "The bass clashes with the hats."
+    assert state["section_index"] == 1
+    assert state["code"] == MAIN_SAME_KICK
+    result = resume(graph, config, {"decision": "keep"})  # Keep still works after the reply
+    assert "__interrupt__" not in result
+    assert graph.get_state(config).values["section_codes"] == [BUILD_CODE, MAIN_SAME_KICK]
+
+
+def test_reply_before_a_section_proposal_waits_for_feedback() -> None:
+    model = ScriptedModel(responses=[build_main_plan(), reply_only("Which sound do you want?"), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert interrupt_value(result)["type"] == "feedback"
+    result = resume(graph, config, {"feedback": "a dark rolling kick"})
+    assert interrupt_value(result)["code"] == BUILD_CODE
+    assert graph.get_state(config).values["section_index"] == 0
+
+
+def test_section_submit_without_next_idea_is_accepted() -> None:
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert interrupt_value(result)["code"] == BUILD_CODE
+    assert interrupt_value(result)["next_idea"] == ""
+    assert "Field required" not in tool_texts(model.received[-1])
+    assert graph.get_state(config).values["attempts"] == 0
+
+
+def test_short_comment_keeps_the_english_reply_language() -> None:
+    """Regression from the CLI test: a short comment after an English history stays English."""
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK), section_submit(MAIN_SAME_KICK)]
+    )
+    graph, config, _ = start_build_main(model)
+    assert graph.get_state(config).values["reply_language"] == "en"
+    resume(graph, config, {"decision": "reject", "comment": "bass synth arpeggio up"})
+    assert graph.get_state(config).values["reply_language"] == "en"
+    assert model.received[-1][-1].content == language_message("en")
+
+
+def test_arrangement_without_request_text_starts_in_english() -> None:
+    assert initial_arrange_state("hypnotic", 3)["reply_language"] == "en"
+    assert initial_arrange_state("hypnotic", 3, user_message="   ")["reply_language"] == "en"
+
+
+# ---------------------------------------------------------------- arrangement: done and empty reject comments
+
+
+def test_done_in_section_feedback_is_a_comment_not_the_end() -> None:
+    model = ScriptedModel(responses=[build_main_plan(), reply_only("Which kick do you want?"), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    assert interrupt_value(resume(graph, config, {"action": "approve"}))["type"] == "feedback"
+    result = resume(graph, config, {"done": True})
+    assert interrupt_value(result)["code"] == BUILD_CODE  # The arrangement goes on
+    state = graph.get_state(config).values
+    assert state["status"] != "done"
+    assert state["section_comment"] == "done"
+    assert any(isinstance(m, HumanMessage) and m.content == "done" for m in model.received[-1])
+
+
+def test_done_in_loop_feedback_still_ends_the_session(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start(model)
+    assert interrupt_value(resume(graph, config, {"decision": "copy"}))["type"] == "feedback"
+    result = resume(graph, config, {"done": True})
+    assert "__interrupt__" not in result
+    assert graph.get_state(config).values["status"] == "done"
+
+
+def test_reject_without_comment_clears_an_earlier_kick_exception() -> None:
+    model = ScriptedModel(
+        responses=[
+            build_main_plan(),
+            section_submit(BUILD_CODE),
+            section_submit(MAIN_SAME_KICK),
+            section_submit(MAIN_CHANGED_KICK),  # Allowed: the comment asks for a kick change
+            section_submit(MAIN_CHANGED_KICK),  # Rejected: no kick comment any more
+            section_submit(MAIN_SAME_KICK),
+        ]
+    )
+    graph, config, _ = start_build_main(model)
+    result = resume(graph, config, {"decision": "reject", "comment": "make the kick harder please"})
+    assert interrupt_value(result)["code"] == MAIN_CHANGED_KICK
+    result = resume(graph, config, {"decision": "reject"})
+    assert graph.get_state(config).values["section_comment"] is None
+    assert interrupt_value(result)["code"] == MAIN_SAME_KICK
+    assert f"Keep the kick line identical: {KICK_LINE}" in tool_texts(model.received[5])

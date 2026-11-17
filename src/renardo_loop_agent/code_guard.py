@@ -629,6 +629,32 @@ def _first_kick_player(tree: ast.AST) -> _KickPlayer | None:
     return None
 
 
+@dataclass(frozen=True)
+class KickLine:
+    """The statement that starts the first kick player: as written and AST-normalized."""
+
+    source: str  # Exactly as in the code, e.g. 'k1 >> play("x...x...x...x...", dur=1/4)'
+    normalized: str  # ast.unparse, so spaces and quote styles do not count as a change
+
+
+def kick_line(code: str) -> KickLine | None:
+    """The top-level statement with the first kick player (same detection as the kick checks);
+    None if the code has no kick player or does not parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    kick = _first_kick_player(tree)
+    if kick is None:
+        return None
+    for statement in tree.body:
+        end = statement.end_lineno or statement.lineno
+        if statement.lineno <= kick.line <= end:
+            source = ast.get_source_segment(code, statement) or ast.unparse(statement)
+            return KickLine(source=source, normalized=ast.unparse(statement))
+    return None
+
+
 def _kick_events(pattern: str, durs: list[float]) -> tuple[list[float], float] | None:
     """Start times of the kick hits and the total length, over enough cycles to end on a whole
     beat; None if pattern and dur never line up with whole beats."""

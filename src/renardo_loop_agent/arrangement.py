@@ -10,12 +10,18 @@ from __future__ import annotations
 import ast
 import functools
 import json
+import re
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from renardo_loop_agent.code_guard import PLAYER_NAME_RE, KickRule, player_synth
+from renardo_loop_agent.code_guard import (
+    PLAYER_NAME_RE,
+    KickRule,
+    kick_line,
+    player_synth,
+)
 from renardo_loop_agent.sound_library import STYLES, Instrument, Style
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -195,6 +201,43 @@ def stop_lines(prev_code: str, curr_code: str) -> list[str]:
         return []
     keep = set(_player_names(curr_tree)) | _stopped_players(curr_tree)
     return [f"{name}.stop()" for name in _player_names(prev_tree) if name not in keep]
+
+
+# ---------------------------------------------------------------- kick continuity
+
+# Words in a user comment that refer to the kick (English and German; "bd" = bass drum)
+KICK_WORDS_RE = re.compile(
+    r"\b(kicks?|kick ?drums?|bass ?drums?|bassdrums?|bd|four[- ]on[- ]the[- ]floor)\b", re.IGNORECASE
+)
+
+
+def mentions_kick(comment: str | None) -> bool:
+    """True if a user comment talks about the kick (kick, bass drum, bd, ...)."""
+    return bool(comment and KICK_WORDS_RE.search(comment))
+
+
+def needs_same_kick(section: Section, index: int) -> bool:
+    """A section after the first with kick_rule four_on_floor and a kick layer keeps the kick."""
+    return index > 0 and section.kick_rule == "four_on_floor" and "kick" in section.layers
+
+
+def kick_continuity_error(previous_code: str, code: str) -> str | None:
+    """Feedback if `code` changes or drops the kick line of the previous section, else None.
+
+    Compared AST-normalized, so spacing and quote style do not count. No kick in the previous
+    section: nothing to keep.
+    """
+    previous = kick_line(previous_code)
+    if previous is None:
+        return None
+    current = kick_line(code)
+    if current is not None and current.normalized == previous.normalized:
+        return None
+    return (
+        f"Keep the kick line identical: {previous.source}\n"
+        "The kick of the previous section continues in this section; change it only when the "
+        "user asks for a kick change."
+    )
 
 
 # ---------------------------------------------------------------- templates

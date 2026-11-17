@@ -13,6 +13,7 @@ from renardo_loop_agent.code_guard import (
     RenardoNames,
     check_code,
     get_renardo_names,
+    kick_line,
 )
 
 # Fixed names, so these tests do not depend on the installed renardo package
@@ -678,3 +679,26 @@ def test_default_kick_rule_is_four_on_the_floor(code: str) -> None:
 def test_unknown_kick_rule_is_an_error() -> None:
     with pytest.raises(ValueError, match="Unknown kick_rule"):
         check_code(NO_KICK, kick_rule="half_time")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- kick_line
+
+
+def test_kick_line_returns_source_and_normalized_statement() -> None:
+    code = 'h1 >> play("..-.", dur=1/4)\nk1 >> play( "x...x...x...x..." , dur = 1/4 )'
+    line = kick_line(code)
+    assert line is not None
+    assert line.source == 'k1 >> play( "x...x...x...x..." , dur = 1/4 )'
+    assert line.normalized == "k1 >> play('x...x...x...x...', dur=1 / 4)"
+
+
+def test_kick_line_includes_method_chains_over_several_lines() -> None:
+    code = 'k1 >> play("x...x...",\n           dur=1/4).every(4, "stutter", 2)'
+    line = kick_line(code)
+    assert line is not None
+    assert line.source == code
+
+
+@pytest.mark.parametrize("code", ['h1 >> play("-.-.")', "k1.stop()", "p1 >> pluck(["])
+def test_kick_line_is_none_without_kick_or_valid_code(code: str) -> None:
+    assert kick_line(code) is None

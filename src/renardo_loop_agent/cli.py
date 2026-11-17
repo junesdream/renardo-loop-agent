@@ -106,7 +106,7 @@ def answer_confirm(payload: dict[str, Any], arrange: bool = False) -> dict[str, 
         print("\nPlaying this section. Keep it, reject it or play it again.")
     else:
         print(f"\n{payload.get('explanation', '')}")
-        if payload.get("next_idea"):
+        if payload.get("next_idea") and not arrange:  # Arrangement: the plan says what comes next
             print(f"Next idea: {payload['next_idea']}")
         print()
         print(payload.get("code", ""))
@@ -197,6 +197,15 @@ def answer_plan(payload: dict[str, Any]) -> Command | None:
     return plan_approve()
 
 
+def answer_section_feedback() -> dict[str, Any] | None:
+    """Feedback prompt in an arrangement (after a reply without a proposal): any text, also
+    'done', is a comment for the current section; q quits (None)."""
+    text = ask("Feedback for this section (or 'q' to quit): ")
+    if text.lower() == "q":
+        return None
+    return {"feedback": text}
+
+
 def section_header(current: dict[str, Any]) -> str:
     """'Section 2/6 – build – bars 25–56 – 0:44–1:43'."""
     return (
@@ -241,6 +250,12 @@ def run_arrangement(session: Session, style: str, minutes: float, bpm: int | Non
             if progress and progress["current"]:
                 print(f"\n=== {section_header(progress['current'])} ===")
             graph_input = Command(resume=answer_confirm(payload, arrange=True))
+        elif payload.get("type") == "feedback":
+            feedback = answer_section_feedback()
+            if feedback is None:
+                print("\nArrangement cancelled.")
+                return 0
+            graph_input = Command(resume=feedback)
         else:
             graph_input = Command(resume=answer(payload))
         _, payload = run_until_interrupt(session, graph_input, on_event=print_event)

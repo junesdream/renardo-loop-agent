@@ -316,5 +316,19 @@ Notes: {notes}
 {previous}
 Keep the existing players of the previous section unchanged (especially the kick) unless this \
 section's layers or kick_rule require a change; only add or remove layers.
+{comment}
 Submit the COMPLETE code of this section with submit_code. Players of the previous section that \
-this section does not need: leave them out and add a stop call (e.g. b1.stop())."""
+this section does not need: leave them out and add a stop call (e.g. b1.stop()). next_idea is \
+optional in an arrangement: leave it empty."""
+
+SECTION_COMMENT_RULES = (
+    "The user's latest comment has priority over the plan's layers for this section (e.g. remove "
+    "the kick, add a layer). The kick_rule still applies: a 'none' section must never get a kick. "
+    "If the comment refers to a layer this section does not have, say so explicitly in the "
+    "explanation instead of changing other things. If the comment is a question (e.g. 'what is "
+    "wrong?'), answer it with reply_only and do not change the code."
+)
+
+NO_SECTION_COMMENT = "No user comment for this section yet."
+
+SECTION_COMMENT_TEMPLATE = "User's latest comment for this section: {comment}"

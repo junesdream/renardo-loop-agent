@@ -13,6 +13,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LANGUAGE = "en"
 MIN_WORDS = 3
+# Comments during a session (reject comments, feedback) need more words to switch the language:
+# short music comments like "bass synth arpeggio up" are often misread (Step 29, CLI test)
+COMMENT_MIN_WORDS = 6
 # Measured on short music prompts: 0.1 misreads "make the hats louder" as Dutch,
 # 0.4 loses "mach die Hi-Hats leiser"; 0.25 gets all of them right or keeps the previous language
 MIN_RELATIVE_DISTANCE = 0.25
@@ -54,18 +57,19 @@ def _get_detector() -> LanguageDetector:
         return _detector
 
 
-def detect_language(text: str, previous: str = DEFAULT_LANGUAGE) -> str:
+def detect_language(text: str, previous: str = DEFAULT_LANGUAGE, min_words: int = MIN_WORDS) -> str:
     """ISO 639-1 code of the text; `previous` if the text is too short or unclear.
 
-    Fewer than MIN_WORDS words keep `previous`, except for a confident Korean,
-    Japanese or Chinese result (own script, practically no confusion).
+    Fewer than `min_words` words (MIN_WORDS for a first request, COMMENT_MIN_WORDS for comments)
+    keep `previous`, except for a confident Korean, Japanese or Chinese result (own script,
+    practically no confusion).
     """
     if not text.strip():
         return previous
     language = _get_detector().detect_language_of(text)
     if language is None or language not in SUPPORTED:
         return previous
-    if len(text.split()) < MIN_WORDS and language not in OWN_SCRIPT_LANGUAGES:
+    if len(text.split()) < min_words and language not in OWN_SCRIPT_LANGUAGES:
         return previous
     code = SUPPORTED[language][0]
     logger.debug("Detected language %s for %r", code, text[:80])

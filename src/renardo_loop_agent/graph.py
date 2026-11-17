@@ -41,12 +41,16 @@ from renardo_loop_agent.arrangement import (
     ArrangementPlan,
     bars_for_minutes,
     check_plan,
+    kick_continuity_error,
+    mentions_kick,
+    needs_same_kick,
     section_timing,
     stop_lines,
     template_plan,
 )
 from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.language import (
+    COMMENT_MIN_WORDS,
     DEFAULT_LANGUAGE,
     detect_language,
     language_instruction,
@@ -130,6 +134,8 @@ class AgentState(TypedDict):
     # Per section: the stop lines (e.g. "k1.stop()") for players of the previous section that the
     # accepted code no longer sets; default []
     section_stops: NotRequired[list[list[str]]]
+    # Latest user comment for the section being built (reject comment or feedback); default None
+    section_comment: NotRequired[str | None]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -159,6 +165,18 @@ class SubmitCodeArgs(BaseModel):
 def _submit_placeholder(code: str, explanation: str, next_idea: str) -> str:
     """Never executed: the graph intercepts submit_code calls in the validate node."""
     return "submit_code is handled by the graph."
+
+
+class SectionCodeArgs(SubmitCodeArgs):
+    """submit_code arguments in arrangement mode: next_idea is optional (the plan says what
+    comes next), so a missing or empty next_idea is no error."""
+
+    next_idea: str = ""
+
+    @field_validator("next_idea")
+    @classmethod
+    def _next_idea_not_empty(cls, value: str) -> str:  # Overrides the loop-mode check
+        return value.strip()
 
 
 submit_code_tool = StructuredTool.from_function(
@@ -287,6 +305,7 @@ def initial_arrange_state(
         "section_index": 0,
         "section_codes": [],
         "section_stops": [],
+        "section_comment": None,
         "plan_messages": [HumanMessage(content=text)],
         "plan_explanation": "",
         "plan_errors": [],
@@ -426,7 +445,41 @@ def section_context_message(state: AgentState) -> str:
         kick=prompts.SECTION_KICK_RULES[section.kick_rule],
         notes=section.notes or "-",
         previous=previous,
+        comment=section_comment_text(state),
     )
+
+
+def section_comment_text(state: AgentState) -> str:
+    """The comment part of the section message: the latest comment (if any) and its rules."""
+    comment = (state.get("section_comment") or "").strip()
+    latest = (
+        prompts.SECTION_COMMENT_TEMPLATE.format(comment=comment) if comment else prompts.NO_SECTION_COMMENT
+    )
+    return f"{latest}\n{prompts.SECTION_COMMENT_RULES}"
+
+
+def has_section_proposal(state: AgentState) -> bool:
+    """True if the agent has submitted code for the current section (state["code"] is no longer
+    the previous section's code that next_section put there)."""
+    index = state.get("section_index", 0)
+    codes = state.get("section_codes") or []
+    previous_code = codes[index - 1] if 0 < index <= len(codes) else ""
+    code = state.get("code", "")
+    return bool(code.strip()) and code != previous_code
+
+
+def kick_change_error(state: AgentState, code: str) -> str | None:
+    """Arrangement: feedback if `code` changes the previous section's kick line although the
+    section keeps the kick (four_on_floor + kick layer) and the user's latest comment for this
+    section does not ask for a kick change; None otherwise."""
+    plan = ArrangementPlan.model_validate(state.get("plan"))
+    index = state.get("section_index", 0)
+    codes = state.get("section_codes") or []
+    if not 0 < index <= len(codes) or index >= len(plan.sections):
+        return None  # First section (or no previous code): nothing to keep
+    if not needs_same_kick(plan.sections[index], index) or mentions_kick(state.get("section_comment")):
+        return None
+    return kick_continuity_error(codes[index - 1], code)
 
 
 def section_accepted(state: AgentState) -> dict[str, Any]:
@@ -455,7 +508,9 @@ def language_message(code: str) -> str:
 
 def _next_language(state: AgentState, text: str) -> str:
     """Detected language of a new user message, keeping the current one if unclear."""
-    return detect_language(text, previous=state.get("reply_language") or DEFAULT_LANGUAGE)
+    return detect_language(
+        text, previous=state.get("reply_language") or DEFAULT_LANGUAGE, min_words=COMMENT_MIN_WORDS
+    )
 
 
 def _failed_or(state_update: dict[str, Any], attempts: int, next_status: str) -> dict[str, Any]:
@@ -664,16 +719,18 @@ def build_graph(
         submit = submits[-1]
 
         # Invalid arguments (e.g. missing next_idea) come back as ERROR text, like other tools
+        arrange = is_arrange(state)
         args: SubmitCodeArgs | None = None
         error: str | None = None
         try:
-            args = SubmitCodeArgs.model_validate(submit["args"])
+            args = (SectionCodeArgs if arrange else SubmitCodeArgs).model_validate(submit["args"])
         except ValidationError as exc:
             error = validation_error_text(exc)
         else:
-            arrange = is_arrange(state)
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
+            if error is None and arrange:
+                error = kick_change_error(state, args.code)  # The kick continues unless asked
             # Sections may repeat each other (e.g. outro = intro): no repeat check there
             if error is None and not arrange and mem.is_recent_duplicate(args.code):
                 error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
@@ -719,12 +776,18 @@ def build_graph(
             )
             for call in message.tool_calls
         ]
-        return {
+        # Arrangement with a proposal for this section: back to keep / reject / play for the
+        # same proposal (e.g. after the question "what is wrong?"); otherwise wait for feedback
+        update: dict[str, Any] = {
             "messages": tool_messages,
             "reply": str(chosen["args"].get("message", "")).strip(),
             "last_error": None,
             "status": "awaiting_feedback",
         }
+        if is_arrange(state) and has_section_proposal(state):
+            update["decision"] = None  # Not a play preview: hitl shows the full proposal again
+            update["status"] = "awaiting_confirmation"
+        return update
 
     def hitl(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         """Ask the user to play, copy, keep or reject the validated code."""
@@ -766,6 +829,10 @@ def build_graph(
             update["variations"] = new_variations(state)  # New proposal, new variations
             if comment:  # The comment is also a user message
                 update["reply_language"] = _next_language(state, comment)
+            if is_arrange(state):
+                # Without a comment the section comment is cleared, so an earlier kick
+                # exception does not carry over to the next proposal
+                update["section_comment"] = comment or None
         return update
 
     def play(state: AgentState) -> dict[str, Any]:
@@ -789,17 +856,23 @@ def build_graph(
         return _failed_or(update, state.get("attempts", 0) + 1, "running")
 
     def feedback(state: AgentState) -> dict[str, Any]:
-        """Wait for the next user instruction, or end the session."""
+        """Wait for the next user instruction, or end the session (loop mode only).
+
+        Arrangement: 'done' does not end the arrangement (only the front end can cancel it);
+        it is passed on as a normal comment for the current section."""
         answer = interrupt({"type": "feedback"})
         if not isinstance(answer, dict):
             raise TypeError("Feedback resume value must be a dict")
         if answer.get("done"):
-            return {"status": "done"}
+            if not is_arrange(state):
+                return {"status": "done"}
+            answer = {"feedback": str(answer.get("feedback") or "done")}
 
         text = str(answer.get("feedback") or "").strip()
         if not text:
             raise ValueError("Feedback resume value needs 'feedback' text or 'done': true")
-        return {
+        update: dict[str, Any] = {"section_comment": text} if is_arrange(state) else {}
+        return update | {
             "messages": [HumanMessage(content=text)],
             "feedback": text,
             "attempts": 0,
@@ -828,6 +901,7 @@ def build_graph(
             "decision": None,
             "feedback": None,
             "reply": None,
+            "section_comment": None,  # Comments belong to the section they were made in
             "status": "running",
         }
         update["variations"] = new_variations(state)  # New section: picked for its kick_rule
@@ -845,6 +919,9 @@ def build_graph(
         if REPLY_TOOL_NAME in names:
             return "reply"
         return "tools"
+
+    def route_after_reply(state: AgentState) -> str:
+        return "hitl" if state.get("status") == "awaiting_confirmation" else "feedback"
 
     def route_retry(state: AgentState, success: str) -> str:
         if state.get("status") == "failed":
@@ -929,7 +1006,7 @@ def build_graph(
     builder.add_conditional_edges(
         "agent", route_after_agent, ["tools", "validate", "reply", "remind"]
     )
-    builder.add_edge("reply", "feedback")
+    builder.add_conditional_edges("reply", route_after_reply, ["hitl", "feedback"])
     builder.add_edge("tools", "agent")
     builder.add_conditional_edges(
         "remind", lambda s: route_retry(s, "agent"), ["agent", END]

@@ -157,6 +157,22 @@ def test_confirm_in_arrangement_offers_keep(monkeypatch: pytest.MonkeyPatch) -> 
     assert prompts[0] == "[p]lay / [k]eep / [r]eject: "
 
 
+def test_confirm_in_arrangement_hides_next_idea(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    feed(monkeypatch, "k")
+    payload = {"type": "confirm", "code": HATS_ONLY, "explanation": "Hats.", "next_idea": "Add a pad.", "play_enabled": False}
+    assert answer_confirm(payload, arrange=True) == {"decision": "keep"}
+    out = capsys.readouterr().out
+    assert "Hats." in out
+    assert "Next idea" not in out
+
+
+def test_confirm_in_loop_mode_still_shows_next_idea(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    feed(monkeypatch, "c")
+    payload = {"type": "confirm", "code": HATS_ONLY, "explanation": "Hats.", "next_idea": "Add a pad.", "play_enabled": False}
+    assert answer_confirm(payload) == {"decision": "copy"}
+    assert "Next idea: Add a pad." in capsys.readouterr().out
+
+
 def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     feed(monkeypatch, "a", "k", "k")
@@ -217,6 +233,30 @@ def test_cli_arrange_play_is_a_preview_then_keep(
     assert "Playing this section. Keep it, reject it or play it again." in out
     assert out.count("=== Section 1/2 – main") == 2
     assert len(model.received) == 3  # Plan, section 1, section 2: no LLM call for the preview
+
+
+def test_cli_arrange_done_in_section_feedback_is_a_comment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    question = ai(call("reply_only", message="Which kick do you want?"))
+    model = scripted_llm(monkeypatch, two_section_plan(), question, submit(KICK_AND_HATS), submit(HATS_ONLY))
+    feed(monkeypatch, "a", "done", "k", "k")
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    out = capsys.readouterr().out
+    assert "Which kick do you want?" in out
+    assert "Status: arrangement_done" in out
+    assert "done" in [str(m.content) for m in model.received[2]]
+
+
+def test_cli_arrange_q_in_section_feedback_cancels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    question = ai(call("reply_only", message="Which kick do you want?"))
+    model = scripted_llm(monkeypatch, two_section_plan(), question)
+    feed(monkeypatch, "a", "q")
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    assert "Arrangement cancelled." in capsys.readouterr().out
+    assert len(model.received) == 2
 
 
 def test_cli_arrange_reject_then_approve(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

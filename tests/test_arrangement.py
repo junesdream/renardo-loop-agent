@@ -274,3 +274,63 @@ def test_template_sections_are_capped_at_the_section_limit(tmp_path: Any) -> Non
     path.write_text(json.dumps(templates), encoding="utf-8")
     result = template_plan("hypnotic", 10, 180, path=path)
     assert [s.bars for s in result.sections] == [128, 128]
+
+
+# ---------------------------------------------------------------- kick continuity
+
+KICK = 'k1 >> play("x...x...x...x...", dur=1/4)'
+WITH_KICK = KICK + '\nh1 >> play("..-.", dur=1/4)'
+
+
+def test_kick_continuity_identical_line_is_ok() -> None:
+    assert arrangement.kick_continuity_error(WITH_KICK, WITH_KICK + "\nb1 >> bass([0])") is None
+
+
+def test_kick_continuity_ignores_spacing_and_quotes() -> None:
+    assert arrangement.kick_continuity_error(WITH_KICK, "k1 >> play('x...x...x...x...', dur = 1/4)") is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'k1 >> play("X...X...X...X...", dur=1/4)',  # Other pattern
+        'k1 >> play("x...x...x...x...", dur=1/4, amp=1.2)',  # Other arguments
+        'h1 >> play("..-.", dur=1/4)',  # Kick dropped
+    ],
+)
+def test_kick_continuity_changed_or_missing_kick_is_an_error(code: str) -> None:
+    error = arrangement.kick_continuity_error(WITH_KICK, code)
+    assert error is not None
+    assert error.startswith(f"Keep the kick line identical: {KICK}")
+
+
+def test_kick_continuity_without_previous_kick_is_ok() -> None:
+    assert arrangement.kick_continuity_error('h1 >> play("-")', 'k1 >> play("x")') is None
+
+
+@pytest.mark.parametrize(
+    ("comment", "expected"),
+    [
+        ("harder kick", True),
+        ("Kicks too loud", True),
+        ("Die Bassdrum leiser", True),
+        ("more bass drum", True),
+        ("bd softer", True),
+        ("bass synth arpeggio up", False),
+        ("kickstart the energy", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_mentions_kick(comment: str | None, expected: bool) -> None:
+    assert arrangement.mentions_kick(comment) is expected
+
+
+def test_needs_same_kick_only_after_the_first_section_with_kick_layer() -> None:
+    kick = arrangement.Section(name="main", bars=32, layers=["kick", "hihat"])
+    no_layer = arrangement.Section(name="main", bars=32, layers=["hihat"])
+    free = arrangement.Section(name="build", bars=32, layers=["kick"], kick_rule="free")
+    assert arrangement.needs_same_kick(kick, 1)
+    assert not arrangement.needs_same_kick(kick, 0)
+    assert not arrangement.needs_same_kick(no_layer, 1)
+    assert not arrangement.needs_same_kick(free, 1)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from renardo_loop_agent.language import (
+    COMMENT_MIN_WORDS,
     LANGUAGE_NAMES,
     detect_language,
     language_instruction,
@@ -115,3 +116,34 @@ def test_language_instruction() -> None:
         "reply_only.message in German. Code and code comments stay English."
     )
     assert "English." in language_instruction("unknown")
+
+
+# ---------------------------------------------------------------- comments (COMMENT_MIN_WORDS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["bass synth arpeggio up", "mach die Hi-Hats leiser", "füge einen tiefen Bass hinzu", "plus de basse s'il vous"],
+)
+def test_comments_under_six_words_keep_the_previous_language(text: str) -> None:
+    assert detect_language(text, previous="en", min_words=COMMENT_MIN_WORDS) == "en"
+
+
+def test_bass_synth_arpeggio_up_stays_english() -> None:
+    """Regression from the second CLI test."""
+    assert detect_language("bass synth arpeggio up", previous="en", min_words=COMMENT_MIN_WORDS) == "en"
+
+
+def test_long_comment_still_switches_the_language() -> None:
+    text = "Füge einen tiefen Bass hinzu und mach die Hi-Hats lauter"
+    assert detect_language(text, previous="en", min_words=COMMENT_MIN_WORDS) == "de"
+
+
+@pytest.mark.parametrize("text", KOREAN)
+def test_short_korean_comment_still_switches(text: str) -> None:
+    assert detect_language(text, previous="en", min_words=COMMENT_MIN_WORDS) == "ko"
+
+
+def test_first_request_keeps_the_three_word_minimum() -> None:
+    assert COMMENT_MIN_WORDS == 6
+    assert detect_language("Mach einen Kick", previous="en") == "de"
