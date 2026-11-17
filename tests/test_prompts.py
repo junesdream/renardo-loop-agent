@@ -6,10 +6,15 @@ import pytest
 
 from renardo_loop_agent.prompts import (
     EXPLANATION_RULES,
+    LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
     PERSONA,
+    PLAN_CONTEXT_PREFIX,
+    PLANNER_SYSTEM_PROMPT,
+    SECURITY_RULE,
     SYSTEM_PROMPT,
     VARIATION_RULE,
+    build_planner_prompt,
     build_system_prompt,
 )
 
@@ -87,3 +92,31 @@ def test_never_invent_rule_still_present() -> None:
     prompt = build_system_prompt()
     assert "Never invent functions, synths or attributes." in prompt
     assert "never invent new ones" in VARIATION_RULE
+
+
+# ---------------------------------------------------------------- planner prompt
+
+
+def test_agent_and_planner_share_the_security_rule() -> None:
+    assert SECURITY_RULE in SYSTEM_PROMPT
+    assert SECURITY_RULE in build_planner_prompt()
+
+
+def test_planner_prompt_starts_with_the_agent_persona() -> None:
+    prompt = build_planner_prompt()
+    assert prompt.startswith("## Persona\n" + PERSONA)
+    assert prompt.index(PERSONA) < prompt.index(PLANNER_SYSTEM_PROMPT)
+
+
+def test_planner_prompt_forbids_code_and_requires_submit_plan() -> None:
+    prompt = build_planner_prompt()
+    assert "write NO Renardo code" in prompt
+    assert "submit_plan" in prompt
+    assert "submit_code" not in prompt
+
+
+def test_planner_prompt_explains_the_application_messages() -> None:
+    prompt = build_planner_prompt()
+    assert LANGUAGE_RULE in prompt
+    assert LANGUAGE_INSTRUCTION_PREFIX in prompt
+    assert PLAN_CONTEXT_PREFIX in prompt

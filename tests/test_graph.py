@@ -19,17 +19,24 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from renardo_loop_agent import tools, variation
+from renardo_loop_agent.arrangement import template_plan
 from renardo_loop_agent.graph import (
     DECISIONS,
     EXPLANATION_FIELD_TEXT,
     MAX_ATTEMPTS,
+    MAX_PLAN_ATTEMPTS,
+    MAX_PLAN_TOOL_ROUNDS,
     NEXT_IDEA_FIELD_TEXT,
+    PLAN_APPROVED,
     build_graph,
+    initial_arrange_state,
     initial_state,
     language_message,
+    plan_language_message,
+    submit_plan_tool,
 )
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.prompts import (
@@ -37,11 +44,16 @@ from renardo_loop_agent.prompts import (
     FIELD_LANGUAGE_RULE,
     LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
+    PLAN_CONTEXT_PREFIX,
+    PLAN_REJECT_WITHOUT_COMMENT,
+    PLAN_REMINDER,
+    PLAN_TOOL_LIMIT,
     REJECT_WITHOUT_COMMENT,
     REMINDER,
     SYSTEM_PROMPT,
     VARIATION_INSTRUCTION_PREFIX,
     VARIATION_RULE,
+    build_planner_prompt,
     build_system_prompt,
 )
 from renardo_loop_agent.rag.search import SoundHit
@@ -803,3 +815,291 @@ def test_no_variation_message_without_directives() -> None:
 def test_system_prompt_keeps_variation_rule_and_explains_the_message() -> None:
     assert VARIATION_RULE in SYSTEM_PROMPT
     assert VARIATION_INSTRUCTION_PREFIX in SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------- arrangement mode: planner
+
+
+class RecordingModel(ScriptedModel):
+    """ScriptedModel that keeps the tool names of every bind_tools() call."""
+
+    bindings: list[list[str]] = Field(default_factory=list)
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> RecordingModel:  # type: ignore[override]
+        super().bind_tools(tools, **kwargs)
+        self.bindings.append(list(self.bound_tool_names))
+        return self
+
+
+def plan_args(style: str = "hypnotic", minutes: float = 6, bpm: int | None = None, **changes: Any) -> dict[str, Any]:
+    """A valid plan (the style template) as submit_plan arguments, with optional changes."""
+    args = template_plan(style, minutes, bpm).model_dump(mode="json")  # type: ignore[arg-type]
+    args["explanation"] = "Long hypnotic arc."
+    args.update(changes)
+    return args
+
+
+def submit_plan(**args: Any) -> AIMessage:
+    return ai(call("submit_plan", **(args or plan_args())))
+
+
+def without_main() -> dict[str, Any]:
+    """A plan that fails check_plan: no 'main' section."""
+    args = plan_args()
+    args["sections"] = [{**s, "name": "build"} if s["name"] == "main" else s for s in args["sections"]]
+    return args
+
+
+def start_arrange(model: ScriptedModel, **kwargs: Any) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Build the graph, start an arrangement session and return (graph, config, result)."""
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    result = graph.invoke(initial_arrange_state(kwargs.pop("style", "hypnotic"), kwargs.pop("minutes", 6), **kwargs), config)
+    return graph, config, result
+
+
+def text_of(messages: list[BaseMessage]) -> str:
+    return "\n".join(str(m.content) for m in messages)
+
+
+def test_planner_binding_has_only_search_sounds_and_submit_plan() -> None:
+    model = RecordingModel()
+    build_graph(chat_model=model)
+    assert model.bindings[0] == ["search_sounds", "submit_plan"]
+    assert "submit_plan" not in model.bindings[-1]  # The loop agent never gets submit_plan
+    assert set(model.bindings[-1]) == {"search_sounds", "search_docs", "validate_code", "submit_code", "reply_only"}
+
+
+def test_planner_binding_without_search_sounds() -> None:
+    model = RecordingModel()
+    build_graph(chat_model=model, enabled_tools={"validate_code"})
+    assert model.bindings[0] == ["submit_plan"]
+
+
+def test_submit_plan_schema_has_plan_and_explanation() -> None:
+    schema = convert_to_openai_tool(submit_plan_tool)["function"]["parameters"]
+    assert {"style", "bpm", "minutes", "sections", "explanation"} <= set(schema["properties"])
+    assert FIELD_LANGUAGE_RULE in schema["properties"]["explanation"]["description"]
+
+
+def test_arrange_reaches_plan_interrupt_with_timing() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, result = start_arrange(model)
+    payload = interrupt_value(result)
+    assert payload["type"] == "plan"
+    assert payload["explanation"] == "Long hypnotic arc."
+    assert payload["errors"] == []
+    assert payload["plan"]["style"] == "hypnotic"
+    timing = payload["timing"]
+    assert len(timing) == len(payload["plan"]["sections"])
+    assert timing[0]["start_bar"] == 1 and timing[0]["start_s"] == 0
+    assert timing[1]["start_bar"] == timing[0]["end_bar"] + 1
+    state = graph.get_state(config).values
+    assert state["status"] == "awaiting_plan"
+    assert state["messages"] == []  # The planner never writes into the loop agent's messages
+
+
+def test_planner_gets_prompt_template_rules_and_language_last() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    start_arrange(model)
+    sent = model.received[0]
+    assert isinstance(sent[0], SystemMessage)
+    assert sent[0].content == build_planner_prompt()
+    context = sent[-2]
+    assert str(context.content).startswith(PLAN_CONTEXT_PREFIX)
+    assert '"style": "hypnotic"' in str(context.content)  # Template as JSON
+    assert "at least one section is 'main'" in str(context.content).lower()
+    assert sent[-1].content == plan_language_message("en")
+    assert "submit_plan.explanation" in str(sent[-1].content)
+
+
+def test_plan_context_and_language_messages_are_not_stored() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, _ = start_arrange(model)
+    stored = text_of(graph.get_state(config).values["plan_messages"])
+    assert PLAN_CONTEXT_PREFIX not in stored
+    assert LANGUAGE_INSTRUCTION_PREFIX not in stored
+
+
+def test_planner_reply_language_follows_the_user() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    start_arrange(model, user_message="Bitte plane einen hypnotischen Track mit langem Breakdown")
+    assert model.received[0][-1].content == plan_language_message("de")
+
+
+def test_approve_stores_plan_and_ends() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, result = start_arrange(model)
+    payload = interrupt_value(result)
+    result = resume(graph, config, {"action": "approve"})
+    assert "__interrupt__" not in result
+    snapshot = graph.get_state(config)
+    assert snapshot.next == ()
+    state = snapshot.values
+    assert state["status"] == PLAN_APPROVED
+    assert state["plan"] == payload["plan"]
+    assert state["section_index"] == 0
+    assert state["section_codes"] == []
+
+
+def test_search_round_then_submit() -> None:
+    model = ScriptedModel(responses=[ai(call("search_sounds", query="hypnotic pad")), submit_plan()])
+    _graph, _config, result = start_arrange(model)
+    assert interrupt_value(result)["type"] == "plan"
+    second = model.received[1]
+    assert any(isinstance(m, ToolMessage) and "raw_kick_01" in str(m.content) for m in second)
+
+
+def test_plan_check_error_goes_back_with_the_error_text() -> None:
+    model = ScriptedModel(responses=[submit_plan(**without_main()), submit_plan()])
+    graph, config, result = start_arrange(model)
+    assert interrupt_value(result)["type"] == "plan"
+    feedback = [m for m in model.received[1] if isinstance(m, ToolMessage)]
+    assert len(feedback) == 1
+    assert "The plan was rejected" in str(feedback[0].content)
+    assert "at least one 'main'" in str(feedback[0].content)
+    assert graph.get_state(config).values["plan_attempts"] == 1
+
+
+def test_invalid_plan_schema_is_an_error() -> None:
+    args = plan_args()
+    args["sections"][0]["bars"] = 6  # Not a multiple of 4
+    model = ScriptedModel(responses=[submit_plan(**args), submit_plan()])
+    start_arrange(model)
+    feedback = text_of([m for m in model.received[1] if isinstance(m, ToolMessage)])
+    assert "multiple of 4" in feedback
+
+
+def test_plan_must_keep_the_requested_style_and_length() -> None:
+    other = plan_args("acid", 6)
+    model = ScriptedModel(responses=[submit_plan(**other), submit_plan()])
+    start_arrange(model)
+    feedback = text_of([m for m in model.received[1] if isinstance(m, ToolMessage)])
+    assert "Keep the requested style 'hypnotic'" in feedback
+
+
+def test_three_failed_plans_use_the_template() -> None:
+    model = ScriptedModel(responses=[submit_plan(**without_main()) for _ in range(MAX_PLAN_ATTEMPTS)])
+    graph, config, result = start_arrange(model)
+    payload = interrupt_value(result)
+    assert len(model.received) == MAX_PLAN_ATTEMPTS
+    assert payload["plan"] == template_plan("hypnotic", 6).model_dump(mode="json")
+    assert "standard hypnotic template" in payload["explanation"]
+    assert graph.get_state(config).values["plan_attempts"] == MAX_PLAN_ATTEMPTS
+
+
+def test_no_tool_call_reminds_the_planner() -> None:
+    model = ScriptedModel(responses=[ai(content="Here is my plan: intro, main, outro."), submit_plan()])
+    graph, config, result = start_arrange(model)
+    assert interrupt_value(result)["type"] == "plan"
+    assert model.received[1][-3].content == PLAN_REMINDER  # Before the transient context + language
+    assert graph.get_state(config).values["plan_attempts"] == 1
+
+
+def test_too_many_search_rounds_force_a_submit() -> None:
+    searches = [ai(call("search_sounds", query=f"q{i}")) for i in range(MAX_PLAN_TOOL_ROUNDS + 1)]
+    model = ScriptedModel(responses=[*searches, submit_plan()])
+    graph, config, result = start_arrange(model)
+    assert interrupt_value(result)["type"] == "plan"
+    last = model.received[-1]
+    assert PLAN_TOOL_LIMIT in text_of(last)
+    skipped = [m for m in last if isinstance(m, ToolMessage) and "round limit" in str(m.content)]
+    assert len(skipped) == 1  # The open call of the last search round got an answer
+    assert graph.get_state(config).values["plan_attempts"] == 1
+
+
+def test_reject_comment_reaches_the_planner() -> None:
+    model = ScriptedModel(responses=[submit_plan(**without_main()), submit_plan(), submit_plan()])
+    graph, config, result = start_arrange(model)
+    assert graph.get_state(config).values["plan_attempts"] == 1
+    result = resume(graph, config, {"action": "reject", "comment": "Make the breakdown longer"})
+    assert interrupt_value(result)["type"] == "plan"
+    third = model.received[2]
+    assert any(isinstance(m, HumanMessage) and m.content == "Make the breakdown longer" for m in third)
+    assert graph.get_state(config).values["plan_attempts"] == 0
+
+
+def test_arrange_reject_without_comment_uses_default_text() -> None:
+    model = ScriptedModel(responses=[submit_plan(), submit_plan()])
+    graph, config, _ = start_arrange(model)
+    resume(graph, config, {"action": "reject"})
+    assert any(m.content == PLAN_REJECT_WITHOUT_COMMENT for m in model.received[1] if isinstance(m, HumanMessage))
+
+
+def test_valid_edit_is_approved_without_llm_call() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, _ = start_arrange(model)
+    edited = template_plan("hypnotic", 8).model_dump(mode="json")  # The user may change the length
+    resume(graph, config, {"action": "edit", "plan": edited})
+    state = graph.get_state(config).values
+    assert state["status"] == PLAN_APPROVED
+    assert state["plan"] == edited
+    assert len(model.received) == 1
+
+
+def test_invalid_edit_shows_the_plan_again_with_errors() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, result = start_arrange(model)
+    original = interrupt_value(result)["plan"]
+    edited = {**original, "sections": [{**s, "name": "build"} if s["name"] == "main" else s for s in original["sections"]]}
+    result = resume(graph, config, {"action": "edit", "plan": edited})
+    payload = interrupt_value(result)
+    assert payload["type"] == "plan"
+    assert payload["errors"] == ["The plan needs at least one 'main' section."]
+    assert payload["plan"] == original  # The last valid plan stays
+    assert len(model.received) == 1  # No LLM call
+
+
+def test_edit_that_fails_validation_shows_errors() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, result = start_arrange(model)
+    result = resume(graph, config, {"action": "edit", "plan": {"style": "hypnotic"}})
+    payload = interrupt_value(result)
+    assert payload["errors"]
+    assert len(model.received) == 1
+
+
+def test_invalid_plan_action_raises() -> None:
+    model = ScriptedModel(responses=[submit_plan()])
+    graph, config, _ = start_arrange(model)
+    with pytest.raises(ValueError, match="Invalid plan action"):
+        resume(graph, config, {"action": "play"})
+
+
+def test_initial_arrange_state_validates_the_request() -> None:
+    with pytest.raises(ValidationError):
+        initial_arrange_state("polka", 6)
+    with pytest.raises(ValidationError):
+        initial_arrange_state("hypnotic", 11)
+    state = initial_arrange_state("detroit", 4, bpm=126)
+    assert state["mode"] == "arrange"
+    assert state["arrange_request"] == {"style": "detroit", "minutes": 4, "bpm": 126}
+    assert real_user_messages(state["plan_messages"])
+
+
+def test_requested_bpm_is_used_for_the_template() -> None:
+    model = ScriptedModel(responses=[submit_plan(**plan_args("hypnotic", 6, 140))])
+    start_arrange(model, bpm=140)
+    assert "140 BPM" in str(model.received[0][-2].content)
+
+
+def test_loop_mode_starts_with_the_agent() -> None:
+    model = ScriptedModel(responses=[submit()])
+    _, _, result = start(model)
+    assert interrupt_value(result)["type"] == "confirm"
+    assert initial_state("x")["mode"] == "loop"
+
+
+def test_state_without_new_fields_still_runs(fake_runner: FakeRunner) -> None:
+    """A checkpoint from before Step 29 has no mode / plan fields: it is a loop session."""
+    old_keys = {"mode", "arrange_request", "plan", "plan_attempts", "section_index", "section_codes"}
+    old_state = {k: v for k, v in initial_state("Make a raw techno kick").items() if k not in old_keys}
+    model = ScriptedModel(responses=[submit(), submit(code='k1 >> play("X...X...X...X...", dur=1/4)')])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    assert interrupt_value(graph.invoke(old_state, config))["type"] == "confirm"
+    assert interrupt_value(resume(graph, config, {"decision": "copy"}))["type"] == "feedback"
+    assert interrupt_value(resume(graph, config, {"feedback": "harder kick"}))["type"] == "confirm"
+    values = graph.get_state(config).values
+    assert "mode" not in values
+    assert "plan" not in values

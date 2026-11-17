@@ -1,10 +1,17 @@
-"""LangGraph co-composer agent: search, write, validate, confirm, play, collect feedback."""
+"""LangGraph co-composer agent: search, write, validate, confirm, play, collect feedback.
+
+Two modes, chosen at START by state["mode"]:
+- loop: agent -> tools / validate -> hitl -> play -> feedback (one loop, improved by feedback).
+- arrange (plan-and-execute): planner -> plan_check -> plan_hitl; the approved plan is built
+  section by section later (Step 29, commit 4).
+"""
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Callable
-from typing import Annotated, Any, Literal, TypedDict
+from collections.abc import Callable, Sequence
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
@@ -26,13 +33,26 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from renardo_loop_agent import llm, prompts, variation
+from renardo_loop_agent.arrangement import (
+    BAR_STEP,
+    BAR_TOLERANCE,
+    NO_KICK_SECTIONS,
+    TEMPLATE_BAR_STEP,
+    ArrangementPlan,
+    bars_for_minutes,
+    check_plan,
+    section_timing,
+    template_plan,
+)
 from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.language import (
     DEFAULT_LANGUAGE,
     detect_language,
     language_instruction,
+    language_name,
 )
 from renardo_loop_agent.memory import context as memory_context
+from renardo_loop_agent.sound_library import Style
 from renardo_loop_agent.tools import (
     TOOL_REGISTRY,
     get_tools,
@@ -52,7 +72,26 @@ LLM_TOOL_NAMES = ("search_sounds", "search_docs", "validate_code")
 # keep = accept code that was already previewed (played) in the UI; handled like copy
 DECISIONS = ("play", "copy", "keep", "reject")
 
-Status = Literal["running", "awaiting_confirmation", "awaiting_feedback", "done", "failed"]
+# Arrangement mode (plan-and-execute): planner -> plan_check -> plan_hitl
+Mode = Literal["loop", "arrange"]
+PLAN_TOOL_NAME = "submit_plan"
+PLANNER_TOOL_NAMES = ("search_sounds",)  # Tools the planner may call besides submit_plan
+MAX_PLAN_TOOL_ROUNDS = 8  # Search rounds per planner turn before it must submit
+MAX_PLAN_ATTEMPTS = MAX_ATTEMPTS  # Failed plans before the style template is used instead
+PLAN_ACTIONS = ("approve", "edit", "reject")
+PLAN_OK_TEXT = "Plan passed the check. Waiting for the user's decision."
+PLAN_APPROVED = "plan_approved"
+AWAITING_PLAN = "awaiting_plan"
+
+Status = Literal[
+    "running",
+    "awaiting_confirmation",
+    "awaiting_feedback",
+    "awaiting_plan",
+    "plan_approved",
+    "done",
+    "failed",
+]
 
 
 class AgentState(TypedDict):
@@ -73,6 +112,18 @@ class AgentState(TypedDict):
     # Variation directives for the current proposal: picked once per new request, feedback or
     # Reject, unchanged during retries (validate errors, reminders, play errors)
     variations: list[str]
+    # Arrangement mode. NotRequired: checkpoints from before Step 29 lack these keys, so every
+    # read uses state.get() with the defaults noted here.
+    mode: NotRequired[Mode]  # Default "loop"
+    arrange_request: NotRequired[dict[str, Any] | None]  # ArrangeRequest.model_dump(); default None
+    plan: NotRequired[dict[str, Any] | None]  # ArrangementPlan.model_dump(); default None
+    plan_attempts: NotRequired[int]  # Failed plans in a row; default 0
+    section_index: NotRequired[int]  # Section being built (0-based); default 0
+    section_codes: NotRequired[list[str]]  # Accepted code per section; default []
+    # The planner's own conversation, separate from the loop agent's messages; default []
+    plan_messages: NotRequired[Annotated[list[AnyMessage], add_messages]]
+    plan_explanation: NotRequired[str]  # submit_plan.explanation or the fallback text; default ""
+    plan_errors: NotRequired[list[str]]  # Problems of an invalid user edit; default []
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -143,9 +194,43 @@ reply_only_tool = StructuredTool.from_function(
 )
 
 
+class ArrangeRequest(BaseModel):
+    """What the user asked the planner for (style, length, optional tempo)."""
+
+    style: Style
+    minutes: float = Field(ge=3, le=10)
+    bpm: int | None = Field(default=None, ge=100, le=180)  # None: the template's tempo
+
+
+class SubmitPlanArgs(ArrangementPlan):
+    """Arguments of submit_plan: the whole plan plus an explanation for the user."""
+
+    explanation: str = Field(
+        description=f"Short explanation of the arrangement for the user. {prompts.FIELD_LANGUAGE_RULE}"
+    )
+
+
+def _plan_placeholder(**kwargs: Any) -> str:
+    """Never executed: the graph intercepts submit_plan calls in the plan_check node."""
+    return "submit_plan is handled by the graph."
+
+
+submit_plan_tool = StructuredTool.from_function(
+    func=_plan_placeholder,
+    name=PLAN_TOOL_NAME,
+    description=(
+        "Submit the complete arrangement plan (style, bpm, minutes, sections) with a short "
+        "explanation. The user then approves, edits or rejects it. Contains no Renardo code. "
+        "Always finish your turn with this tool."
+    ),
+    args_schema=SubmitPlanArgs,
+)
+
+
 def initial_state(user_message: str, code: str = "", play_enabled: bool = True) -> dict[str, Any]:
     """Input for the first graph.invoke() of a session."""
     return {
+        "mode": "loop",
         "messages": [HumanMessage(content=user_message)],
         "code": code,
         "explanation": "",
@@ -160,6 +245,130 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
         "variations": variation.pick_variations(),
     }
+
+
+def initial_arrange_state(
+    style: str,
+    minutes: float,
+    bpm: int | None = None,
+    user_message: str = "",
+    play_enabled: bool = True,
+) -> dict[str, Any]:
+    """Input for an arrangement session: the planner starts, the loop agent's messages stay empty.
+
+    Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
+    """
+    request = ArrangeRequest.model_validate({"style": style, "minutes": minutes, "bpm": bpm})
+    text = user_message.strip() or f"Plan a {request.minutes:g}-minute {request.style} techno track."
+    return {
+        "mode": "arrange",
+        "messages": [],
+        "code": "",
+        "explanation": "",
+        "next_idea": "",
+        "attempts": 0,
+        "last_error": None,
+        "decision": None,
+        "feedback": None,
+        "play_enabled": play_enabled,
+        "status": "running",
+        "reply": None,
+        "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
+        "variations": [],
+        "arrange_request": request.model_dump(),
+        "plan": None,
+        "plan_attempts": 0,
+        "section_index": 0,
+        "section_codes": [],
+        "plan_messages": [HumanMessage(content=text)],
+        "plan_explanation": "",
+        "plan_errors": [],
+    }
+
+
+def plan_language_message(code: str) -> str:
+    """The transient per-turn language message for the planner, with its marker prefix."""
+    instruction = prompts.PLAN_LANGUAGE_INSTRUCTION_TEMPLATE.format(language=language_name(code))
+    return f"{prompts.LANGUAGE_INSTRUCTION_PREFIX} {instruction}"
+
+
+def _max_sections() -> int:
+    """The section limit of ArrangementPlan (max_length of the sections field)."""
+    metadata = ArrangementPlan.model_fields["sections"].metadata
+    return next(int(m.max_length) for m in metadata if getattr(m, "max_length", None) is not None)
+
+
+def plan_context_message(request: ArrangeRequest, template: ArrangementPlan) -> str:
+    """The transient plan context: request, the style template as JSON and the plan rules."""
+    target = bars_for_minutes(template.minutes, template.bpm)
+    rules = prompts.PLAN_RULES_TEMPLATE.format(
+        target=target,
+        minutes=template.minutes,
+        bpm=template.bpm,
+        low=target - BAR_TOLERANCE,
+        high=target + BAR_TOLERANCE,
+        bar_step=BAR_STEP,
+        phrase=TEMPLATE_BAR_STEP,
+        no_kick_sections=", ".join(sorted(NO_KICK_SECTIONS)),
+        max_sections=_max_sections(),
+    )
+    return prompts.PLAN_CONTEXT_TEMPLATE.format(
+        prefix=prompts.PLAN_CONTEXT_PREFIX,
+        style=request.style,
+        minutes=template.minutes,
+        bpm=template.bpm,
+        template=json.dumps(template.model_dump(mode="json"), indent=1),
+        rules=rules,
+    )
+
+
+def _request(state: AgentState) -> ArrangeRequest:
+    """The arrangement request stored in the state."""
+    return ArrangeRequest.model_validate(state.get("arrange_request") or {})
+
+
+def _template_for(request: ArrangeRequest) -> ArrangementPlan:
+    return template_plan(request.style, request.minutes, request.bpm)
+
+
+def request_errors(plan: ArrangementPlan, request: ArrangeRequest) -> list[str]:
+    """The planner must keep the requested style, minutes and (if given) bpm."""
+    errors: list[str] = []
+    if plan.style != request.style:
+        errors.append(f"Keep the requested style '{request.style}' (the plan has '{plan.style}').")
+    if abs(plan.minutes - request.minutes) > 1e-6:
+        errors.append(f"Keep the requested length of {request.minutes:g} minutes (the plan has {plan.minutes:g}).")
+    if request.bpm is not None and plan.bpm != request.bpm:
+        errors.append(f"Keep the requested tempo of {request.bpm} BPM (the plan has {plan.bpm}).")
+    return errors
+
+
+def validate_plan(data: Any) -> tuple[ArrangementPlan | None, list[str]]:
+    """Pydantic validation plus check_plan(); (plan, []) when valid, (None or plan, errors) otherwise."""
+    try:
+        plan = ArrangementPlan.model_validate(data)
+    except ValidationError as exc:
+        return None, [validation_error_text(exc).removeprefix("ERROR: ")]
+    return plan, check_plan(plan)
+
+
+def _plan_rounds(messages: Sequence[AnyMessage]) -> int:
+    """Planner LLM answers with tool calls since the last user / reminder message."""
+    rounds = 0
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, AIMessage) and message.tool_calls:
+            rounds += 1
+    return rounds
+
+
+def _last_plan_ai_message(state: AgentState) -> AIMessage | None:
+    """The newest planner message if it is an AIMessage."""
+    messages = state.get("plan_messages") or []
+    if messages and isinstance(messages[-1], AIMessage):
+        return messages[-1]
+    return None
 
 
 def _last_ai_message(state: AgentState) -> AIMessage | None:
@@ -200,6 +409,7 @@ def build_graph(
     memory: long-term memory (default: memory_context.default_memory()). It stores kept loops
     and recent proposals, rejects exact repeats and adds recent loops / taste as LLM context.
     keep_loop(state, thread_id) replaces only the Keep hook (default: memory.remember_kept).
+    The planner (mode "arrange") gets its own binding: search_sounds (if enabled) and submit_plan.
     """
     mem = memory if memory is not None else memory_context.default_memory()
     remember = keep_loop if keep_loop is not None else mem.remember_kept
@@ -208,8 +418,141 @@ def build_graph(
     llm_tools: list[BaseTool] = [
         tool for tool in get_tools(enabled_tools) if tool.name in LLM_TOOL_NAMES
     ]
+    # Planner first: its own binding with search_sounds (if enabled) and submit_plan only
+    planner_tools = [tool for tool in llm_tools if tool.name in PLANNER_TOOL_NAMES]
+    planner_model = model.bind_tools([*planner_tools, submit_plan_tool])
+    planner_prompt = prompts.build_planner_prompt()
     bound_model = model.bind_tools([*llm_tools, submit_code_tool, reply_only_tool])
     play_tool = TOOL_REGISTRY["play_code"]
+
+    # ------------------------------------------------------------ planner nodes (mode "arrange")
+
+    def planner(state: AgentState) -> dict[str, Any]:
+        """Ask the LLM for an arrangement plan, starting from the style template."""
+        request = _request(state)
+        # Transient like the agent's language / memory messages: sent with every call, never stored
+        context = HumanMessage(content=plan_context_message(request, _template_for(request)))
+        language = HumanMessage(content=plan_language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
+        messages = [SystemMessage(content=planner_prompt), *(state.get("plan_messages") or []), context, language]
+        response = planner_model.invoke(messages)
+        return {"plan_messages": [response], "status": "running"}
+
+    def plan_failed(state: AgentState, messages: list[AnyMessage], error: str) -> dict[str, Any]:
+        """Count a failed plan; after MAX_PLAN_ATTEMPTS use the style template instead."""
+        attempts = state.get("plan_attempts", 0) + 1
+        update: dict[str, Any] = {"plan_messages": messages, "plan_attempts": attempts, "last_error": error}
+        if attempts < MAX_PLAN_ATTEMPTS:
+            update["status"] = "running"
+            return update
+        request = _request(state)
+        fallback = _template_for(request)
+        logger.warning("Planner failed %d times, using the %s template", attempts, request.style)
+        update["plan"] = fallback.model_dump(mode="json")
+        update["plan_explanation"] = prompts.PLAN_FALLBACK_TEMPLATE.format(
+            attempts=attempts, style=request.style, minutes=fallback.minutes, bpm=fallback.bpm
+        )
+        update["plan_errors"] = []
+        update["status"] = AWAITING_PLAN
+        return update
+
+    def plan_retry(state: AgentState) -> dict[str, Any]:
+        """No submit_plan: plain text, or too many search rounds. Counts as a failed plan."""
+        message = _last_plan_ai_message(state)
+        calls = message.tool_calls if message is not None else []
+        # Every tool call needs an answer, or the next LLM request is invalid
+        messages: list[AnyMessage] = [
+            ToolMessage(content="Skipped: tool round limit reached.", tool_call_id=c["id"]) for c in calls
+        ]
+        text = prompts.PLAN_TOOL_LIMIT if calls else prompts.PLAN_REMINDER
+        messages.append(HumanMessage(content=text))
+        return plan_failed(state, messages, "tool round limit" if calls else "no tool call")
+
+    def plan_check(state: AgentState) -> dict[str, Any]:
+        """Validate the submitted plan (schema, check_plan, requested style / length / tempo)."""
+        message = _last_plan_ai_message(state)
+        assert message is not None
+        submit = [c for c in message.tool_calls if c["name"] == PLAN_TOOL_NAME][-1]
+
+        plan: ArrangementPlan | None = None
+        explanation = ""
+        try:
+            args = SubmitPlanArgs.model_validate(submit["args"])
+        except ValidationError as exc:
+            errors = [validation_error_text(exc).removeprefix("ERROR: ")]
+        else:
+            plan = ArrangementPlan.model_validate(args.model_dump(exclude={"explanation"}))
+            explanation = args.explanation.strip()
+            errors = check_plan(plan) + request_errors(plan, _request(state))
+
+        feedback = (
+            prompts.PLAN_ERRORS_TEMPLATE.format(errors="\n".join(f"- {e}" for e in errors))
+            if errors
+            else PLAN_OK_TEXT
+        )
+        tool_messages: list[AnyMessage] = [
+            ToolMessage(
+                content=feedback if call["id"] == submit["id"] else f"Skipped: {PLAN_TOOL_NAME} was called in the same turn.",
+                tool_call_id=call["id"],
+            )
+            for call in message.tool_calls
+        ]
+        if errors or plan is None:
+            return plan_failed(state, tool_messages, "; ".join(errors))
+        return {
+            "plan_messages": tool_messages,
+            "plan": plan.model_dump(mode="json"),
+            "plan_explanation": explanation,
+            "plan_errors": [],
+            "last_error": None,
+            "status": AWAITING_PLAN,
+        }
+
+    def plan_approved(plan: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "plan": plan,
+            "section_index": 0,
+            "section_codes": [],
+            "plan_errors": [],
+            "last_error": None,
+            "status": PLAN_APPROVED,
+        }
+
+    def plan_hitl(state: AgentState) -> dict[str, Any]:
+        """Show the plan with its timing; the user approves, edits or rejects it."""
+        current = ArrangementPlan.model_validate(state.get("plan"))
+        answer = interrupt(
+            {
+                "type": "plan",
+                "plan": current.model_dump(mode="json"),
+                "timing": [timing.model_dump() for timing in section_timing(current)],
+                "explanation": state.get("plan_explanation", ""),
+                "errors": list(state.get("plan_errors") or []),
+            }
+        )
+        action = answer.get("action") if isinstance(answer, dict) else None
+        if action not in PLAN_ACTIONS:
+            raise ValueError(f"Invalid plan action {action!r}; expected one of {', '.join(PLAN_ACTIONS)}")
+
+        if action == "approve":
+            return plan_approved(current.model_dump(mode="json"))
+        if action == "edit":
+            # The user's own edit: only the plan rules apply (style / length may change), no LLM call
+            edited, errors = validate_plan(answer.get("plan"))
+            if errors or edited is None:
+                return {"plan_errors": errors, "status": AWAITING_PLAN}
+            return plan_approved(edited.model_dump(mode="json"))
+
+        comment = str(answer.get("comment") or "").strip()
+        update: dict[str, Any] = {
+            "plan_messages": [HumanMessage(content=comment or prompts.PLAN_REJECT_WITHOUT_COMMENT)],
+            "plan_attempts": 0,
+            "plan_errors": [],
+            "last_error": None,
+            "status": "running",
+        }
+        if comment:  # The comment is also a user message
+            update["reply_language"] = _next_language(state, comment)
+        return update
 
     # ------------------------------------------------------------ nodes
 
@@ -410,6 +753,32 @@ def build_graph(
     def route_after_feedback(state: AgentState) -> str:
         return END if state.get("status") == "done" else "agent"
 
+    def route_start(state: AgentState) -> str:
+        # Checkpoints from before Step 29 have no mode: they are loop sessions
+        return "planner" if state.get("mode", "loop") == "arrange" else "agent"
+
+    def route_after_planner(state: AgentState) -> str:
+        message = _last_plan_ai_message(state)
+        if message is None or not message.tool_calls:
+            return "plan_retry"
+        if PLAN_TOOL_NAME in {call["name"] for call in message.tool_calls}:
+            return "plan_check"
+        if _plan_rounds(state.get("plan_messages") or []) > MAX_PLAN_TOOL_ROUNDS:
+            return "plan_retry"  # Answers the open calls and asks for submit_plan
+        return "plan_tools"
+
+    def route_after_plan_check(state: AgentState) -> str:
+        # Valid plan or template fallback: show it; otherwise a new planner round
+        return "plan_hitl" if state.get("status") == AWAITING_PLAN else "planner"
+
+    def route_after_plan_hitl(state: AgentState) -> str:
+        status = state.get("status")
+        if status == PLAN_APPROVED:
+            return END  # Commit 4: next_section builds the approved plan section by section
+        if status == AWAITING_PLAN:
+            return "plan_hitl"  # Invalid edit: show the plan again with the errors
+        return "planner"  # Reject
+
     # ------------------------------------------------------------ graph
 
     builder = StateGraph(AgentState)
@@ -421,8 +790,20 @@ def build_graph(
     builder.add_node("hitl", hitl)
     builder.add_node("play", play)
     builder.add_node("feedback", feedback)
+    builder.add_node("planner", planner)
+    builder.add_node("plan_tools", ToolNode(planner_tools, messages_key="plan_messages"))
+    builder.add_node("plan_retry", plan_retry)
+    builder.add_node("plan_check", plan_check)
+    builder.add_node("plan_hitl", plan_hitl)
 
-    builder.add_edge(START, "agent")
+    builder.add_conditional_edges(START, route_start, ["agent", "planner"])
+    builder.add_conditional_edges(
+        "planner", route_after_planner, ["plan_tools", "plan_check", "plan_retry"]
+    )
+    builder.add_edge("plan_tools", "planner")
+    builder.add_conditional_edges("plan_retry", route_after_plan_check, ["planner", "plan_hitl"])
+    builder.add_conditional_edges("plan_check", route_after_plan_check, ["planner", "plan_hitl"])
+    builder.add_conditional_edges("plan_hitl", route_after_plan_hitl, ["planner", "plan_hitl", END])
     builder.add_conditional_edges(
         "agent", route_after_agent, ["tools", "validate", "reply", "remind"]
     )
