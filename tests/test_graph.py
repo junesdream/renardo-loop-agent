@@ -90,9 +90,11 @@ class FakeRunner:
     def __init__(self) -> None:
         self.result = RunResult(ok=True, stdout="", stderr="")
         self.is_running = False
+        self.started = 0  # start() calls
         self.sent: list[str] = []
 
     def start(self) -> None:
+        self.started += 1
         self.is_running = True
 
     def send(self, code: str) -> RunResult:
@@ -390,8 +392,9 @@ def test_play_error_goes_back_to_agent(fake_runner: FakeRunner) -> None:
     assert "NameError" in str(error_messages[-1].content)
 
 
-def test_play_code_error_and_environment_error_both_count_as_errors(fake_runner: FakeRunner) -> None:
-    """'ERROR [code]: ...' (Renardo error) and 'ERROR: ...' (environment) both go back to the agent."""
+def test_code_error_goes_to_the_agent_but_environment_error_back_to_the_user(fake_runner: FakeRunner) -> None:
+    """'ERROR [code]: ...' (Renardo error) goes back to the agent and counts; 'ERROR: ...'
+    (environment) is shown on the same proposal: no retry, no attempt (Decision 36)."""
 
     def play_errors(call_index: int) -> list[str]:
         return [
@@ -414,9 +417,11 @@ def test_play_code_error_and_environment_error_both_count_as_errors(fake_runner:
     fake_runner.start = fail  # type: ignore[method-assign]
     result = resume(graph, config, {"decision": "play"})
 
-    assert interrupt_value(result)["type"] == "confirm"  # Back at the agent, not awaiting feedback
-    assert "ERROR: SuperCollider is not running." in play_errors(2)[-1]
-    assert graph.get_state(config).values["attempts"] == 2
+    payload = interrupt_value(result)
+    assert payload["type"] == "confirm"  # The same proposal again, with the error
+    assert payload["play_error"] == "ERROR: SuperCollider is not running."
+    assert len(model.received) == 2  # No new LLM call
+    assert graph.get_state(config).values["attempts"] == 1
 
 
 def test_play_error_three_times_fails(fake_runner: FakeRunner) -> None:
@@ -678,7 +683,7 @@ def scripted_variations(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """pick_variations returns ['v1a', 'v1b'], then ['v2a', 'v2b'], ...; returns the picks made."""
     picks: list[list[str]] = []
 
-    def pick(rng: Any = None) -> list[str]:
+    def pick(rng: Any = None, **kwargs: Any) -> list[str]:
         n = len(picks) + 1
         picks.append([f"v{n}a", f"v{n}b"])
         return picks[-1]
@@ -720,8 +725,10 @@ def test_real_directives_reach_the_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     graph, config, _ = start(model)
 
     directives = graph.get_state(config).values["variations"]
-    assert len(directives) in (2, 3)
-    assert all(d in variation.VARIATION_DIRECTIVES for d in directives)
+    # The first proposal also varies the kick: one KICK directive first
+    assert len(directives) in (3, 4)
+    assert directives[0] in variation.KICK_DIRECTIVES
+    assert all(d in variation.VARIATION_DIRECTIVES for d in directives[1:])
     [message] = variation_messages(model.received[0])
     assert all(d in message for d in directives)
 
@@ -902,7 +909,7 @@ def test_planner_reply_language_follows_the_user() -> None:
 
 
 def test_approve_stores_plan_and_starts_the_first_section() -> None:
-    model = ScriptedModel(responses=[submit_plan(), submit()])
+    model = ScriptedModel(responses=[submit_plan(), submit(SECTION_ONE)])  # Intro: kick + hihat
     graph, config, result = start_arrange(model)
     payload = interrupt_value(result)
     result = resume(graph, config, {"action": "approve"})
@@ -999,7 +1006,7 @@ def test_arrange_reject_without_comment_uses_default_text() -> None:
 
 
 def test_valid_edit_is_approved_without_planner_call() -> None:
-    model = ScriptedModel(responses=[submit_plan(), submit()])
+    model = ScriptedModel(responses=[submit_plan(), submit(SECTION_ONE)])  # Intro: kick + hihat
     graph, config, _ = start_arrange(model)
     edited = template_plan("hypnotic", 8).model_dump(mode="json")  # The user may change the length
     result = resume(graph, config, {"action": "edit", "plan": edited})
@@ -1140,6 +1147,13 @@ class RecordingMemory:
         self.calls.append("context_messages")
         return []
 
+    def recent_openings(self, style: str | None) -> list[dict[str, Any]]:
+        self.calls.append("recent_openings")
+        return []
+
+    def record_opening(self, code: str, style: str | None) -> None:
+        self.calls.append("record_opening")
+
 
 def test_arrangement_runs_all_sections_until_done() -> None:
     model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
@@ -1237,10 +1251,12 @@ def test_reject_after_play_preview_stays_in_the_same_section(fake_runner: FakeRu
 
 def test_play_error_in_a_section_goes_back_to_the_agent(fake_runner: FakeRunner) -> None:
     fake_runner.result = RunResult(ok=False, stdout="", stderr="NameError: boom")
-    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    # The fix is still section 1 (main: kick + hihat), so it keeps both players
+    fixed = SECTION_ONE.replace('"..-."', '"-.-."')
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(fixed)])
     graph, config, _ = start_sections(model)
     result = resume(graph, config, {"decision": "play"})
-    assert interrupt_value(result)["code"] == SECTION_TWO  # The agent's fix for the same section
+    assert interrupt_value(result)["code"] == fixed  # The agent's fix for the same section
     errors = [str(m.content) for m in model.received[2] if "Renardo reported an error" in str(m.content)]
     assert errors and "NameError: boom" in errors[-1]
     state = graph.get_state(config).values
@@ -1339,7 +1355,7 @@ def test_section_message_is_not_stored_and_replaces_memory_context() -> None:
 
 def test_free_section_message_overrides_four_on_the_floor() -> None:
     plan = plan_args("hypnotic", 3)
-    plan["sections"] = [{"name": "main", "bars": 96, "layers": ["kick"], "kick_rule": "free"}]
+    plan["sections"] = [{"name": "main", "bars": 96, "layers": ["kick", "hihat"], "kick_rule": "free"}]
     model = ScriptedModel(responses=[submit_plan(**plan), submit(HALF_TIME_KICK)])
     graph = build_graph(chat_model=model)
     config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
@@ -1428,7 +1444,9 @@ def test_arrangement_skips_duplicate_check_and_memory_writes() -> None:
     resume(graph, config, {"decision": "keep"})
     resume(graph, config, {"decision": "keep"})
     assert graph.get_state(config).values["status"] == ARRANGEMENT_DONE
-    assert memory.calls == []
+    # Only the opening of section 1 touches the memory (Decision 36 C); no duplicate check,
+    # no recent proposals, no memory context
+    assert memory.calls == ["recent_openings", "recent_openings", "record_opening"]
 
 
 def test_keep_hook_is_not_called_in_arrangement_mode() -> None:
@@ -1450,7 +1468,7 @@ def test_loop_mode_still_uses_the_duplicate_check_and_memory() -> None:
 def test_section_variations_follow_the_kick_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     rules: list[str] = []
 
-    def pick(rng: Any = None, kick_rule: str = "four_on_floor") -> list[str]:
+    def pick(rng: Any = None, kick_rule: str = "four_on_floor", **kwargs: Any) -> list[str]:
         rules.append(kick_rule)
         return [f"directive for {kick_rule}"]
 
@@ -1522,10 +1540,10 @@ def test_dropped_kick_in_the_next_section_is_inserted_at_the_top() -> None:
 
 
 def test_stopped_kick_in_the_next_section_is_restored() -> None:
-    stopped = 'k1.stop()\nh1 >> play("..-.", dur=1/4)'
+    stopped = 'k1.stop()\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
     model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(stopped)])
     _graph, _config, result = start_build_main(model)
-    assert interrupt_value(result)["code"] == f'{KICK_LINE}\nh1 >> play("..-.", dur=1/4)'
+    assert interrupt_value(result)["code"] == f'{KICK_LINE}\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
 
 
 def test_restored_kick_code_with_dangerous_content_is_still_blocked() -> None:
@@ -1552,12 +1570,14 @@ def test_identical_kick_line_passes_ast_normalized(main_code: str) -> None:
 
 
 def test_first_section_may_choose_any_kick() -> None:
-    model = ScriptedModel(responses=[build_main_plan(), section_submit(MAIN_CHANGED_KICK)])
+    # Section 1 is "build" (kick + hihat): a different kick, but no bass player
+    build_other_kick = 'k1 >> play("X...X...X...X...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(build_other_kick)])
     graph = build_graph(chat_model=model)
     config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
     graph.invoke(initial_arrange_state("hypnotic", 3), config)
     result = resume(graph, config, {"action": "approve"})
-    assert interrupt_value(result)["code"] == MAIN_CHANGED_KICK
+    assert interrupt_value(result)["code"] == build_other_kick
 
 
 @pytest.mark.parametrize("comment", ["make the kick harder please", "Die Bassdrum soll härter sein", "more bd"])
@@ -1585,8 +1605,10 @@ def test_comment_without_the_kick_keeps_the_kick_by_repair() -> None:
 
 
 def test_section_comments_are_cleared_for_the_next_section() -> None:
+    # Reject in section 1 ("build": kick + hihat): the new proposal is a build code too
+    harder_build = 'k1 >> play("X...X...X...X...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
     model = ScriptedModel(
-        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK), section_submit(MAIN_SAME_KICK)]
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(harder_build), section_submit(MAIN_SAME_KICK)]
     )
     graph = build_graph(chat_model=model)
     config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
@@ -1840,3 +1862,307 @@ def test_invalid_section_action_is_an_error() -> None:
     graph, config, _, _ = fail_first_section()
     with pytest.raises(ValueError, match="Invalid section action"):
         resume(graph, config, {"action": "skip"})
+
+
+# ---------------------------------------------------------------- Decision 36: kick after the breakdown
+
+BREAKDOWN_KICK = 'k1 >> play("x...x...x...x...", dur=1/4, lpf=900)'
+GROOVE_CODE = BREAKDOWN_KICK + '\nh1 >> play("..-.", dur=1/4)'
+BREAKDOWN_CODE = 'k1.stop()\nh1 >> play("-.-.", dur=1/4)'
+AFTER_BREAKDOWN_NEW_KICK = 'k1 >> play("V...V...V...V...", dur=1/4)\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+
+
+def groove_break_groove_plan() -> AIMessage:
+    """main (kick) - breakdown (no kick) - main (kick, bass): 96 bars = 3 min at 130 BPM."""
+    return submit_plan(
+        style="hypnotic",
+        bpm=130,
+        minutes=3,
+        explanation="Groove, break, groove.",
+        sections=[
+            {"name": "main", "bars": 48, "layers": ["kick", "hihat"]},
+            {"name": "breakdown", "bars": 16, "layers": ["hihat"], "kick_rule": "none"},
+            {"name": "main", "bars": 32, "layers": ["kick", "hihat", "bass"]},
+        ],
+    )
+
+
+def run_to_section_three(*section_three: AIMessage) -> tuple[Any, dict[str, Any], dict[str, Any], ScriptedModel]:
+    model = ScriptedModel(
+        responses=[groove_break_groove_plan(), section_submit(GROOVE_CODE), section_submit(BREAKDOWN_CODE), *section_three]
+    )
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    resume(graph, config, {"decision": "keep"})
+    return graph, config, resume(graph, config, {"decision": "keep"}), model
+
+
+def test_kick_after_the_breakdown_is_the_kick_before_it() -> None:
+    graph, config, result, _ = run_to_section_three(section_submit(AFTER_BREAKDOWN_NEW_KICK))
+    code = interrupt_value(result)["code"]
+    assert code.splitlines()[0] == BREAKDOWN_KICK  # From section 1, not the breakdown
+    assert graph.get_state(config).values["kick_restored"] is True
+
+
+def test_kick_after_the_breakdown_may_change_when_a_comment_asks() -> None:
+    graph, config, _, _ = run_to_section_three(
+        section_submit(AFTER_BREAKDOWN_NEW_KICK.replace("V...", "x...")), section_submit(AFTER_BREAKDOWN_NEW_KICK)
+    )
+    result = resume(graph, config, {"decision": "reject", "comment": "a harder kick after the break"})
+    assert interrupt_value(result)["code"] == AFTER_BREAKDOWN_NEW_KICK
+
+
+# ---------------------------------------------------------------- Decision 36: explanation after a kick repair
+
+
+@pytest.mark.parametrize(
+    ("explanation", "expected"),
+    [
+        ("I made the kick harder. Added a rolling bass.", f"Added a rolling bass. {KICK_RESTORED_TEXT}"),
+        ("Changed k1 to a V sample. The bass rolls.", f"The bass rolls. {KICK_RESTORED_TEXT}"),
+        ("New bass drum sound.", KICK_RESTORED_TEXT),
+        ("", KICK_RESTORED_TEXT),
+    ],
+)
+def test_kick_sentences_are_dropped_from_the_explanation(explanation: str, expected: str) -> None:
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), ai(call("submit_code", code=MAIN_CHANGED_KICK, explanation=explanation))]
+    )
+    _graph, _config, result = start_build_main(model)
+    assert interrupt_value(result)["explanation"] == expected
+
+
+# ---------------------------------------------------------------- Decision 36: plan layers
+
+
+def test_missing_plan_layer_is_a_retry() -> None:
+    kick_and_hats = KICK_LINE + '\nh1 >> play("..-.", dur=1/4)'  # Main also plans a bass
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(kick_and_hats), section_submit(MAIN_SAME_KICK)]
+    )
+    graph, config, result = start_build_main(model)
+    assert interrupt_value(result)["code"] == MAIN_SAME_KICK
+    assert "Section plan requires layer 'bass' (player b1) but it is missing." in tool_texts(model.received[3])
+    assert graph.get_state(config).values["attempts"] == 1
+
+
+def test_comment_allows_leaving_out_a_plan_layer() -> None:
+    kick_and_hats = KICK_LINE + '\nh1 >> play("..-.", dur=1/4)'
+    model = ScriptedModel(
+        responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK), section_submit(kick_and_hats)]
+    )
+    graph, config, _ = start_build_main(model)
+    result = resume(graph, config, {"decision": "reject", "comment": "no bass in this part please"})
+    assert interrupt_value(result)["code"] == kick_and_hats
+    assert graph.get_state(config).values["attempts"] == 0
+
+
+def test_unplanned_layer_is_a_retry() -> None:
+    with_synth = BUILD_CODE + "\ns1 >> pluck([0, 2], dur=1/2)"  # Build plans kick + hihat only
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(with_synth), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert interrupt_value(result)["code"] == BUILD_CODE
+    assert "Layer 'synth' (player s1) is not in this section's plan" in tool_texts(model.received[2])
+
+
+def test_comment_allows_an_unplanned_layer() -> None:
+    with_synth = BUILD_CODE + "\ns1 >> pluck([0, 2], dur=1/2)"
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(with_synth)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    result = resume(graph, config, {"decision": "reject", "comment": "add a little synth lead"})
+    assert interrupt_value(result)["code"] == with_synth
+
+
+def test_stop_lines_of_unplanned_layers_are_allowed() -> None:
+    with_stop = BUILD_CODE + "\nb1.stop()\ns1.stop()"
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(with_stop)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert interrupt_value(result)["code"] == with_stop
+
+
+def test_loop_mode_has_no_layer_check() -> None:
+    model = ScriptedModel(responses=[submit(GOOD_CODE + "\ns1 >> pluck([0, 2], dur=1/2)")])
+    _graph, _config, result = start(model)
+    assert interrupt_value(result)["type"] == "confirm"
+
+
+def test_section_message_names_the_player_of_each_layer() -> None:
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    assert "Layers in this section: kick (k1), hihat (h1)." in section_message(model.received[1])
+
+
+# ---------------------------------------------------------------- Decision 36: SuperCollider server down
+
+
+def test_server_down_sends_nothing_and_uses_no_attempt(fake_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent import sc_server
+
+    monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: False)
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    result = resume(graph, config, {"decision": "play"})
+    payload = interrupt_value(result)
+    assert payload["code"] == BUILD_CODE  # Same proposal
+    assert payload["play_error"] == f"ERROR: {sc_server.SERVER_NOT_RUNNING}"
+    assert payload["played"] is False
+    assert fake_runner.sent == []
+    assert fake_runner.started == 0
+    assert len(model.received) == 2  # Not sent to the LLM
+    assert graph.get_state(config).values["attempts"] == 0
+
+    monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: True)
+    result = resume(graph, config, {"decision": "play"})  # SuperCollider started: works now
+    assert interrupt_value(result)["played"] is True
+    assert "play_error" not in interrupt_value(result)
+    assert fake_runner.sent == [BUILD_CODE]
+
+
+def test_server_down_in_loop_mode_keeps_the_proposal(fake_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent import sc_server
+
+    monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: False)
+    model = ScriptedModel(responses=[submit()])
+    graph, config, _ = start(model)
+    result = resume(graph, config, {"decision": "play"})
+    assert interrupt_value(result)["type"] == "confirm"
+    assert sc_server.SERVER_NOT_RUNNING in interrupt_value(result)["play_error"]
+    assert fake_runner.sent == []
+    assert graph.get_state(config).values["attempts"] == 0
+
+
+# ---------------------------------------------------------------- Decision 36: variation from the first proposal
+
+
+def test_first_loop_proposal_varies_the_kick_until_the_first_keep(
+    fake_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(variation, "variation_rng", variation.variation_rng)  # Restored afterwards
+    variation.set_seed(3)
+    state = initial_state("Make a hypnotic techno loop")
+    assert state["variations"][0] in variation.KICK_DIRECTIVES
+    variation.set_seed(3)
+    assert initial_state("Make a hypnotic techno loop")["variations"] == state["variations"]  # Seeded
+
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE), submit(GOOD_CODE + "\nh1 >> play('-')")])
+    graph, config, _ = start(model)
+    resume(graph, config, {"decision": "reject", "comment": "other kick"})
+    assert graph.get_state(config).values["variations"][0] in variation.KICK_DIRECTIVES  # Not kept yet
+    resume(graph, config, {"decision": "keep"})
+    resume(graph, config, {"feedback": "Add hats please"})
+    later = graph.get_state(config).values["variations"]
+    assert graph.get_state(config).values["kick_fixed"] is True
+    assert not any(d in variation.KICK_DIRECTIVES for d in later)
+
+
+def test_section_one_varies_the_kick_and_later_sections_keep_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    picks: list[dict[str, Any]] = []
+
+    def pick(rng: Any = None, kick_rule: str = "four_on_floor", **kwargs: Any) -> list[str]:
+        picks.append({"kick_rule": kick_rule, **kwargs})
+        return ["directive"]
+
+    monkeypatch.setattr(variation, "pick_variations", pick)
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK)])
+    start_build_main(model)
+    assert picks[0] == {"kick_rule": "four_on_floor", "opening": True, "kick_fixed": False}
+    assert picks[1] == {"kick_rule": "four_on_floor", "opening": False, "kick_fixed": True}
+
+
+# ---------------------------------------------------------------- Decision 36: recent openings
+
+
+class OpeningsMemory(RecordingMemory):
+    """Memory double with stored openings and no duplicate check."""
+
+    def __init__(self, openings: list[dict[str, Any]] | None = None) -> None:
+        super().__init__()
+        self.openings = list(openings or [])
+        self.recorded: list[tuple[str, str | None]] = []
+        self.styles: list[str | None] = []
+
+    def is_recent_duplicate(self, code: str) -> bool:
+        return False
+
+    def recent_openings(self, style: str | None) -> list[dict[str, Any]]:
+        self.styles.append(style)
+        return list(self.openings)
+
+    def record_opening(self, code: str, style: str | None) -> None:
+        self.recorded.append((code, style))
+
+
+def test_first_loop_proposal_is_stored_as_opening() -> None:
+    memory = OpeningsMemory()
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE)])
+    graph, config, _ = start(model, memory=memory)
+    assert memory.recorded == [(GOOD_CODE, "raw")]  # Style from "Make a raw techno kick"
+    assert graph.get_state(config).values["opening_done"] is True
+    resume(graph, config, {"decision": "reject", "comment": "other"})
+    assert len(memory.recorded) == 1  # Only the first proposal is an opening
+
+
+def test_opening_gets_the_recent_openings_of_its_style() -> None:
+    memory = OpeningsMemory([{"style": "acid", "code": SECOND_CODE}])
+    model = ScriptedModel(responses=[submit()])
+    graph = build_graph(chat_model=model, memory=memory)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_state("Make an acid techno loop"), config)
+    assert memory.styles[0] == "acid"
+    texts = text_of(model.received[0])
+    assert "Recent openings in this style" in texts
+    assert SECOND_CODE in texts
+
+
+def test_too_similar_opening_gets_exactly_one_retry() -> None:
+    memory = OpeningsMemory([{"style": "hypnotic", "code": GOOD_CODE + "  # old"}])
+    model = ScriptedModel(responses=[submit(), submit()])
+    graph = build_graph(chat_model=model, memory=memory)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    result = graph.invoke(initial_state("Make a hypnotic techno loop"), config)
+    assert interrupt_value(result)["code"] == GOOD_CODE  # Accepted after the one retry
+    assert "too similar to a recent loop" in tool_texts(model.received[1])
+    state = graph.get_state(config).values
+    assert state["opening_retried"] is True
+    assert state["attempts"] == 1
+    assert len(model.received) == 2
+
+
+def test_later_proposals_have_no_openings_check() -> None:
+    memory = OpeningsMemory([{"style": "hypnotic", "code": SECOND_CODE}])
+    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE)])
+    graph, config, _ = start(model, memory=memory)
+    result = resume(graph, config, {"decision": "reject"})
+    assert interrupt_value(result)["code"] == SECOND_CODE
+    assert "Recent openings" not in text_of(model.received[1])
+
+
+def test_arrangement_openings_only_for_section_one() -> None:
+    memory = OpeningsMemory([{"style": "hypnotic", "code": "h1 >> play('-')"}])
+    model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE), section_submit(MAIN_SAME_KICK)])
+    graph = build_graph(chat_model=model, memory=memory)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    resume(graph, config, {"action": "approve"})
+    resume(graph, config, {"decision": "keep"})
+    assert "Recent openings" in text_of(model.received[1])  # Section 1
+    assert "Recent openings" not in text_of(model.received[2])  # Section 2: Decision 31
+    assert memory.recorded == [(BUILD_CODE, "hypnotic")]
+    assert "context_messages" not in memory.calls

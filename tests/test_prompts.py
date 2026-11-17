@@ -120,3 +120,18 @@ def test_planner_prompt_explains_the_application_messages() -> None:
     assert LANGUAGE_RULE in prompt
     assert LANGUAGE_INSTRUCTION_PREFIX in prompt
     assert PLAN_CONTEXT_PREFIX in prompt
+
+
+# ---------------------------------------------------------------- Decision 36
+
+
+def test_player_names_come_from_the_arrangement_convention() -> None:
+    from renardo_loop_agent.arrangement import player_names_text
+
+    assert f"Give each layer its own player name ({player_names_text()})" in SYSTEM_PROMPT
+    assert "k1 kick, h1 hats, c1 percussion, b1 bass, s1 synth, a1 pad, f1 fx" in SYSTEM_PROMPT
+
+
+def test_fx_rule_forbids_loop() -> None:
+    assert "Build fx layers with play() and sample characters" in SYSTEM_PROMPT
+    assert "never use loop()" in SYSTEM_PROMPT

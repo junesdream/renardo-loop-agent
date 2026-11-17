@@ -62,6 +62,8 @@ def init_state() -> None:
         "plan_editing": False,  # True while the plan editor is open
         "plan_draft": None,  # Rows the plan editor starts with
         "plan_edit_errors": [],  # Problems of the last edit, shown above the editor
+        "arr_notes": [],  # Hints shown once at the top (e.g. kick removed from a no-kick section)
+        "arr_error": None,  # Error of the last ▶ Play section (e.g. SuperCollider not running)
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -192,6 +194,18 @@ def rows_to_plan(plan: dict[str, Any], rows: Any) -> dict[str, Any]:
     return {"style": plan.get("style"), "bpm": plan.get("bpm"), "minutes": plan.get("minutes"), "sections": sections}
 
 
+def drop_kick_from_no_kick_sections(plan: dict[str, Any]) -> list[int]:
+    """kick_rule 'none' means no kick: remove 'kick' from those sections' layers (instead of a
+    plan error). Returns the 1-based numbers of the changed sections. check_plan stays strict."""
+    changed = []
+    for number, section in enumerate(plan.get("sections") or [], start=1):
+        layers = section.get("layers") or []
+        if section.get("kick_rule") == "none" and "kick" in layers:
+            section["layers"] = [layer for layer in layers if layer != "kick"]
+            changed.append(number)
+    return changed
+
+
 def plan_editor(plan: dict[str, Any], ui: AppHelpers) -> None:
     """Edit names, bars, layers and kick_rule; add or delete rows. Checked before it is sent."""
     st.caption(
@@ -215,11 +229,22 @@ def plan_editor(plan: dict[str, Any], ui: AppHelpers) -> None:
             ),
         },
     )
+    for note in st.session_state.arr_notes:
+        st.info(note)
     for error in st.session_state.plan_edit_errors:
         st.error(error)
     columns = st.columns(2)
     if columns[0].button("Apply plan", key="plan_apply", type="primary"):
         new_plan = rows_to_plan(plan, edited)
+        changed = drop_kick_from_no_kick_sections(new_plan)
+        st.session_state.arr_notes = (
+            [
+                (f"Removed 'kick' from the layers of section {', '.join(map(str, changed))}: "
+                "kick_rule 'none' means the section has no kick.")
+            ]
+            if changed
+            else []
+        )
         errors = agent.check_plan_edit(new_plan)
         if errors:
             st.session_state.plan_edit_errors = errors
@@ -285,8 +310,11 @@ def done_card(index: int, code: str, ui: AppHelpers) -> None:
     st.code(code, language="python", wrap_lines=True)
     if st.button("▶ Play section", key=f"play_section_{index}"):
         result = agent.play_section(st.session_state.session, index)
-        st.session_state.playing = not agent.is_error(result)
-        ui.notify(result)
+        failed = agent.is_error(result)
+        st.session_state.playing = not failed
+        st.session_state.arr_error = result if failed else None  # e.g. SuperCollider not running
+        if not failed:
+            ui.notify(result)
         st.rerun()
 
 
@@ -316,7 +344,9 @@ def current_card(index: int, payload: dict[str, Any] | None, progress: dict[str,
     if payload.get("explanation"):
         st.markdown(payload["explanation"])
     st.code(payload.get("code", ""), language="python", wrap_lines=True)
-    if payload.get("played"):
+    if payload.get("play_error"):
+        st.error(payload["play_error"])  # Not sent to the agent; fix it and press Play again
+    elif payload.get("played"):
         st.caption("▶ Playing this proposal.")
     comment = st.text_input(
         "Comment for Reject (optional)",
@@ -420,6 +450,12 @@ def render(settings: dict[str, Any], ui: AppHelpers) -> None:
     payload = st.session_state.payload
 
     chat_history()
+    if st.session_state.arr_error:
+        st.error(st.session_state.arr_error)
+    if not st.session_state.plan_editing:
+        for note in st.session_state.arr_notes:
+            st.info(note)
+        st.session_state.arr_notes = []
     if st.session_state.status == "failed":
         st.error(f"The agent stopped: {st.session_state.last_error or 'unknown error'}")
     if payload is not None and payload.get("type") == "plan":

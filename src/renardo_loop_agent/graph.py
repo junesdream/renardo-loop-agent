@@ -36,11 +36,16 @@ from renardo_loop_agent import llm, playback, prompts, variation
 from renardo_loop_agent.arrangement import (
     BAR_STEP,
     BAR_TOLERANCE,
+    LAYER_PLAYER_PREFIX,
     NO_KICK_SECTIONS,
     TEMPLATE_BAR_STEP,
     ArrangementPlan,
     bars_for_minutes,
     check_plan,
+    explanation_without_kick,
+    kick_source_index,
+    layer_errors,
+    layer_player,
     mentions_kick_in,
     needs_same_kick,
     restore_kick_line,
@@ -48,7 +53,7 @@ from renardo_loop_agent.arrangement import (
     stop_lines,
     template_plan,
 )
-from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.code_guard import check_code, kick_line
 from renardo_loop_agent.language import (
     COMMENT_MIN_WORDS,
     DEFAULT_LANGUAGE,
@@ -57,9 +62,12 @@ from renardo_loop_agent.language import (
     language_name,
 )
 from renardo_loop_agent.memory import context as memory_context
+from renardo_loop_agent.memory import loops
+from renardo_loop_agent.memory.openings import request_style, too_similar
 from renardo_loop_agent.sound_library import Style
 from renardo_loop_agent.tools import (
     get_tools,
+    is_code_error,
     is_error,
     kick_rule_from_state,
     validation_error_text,
@@ -148,6 +156,14 @@ class AgentState(TypedDict):
     section_comment: NotRequired[str | None]
     # True if validate put the previous section's kick line back into the proposal; default False
     kick_restored: NotRequired[bool]
+    # Loop mode: True after the first Keep; from then on the variations leave the kick alone.
+    # Missing (checkpoints from before Decision 36): True
+    kick_fixed: NotRequired[bool]
+    # False until the first proposal of a loop session / of section 1 passed validation (the
+    # "opening", Decision 36 C); missing: True. opening_retried: the one retry for an opening that
+    # is too similar to a recent one was used.
+    opening_done: NotRequired[bool]
+    opening_retried: NotRequired[bool]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -279,7 +295,11 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "status": "running",
         "reply": None,
         "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
-        "variations": variation.pick_variations(),
+        # The first proposal varies the kick too; it is fixed after the first Keep
+        "variations": variation.pick_variations(opening=True),
+        "kick_fixed": False,
+        "opening_done": False,
+        "opening_retried": False,
     }
 
 
@@ -318,6 +338,8 @@ def initial_arrange_state(
         "section_codes": [],
         "section_stops": [],
         "section_comments": [],
+        "opening_done": False,
+        "opening_retried": False,
         "plan_messages": [HumanMessage(content=text)],
         "plan_explanation": "",
         "plan_errors": [],
@@ -415,11 +437,30 @@ def is_arrange(state: AgentState) -> bool:
 
 
 def new_variations(state: AgentState) -> list[str]:
-    """Variation directives for a new proposal; in arrangement mode they follow the section's
-    kick_rule, in loop mode they are picked exactly as before."""
+    """Variation directives for a new proposal. The kick is varied too until it is fixed: in loop
+    mode until the first Keep, in arrangement mode only in section 1 (later sections keep the
+    kick). In arrangement mode the directives follow the section's kick_rule."""
     if not is_arrange(state):
-        return variation.pick_variations()
-    return variation.pick_variations(kick_rule=kick_rule_from_state(state))
+        fixed = bool(state.get("kick_fixed", True))
+        return variation.pick_variations(opening=not fixed, kick_fixed=fixed)
+    first = state.get("section_index", 0) == 0
+    return variation.pick_variations(kick_rule=kick_rule_from_state(state), opening=first, kick_fixed=not first)
+
+
+def is_opening(state: AgentState) -> bool:
+    """True while the first proposal of a loop session / of section 1 is being made."""
+    if state.get("opening_done", True):
+        return False
+    return not is_arrange(state) or state.get("section_index", 0) == 0
+
+
+def opening_style(state: AgentState) -> str | None:
+    """Style of the opening: the plan's in arrangement mode, else the style named in the first
+    user message (None: unknown, then the openings of all styles are used)."""
+    if is_arrange(state):
+        return str((state.get("plan") or {}).get("style") or "") or None
+    first = next((m for m in state.get("messages") or [] if isinstance(m, HumanMessage)), None)
+    return request_style(str(first.content)) if first is not None else None
 
 
 def _clock(seconds: float) -> str:
@@ -453,7 +494,9 @@ def section_context_message(state: AgentState) -> str:
         bars=section.bars,
         start=_clock(timing.start_s),
         end=_clock(timing.start_s + timing.duration_s),
-        layers=", ".join(section.layers),
+        layers=", ".join(
+            f"{layer} ({layer_player(layer)})" if layer in LAYER_PLAYER_PREFIX else layer for layer in section.layers
+        ),
         kick=prompts.SECTION_KICK_RULES[section.kick_rule],
         notes=section.notes or "-",
         previous=previous,
@@ -508,7 +551,20 @@ def kick_repair(state: AgentState, code: str) -> str | None:
         return None  # First section (or no previous code): nothing to keep
     if not needs_same_kick(plan.sections[index], index) or mentions_kick_in(section_comments_of(state)):
         return None
-    return restore_kick_line(codes[index - 1], code)
+    # The last section with a kick: after a breakdown the kick from before it comes back
+    source = kick_source_index(plan.sections, index)
+    if source is None or source >= len(codes):
+        return None
+    return restore_kick_line(codes[source], code)
+
+
+def section_layer_errors(state: AgentState, code: str) -> list[str]:
+    """Arrangement: the plan's layers of the current section against the players in `code`."""
+    plan = ArrangementPlan.model_validate(state.get("plan"))
+    index = state.get("section_index", 0)
+    if not 0 <= index < len(plan.sections):
+        return []
+    return layer_errors(code, list(plan.sections[index].layers), section_comments_of(state))
 
 
 def section_accepted(state: AgentState) -> dict[str, Any]:
@@ -741,6 +797,12 @@ def build_graph(
             transient = [HumanMessage(content=section_context_message(state))]
         else:
             transient = [HumanMessage(content=text) for text in mem.context_messages()]
+        # The opening (first proposal of a session / section 1, Decision 36 C) sees the last
+        # openings of its style, so it sounds different from them; later sections never do
+        if is_opening(state):
+            text = memory_context.openings_text(mem.recent_openings(opening_style(state)))
+            if text:
+                transient.append(HumanMessage(content=text))
         directives = state.get("variations") or []
         if directives:
             transient.append(HumanMessage(content=variation.variation_message(directives)))
@@ -765,9 +827,11 @@ def build_graph(
 
         # Invalid arguments (e.g. missing next_idea) come back as ERROR text, like other tools
         arrange = is_arrange(state)
+        opening = is_opening(state)
         args: SubmitCodeArgs | None = None
         error: str | None = None
         kick_restored = False
+        opening_retry = False
         try:
             args = (SectionCodeArgs if arrange else SubmitCodeArgs).model_validate(submit["args"])
         except ValidationError as exc:
@@ -783,9 +847,20 @@ def build_graph(
                     kick_restored = True
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
+            if error is None and arrange:
+                # Every planned layer needs its player, unplanned layers need a user comment
+                error = "\n".join(section_layer_errors(state, args.code)) or None
             # Sections may repeat each other (e.g. outro = intro): no repeat check there
             if error is None and not arrange and mem.is_recent_duplicate(args.code):
                 error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
+            if (
+                error is None
+                and opening
+                and not state.get("opening_retried", False)
+                and too_similar(args.code, mem.recent_openings(opening_style(state)))
+            ):
+                error = memory_context.TOO_SIMILAR_ERROR  # Exactly one retry, then accepted
+                opening_retry = True
 
         # Every tool call needs an answer, or the next LLM request is invalid
         tool_messages: list[ToolMessage] = []
@@ -802,7 +877,10 @@ def build_graph(
                 mem.record_proposal(args.code, state["messages"])
             explanation = args.explanation
             if kick_restored:
-                explanation = f"{explanation.rstrip()} {KICK_RESTORED_TEXT}".strip()
+                # Sentences about the LLM's own kick change no longer fit the restored kick
+                restored = kick_line(args.code)
+                player = restored.player if restored is not None else ""
+                explanation = explanation_without_kick(explanation, player, KICK_RESTORED_TEXT)
             messages: list[AnyMessage] = list(tool_messages)
             if kick_restored:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
@@ -819,11 +897,19 @@ def build_graph(
             }
             if arrange:
                 accepted["kick_restored"] = kick_restored
+            if opening:
+                style = opening_style(state)
+                if style is None:
+                    style = loops.loop_style(state["messages"])
+                mem.record_opening(args.code, style)
+                accepted["opening_done"] = True
             return accepted
 
         update: dict[str, Any] = {"messages": tool_messages, "last_error": error}
         if arrange:
             update["kick_restored"] = False
+        if opening_retry:
+            update["opening_retried"] = True
         return _failed_or(update, state.get("attempts", 0) + 1, "running", arrange)
 
     def reply(state: AgentState) -> dict[str, Any]:
@@ -865,8 +951,12 @@ def build_graph(
             "next_idea": state.get("next_idea", ""),
             "play_enabled": state.get("play_enabled", False),
         }
-        if is_arrange(state):  # True right after a play preview of this proposal
-            payload["played"] = state.get("decision") == "play"
+        # A play that failed in the environment (e.g. SuperCollider not running): shown, no retry
+        play_error = state.get("last_error") if state.get("decision") == "play" else None
+        if play_error:
+            payload["play_error"] = play_error
+        if is_arrange(state):  # True right after a successful play preview of this proposal
+            payload["played"] = state.get("decision") == "play" and not play_error
         answer = interrupt(payload)
         decision = answer.get("decision") if isinstance(answer, dict) else None
         if decision not in DECISIONS:
@@ -880,6 +970,7 @@ def build_graph(
             # Section accepted: store it and move on; no long-term memory in arrangement mode
             update.update(section_accepted(state))
         elif decision == "keep":
+            update["kick_fixed"] = True  # From now on the variations leave the kick alone
             # Long-term memory: the agent learns from loops the user liked. state["code"] is
             # only set after validation, so only safe code gets here. Never blocks Keep.
             thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
@@ -915,6 +1006,10 @@ def build_graph(
                 return {"last_error": None, "status": "awaiting_confirmation"}
             return {"last_error": None, "status": "awaiting_feedback"}
 
+        if not is_code_error(result):
+            # Environment problem (SuperCollider not running, runtime not ready, ...): the LLM
+            # cannot fix it, so no retry and no attempt; the user sees it on the proposal
+            return {"last_error": result, "status": "awaiting_confirmation"}
         update = {
             "messages": [HumanMessage(content=prompts.PLAY_ERROR_TEMPLATE.format(error=result))],
             "last_error": result,
@@ -1038,8 +1133,9 @@ def build_graph(
         return "feedback"  # copy and keep: no (second) play
 
     def route_after_play(state: AgentState) -> str:
-        # Arrangement: playing is a preview, the section is accepted with keep in hitl
-        return route_retry(state, "hitl" if is_arrange(state) else "feedback")
+        if state.get("status") == "awaiting_confirmation":
+            return "hitl"  # Arrangement preview, or an environment error shown on the proposal
+        return route_retry(state, "feedback")
 
     def route_after_next_section(state: AgentState) -> str:
         return END if state.get("status") == ARRANGEMENT_DONE else "agent"

@@ -33,6 +33,7 @@ from renardo_loop_agent.session import (
     plan_reject,
     retry_section,
     run_until_interrupt,
+    set_seed,
     shorten,  # noqa: F401  (re-exported for backwards compatibility)
     shutdown,
     start_arrangement,
@@ -63,6 +64,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=f"plan and build a whole track section by section (styles: {', '.join(STYLES)}; 3-10 minutes)",
     )
     parser.add_argument("--bpm", type=int, help="tempo for --arrange (default: the style's tempo)")
+    parser.add_argument("--seed", type=int, help="seed for the random choices (reproducible runs)")
     parser.add_argument("-v", "--verbose", action="store_true", help="show log messages")
     args = parser.parse_args(argv)
     if args.bpm is not None and args.arrange is None:
@@ -75,10 +77,36 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def ask(prompt: str) -> str:
-    """Ask until the user types something non-empty."""
+QUIT_KEY = "q"
+COMMENT_PROMPT = "Short comment (q = quit): "
+
+
+class QuitRequested(Exception):
+    """The user typed q at a prompt: stop (in an arrangement after offering the export)."""
+
+
+def read(prompt: str) -> str:
+    """One answer; exactly 'q' quits (raises QuitRequested)."""
+    answer = input(prompt).strip()
+    if answer.lower() == QUIT_KEY:
+        raise QuitRequested
+    return answer
+
+
+def choose(prompt: str, keys: Sequence[str]) -> str:
+    """Ask until the first letter is one of `keys`; q always quits."""
     while True:
-        answer = input(prompt).strip()
+        key = input(prompt).strip().lower()[:1]
+        if key == QUIT_KEY:
+            raise QuitRequested
+        if key in keys:
+            return key
+
+
+def ask(prompt: str) -> str:
+    """Ask until the user types something non-empty; q quits."""
+    while True:
+        answer = read(prompt)
         if answer:
             return answer
 
@@ -113,24 +141,24 @@ def answer_confirm(payload: dict[str, Any], arrange: bool = False) -> dict[str, 
         print()
         print(payload.get("code", ""))
         print()
+    if payload.get("play_error"):
+        print(f"  ✗ {payload['play_error']}")
     accept_key, accept = ("k", "keep") if arrange else ("c", "copy")
     choices = {accept_key: accept, "r": "reject"}
-    prompt = f"[{accept_key}]{accept[1:]} / [r]eject: "
+    prompt = f"[{accept_key}]{accept[1:]} / [r]eject / [q]uit: "
     if payload.get("play_enabled"):
         choices["p"] = "play"
         prompt = f"[p]lay / {prompt}"
 
-    while (key := input(prompt).strip().lower()[:1]) not in choices:
-        pass
-    decision = choices[key]
+    decision = choices[choose(prompt, list(choices))]
     if decision == "reject":
-        return confirm_value("reject", input("Short comment: "))
+        return confirm_value("reject", read(COMMENT_PROMPT))
     return confirm_value(decision)
 
 
 def answer_feedback() -> dict[str, Any]:
     """Return the resume value for the feedback interrupt."""
-    return feedback_value(ask("Feedback (or 'done'): "))
+    return feedback_value(ask("Feedback (or 'done', q = quit): "))
 
 
 def answer(payload: dict[str, Any]) -> dict[str, Any]:
@@ -187,35 +215,25 @@ def print_plan(payload: dict[str, Any]) -> None:
         print(f"  ✗ {error}")
 
 
-def answer_plan(payload: dict[str, Any]) -> Command | None:
-    """Show the plan; a = approve, r = reject with comment, q = quit (None). Edit is UI only."""
+def answer_plan(payload: dict[str, Any]) -> Command:
+    """Show the plan; a = approve, r = reject with comment, q = quit. Edit is UI only."""
     print_plan(payload)
-    while (key := input("\n[a]pprove / [r]eject / [q]uit: ").strip().lower()[:1]) not in ("a", "r", "q"):
-        pass
-    if key == "q":
-        return None
-    if key == "r":
-        return plan_reject(input("Short comment: "))
+    if choose("\n[a]pprove / [r]eject / [q]uit: ", ("a", "r")) == "r":
+        return plan_reject(read(COMMENT_PROMPT))
     return plan_approve()
 
 
-def answer_section_feedback() -> dict[str, Any] | None:
+def answer_section_feedback() -> dict[str, Any]:
     """Feedback prompt in an arrangement (after a reply without a proposal): any text, also
-    'done', is a comment for the current section; q quits (None)."""
-    text = ask("Feedback for this section (or 'q' to quit): ")
-    if text.lower() == "q":
-        return None
-    return {"feedback": text}
+    'done', is a comment for the current section; q quits."""
+    return {"feedback": ask("Feedback for this section (q = quit): ")}
 
 
-def answer_section_failed(payload: dict[str, Any]) -> Command | None:
-    """A section failed: show the error; r = retry (optional short comment), q = quit (None)."""
+def answer_section_failed(payload: dict[str, Any]) -> Command:
+    """A section failed: show the error; r = retry (optional short comment), q = quit."""
     print(f"\nSection {payload.get('section', '?')} failed: {payload.get('error') or 'unknown error'}")
-    while (key := input("[r]etry / [q]uit: ").strip().lower()[:1]) not in ("r", "q"):
-        pass
-    if key == "q":
-        return None
-    return retry_section(input("Short comment (optional): ").strip() or None)
+    choose("[r]etry / [q]uit: ", ("r",))
+    return retry_section(read("Short comment (optional, q = quit): ") or None)
 
 
 def section_header(current: dict[str, Any]) -> str:
@@ -249,33 +267,31 @@ def run_arrangement(session: Session, style: str, minutes: float, bpm: int | Non
     except ValidationError as exc:
         print(f"Invalid arrangement request: {exc.errors()[0]['msg']}", file=sys.stderr)
         return 2
-    while payload is not None:
-        graph_input: Any
-        if payload.get("type") == "plan":
-            graph_input = answer_plan(payload)
-            if graph_input is None:
-                print("\nArrangement cancelled.")
-                return 0
-        elif payload.get("type") == "confirm":
-            state = session.graph.get_state(session.config).values
-            progress = arrangement_progress(state)
-            if progress and progress["current"]:
-                print(f"\n=== {section_header(progress['current'])} ===")
-            graph_input = Command(resume=answer_confirm(payload, arrange=True))
-        elif payload.get("type") == SECTION_FAILED:
-            graph_input = answer_section_failed(payload)
-            if graph_input is None:
-                print("\nArrangement cancelled.")
-                return 0
-        elif payload.get("type") == "feedback":
-            feedback = answer_section_feedback()
-            if feedback is None:
-                print("\nArrangement cancelled.")
-                return 0
-            graph_input = Command(resume=feedback)
-        else:
-            graph_input = Command(resume=answer(payload))
-        _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+    try:
+        while payload is not None:
+            graph_input: Any
+            if payload.get("type") == "plan":
+                graph_input = answer_plan(payload)
+            elif payload.get("type") == "confirm":
+                state = session.graph.get_state(session.config).values
+                progress = arrangement_progress(state)
+                if progress and progress["current"]:
+                    print(f"\n=== {section_header(progress['current'])} ===")
+                graph_input = Command(resume=answer_confirm(payload, arrange=True))
+            elif payload.get("type") == SECTION_FAILED:
+                graph_input = answer_section_failed(payload)
+            elif payload.get("type") == "feedback":
+                graph_input = Command(resume=answer_section_feedback())
+            else:
+                graph_input = Command(resume=answer(payload))
+            _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+    except QuitRequested:
+        stop_playback()  # Silence first, the export prompt may wait
+        state = session.graph.get_state(session.config).values
+        if any(state.get("section_codes") or []):
+            offer_export(state)  # At least one section is done
+        print("\nArrangement cancelled.")
+        return 0
 
     state = session.graph.get_state(session.config).values
     progress = arrangement_progress(state)
@@ -310,6 +326,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.ERROR)
 
+    if args.seed is not None:
+        set_seed(args.seed)
     try:
         session = create_session(play_enabled=args.play, explanation=args.explanation)
     except LLMConfigError as exc:
@@ -320,12 +338,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.arrange is not None:
             style, minutes = args.arrange
             return run_arrangement(session, style, minutes, args.bpm, args.play)
-        graph_input: Any = initial_state(ask("What should we build? "), play_enabled=args.play)
-        while True:
-            _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
-            if payload is None:
-                break
-            graph_input = Command(resume=answer(payload))
+        try:
+            graph_input: Any = initial_state(ask("What should we build? (q = quit) "), play_enabled=args.play)
+            while True:
+                _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+                if payload is None:
+                    break
+                graph_input = Command(resume=answer(payload))
+        except QuitRequested:
+            stop_playback()
+            print("\nQuit.")
+            return 0
         state = final_state(session)
         print_result(state)
         return 0 if state.get("status") == "done" else 1

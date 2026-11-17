@@ -702,3 +702,29 @@ def test_kick_line_includes_method_chains_over_several_lines() -> None:
 @pytest.mark.parametrize("code", ['h1 >> play("-.-.")', "k1.stop()", "p1 >> pluck(["])
 def test_kick_line_is_none_without_kick_or_valid_code(code: str) -> None:
     assert kick_line(code) is None
+
+
+# ---------------------------------------------------------------- loop() (Decision 36)
+
+
+@pytest.mark.parametrize(
+    "code",
+    ['f1 >> loop("foxdot", dur=4)', "f1 >> loop", 'x = loop("drums")'],
+)
+def test_loop_player_is_blocked_with_a_clear_message(code: str) -> None:
+    result = check_code(code, kick_rule="free")
+    assert not result.ok
+    assert any("loop() plays audio files" in issue.message for issue in result.issues)
+    assert any("For fx use play() with sample characters" in issue.message for issue in result.issues)
+
+
+def test_pattern_loop_method_stays_allowed() -> None:
+    assert check_code('k1 >> play(P["x..."].loop(4), dur=1/4)').ok
+
+
+def test_no_kept_snippet_uses_loop() -> None:
+    results = json.loads((DATA_DIR / "audition_results.json").read_text(encoding="utf-8"))
+    kept = {sid for sid, entry in results.items() if entry.get("status") == "keep"}
+    lines = (DATA_DIR / "sound_library.jsonl").read_text(encoding="utf-8").splitlines()
+    snippets = [json.loads(line) for line in lines if line.strip()]
+    assert not [s["id"] for s in snippets if s["id"] in kept and "loop(" in s["code"].replace(".loop(", "")]

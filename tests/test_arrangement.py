@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -361,3 +362,100 @@ def test_needs_same_kick_only_after_the_first_section_with_kick_layer() -> None:
     assert not arrangement.needs_same_kick(kick, 0)
     assert not arrangement.needs_same_kick(no_layer, 1)
     assert not arrangement.needs_same_kick(free, 1)
+
+
+# ---------------------------------------------------------------- Decision 36: kick source, explanation, layers
+
+
+def sections(*rules: str) -> list[arrangement.Section]:
+    return [
+        arrangement.Section(name="main", bars=16, layers=["hihat"] if rule == "none" else ["kick"], kick_rule=rule)
+        for rule in rules
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rules", "index", "expected"),
+    [
+        (("four_on_floor", "four_on_floor"), 1, 0),
+        (("four_on_floor", "none", "four_on_floor"), 2, 0),  # Skips the breakdown
+        (("four_on_floor", "none", "none", "four_on_floor"), 3, 0),
+        (("none", "four_on_floor"), 1, None),
+        (("four_on_floor", "free", "none", "four_on_floor"), 3, 1),
+    ],
+)
+def test_kick_source_is_the_last_section_with_kick(rules: tuple[str, ...], index: int, expected: int | None) -> None:
+    assert arrangement.kick_source_index(sections(*rules), index) == expected
+
+
+NOTE = "Kick kept from the previous section."
+
+
+@pytest.mark.parametrize(
+    ("explanation", "expected"),
+    [
+        ("I made the kick punchier. Added hats.", f"Added hats. {NOTE}"),
+        ("Bass drum is darker now! Hats roll.", f"Hats roll. {NOTE}"),
+        ("k1 uses sample 3. h1 is new.", f"h1 is new. {NOTE}"),
+        ("Der Kick ist härter. Neue Hats.", f"Neue Hats. {NOTE}"),
+        ("킥을 바꿨어요. 베이스를 추가했어요.", f"베이스를 추가했어요. {NOTE}"),
+        ("キックを変えました。ベースを追加しました。", f"ベースを追加しました。 {NOTE}"),
+        ("New kick.", NOTE),
+        ("", NOTE),
+    ],
+)
+def test_explanation_without_kick(explanation: str, expected: str) -> None:
+    assert arrangement.explanation_without_kick(explanation, "k1", NOTE) == expected
+
+
+def test_player_prefix_convention_is_defined_once() -> None:
+    assert arrangement.LAYER_PLAYER_PREFIX == {
+        "kick": "k", "hihat": "h", "percussion": "c", "bass": "b", "synth": "s", "pad": "a", "fx": "f",
+    }
+    assert arrangement.player_names_text() == "k1 kick, h1 hats, c1 percussion, b1 bass, s1 synth, a1 pad, f1 fx"
+
+
+def test_prefix_convention_matches_the_library_snippets() -> None:
+    import re
+
+    lines = (Path(__file__).resolve().parents[1] / "data" / "sound_library.jsonl").read_text(encoding="utf-8").splitlines()
+    for snippet in (json.loads(line) for line in lines if line.strip()):
+        if snippet["instrument"] in arrangement.LAYER_PLAYER_PREFIX:
+            players = re.findall(r"\b([a-z][a-z0-9])\s*>>", snippet["code"])
+            assert players and all(p[0] == arrangement.LAYER_PLAYER_PREFIX[snippet["instrument"]] for p in players), snippet["id"]
+
+
+LAYER_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("-", dur=1/4)'
+
+
+def test_layer_errors_none_when_the_players_match() -> None:
+    assert arrangement.layer_errors(LAYER_CODE, ["kick", "hihat"], []) == []
+
+
+def test_layer_errors_missing_layer() -> None:
+    assert arrangement.layer_errors(LAYER_CODE, ["kick", "hihat", "bass"], []) == [
+        "Section plan requires layer 'bass' (player b1) but it is missing."
+    ]
+
+
+def test_layer_errors_missing_layer_allowed_by_comment() -> None:
+    assert arrangement.layer_errors(LAYER_CODE, ["kick", "hihat", "bass"], ["leave out the bassline"]) == []
+
+
+def test_layer_errors_stopped_player_does_not_count() -> None:
+    code = LAYER_CODE + "\nb1 >> bass([0])\nb1.stop()"
+    assert arrangement.layer_errors(code, ["kick", "hihat", "bass"], []) == [
+        "Section plan requires layer 'bass' (player b1) but it is missing."
+    ]
+
+
+def test_layer_errors_unplanned_layer_and_comment() -> None:
+    code = LAYER_CODE + "\na1 >> pads([0, 2], dur=8)"
+    [error] = arrangement.layer_errors(code, ["kick", "hihat"], [])
+    assert error.startswith("Layer 'pad' (player a1) is not in this section's plan")
+    assert arrangement.layer_errors(code, ["kick", "hihat"], ["add some warm pads"]) == []
+
+
+def test_layer_errors_allow_stop_lines_and_unknown_prefixes() -> None:
+    code = LAYER_CODE + "\nb1.stop()\nf1.stop()\nd1 >> play('o')"
+    assert arrangement.layer_errors(code, ["kick", "hihat"], []) == []

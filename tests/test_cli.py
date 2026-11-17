@@ -15,9 +15,19 @@ from helpers import (  # Shared scripted LLM and message helpers
     submit,
 )
 
+from renardo_loop_agent import cli, tools
 from renardo_loop_agent import session as session_mod
-from renardo_loop_agent import tools
-from renardo_loop_agent.cli import answer, answer_confirm, main, parse_args, shorten
+from renardo_loop_agent.cli import (
+    QuitRequested,
+    answer,
+    answer_confirm,
+    answer_plan,
+    answer_section_failed,
+    answer_section_feedback,
+    main,
+    parse_args,
+    shorten,
+)
 from renardo_loop_agent.renardo_runner import RunResult
 
 
@@ -156,7 +166,7 @@ def test_confirm_in_arrangement_offers_keep(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("builtins.input", fake_input)
     payload = {"type": "confirm", "code": HATS_ONLY, "explanation": "", "play_enabled": True}
     assert answer_confirm(payload, arrange=True) == {"decision": "keep"}
-    assert prompts[0] == "[p]lay / [k]eep / [r]eject: "
+    assert prompts[0] == "[p]lay / [k]eep / [r]eject / [q]uit: "
 
 
 def test_confirm_in_arrangement_hides_next_idea(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -230,8 +240,8 @@ def test_cli_arrange_play_is_a_preview_then_keep(
         tools.set_runner(None)
     out = capsys.readouterr().out
     assert runner.sent[0] == KICK_AND_HATS
-    # After play, the same section asks again: [p]lay / [k]eep / [r]eject
-    assert prompts[1:3] == ["[p]lay / [k]eep / [r]eject: ", "[p]lay / [k]eep / [r]eject: "]
+    # After play, the same section asks again: [p]lay / [k]eep / [r]eject / [q]uit
+    assert prompts[1:3] == ["[p]lay / [k]eep / [r]eject / [q]uit: "] * 2
     assert "Playing this section. Keep it, reject it or play it again." in out
     assert out.count("=== Section 1/2 – main") == 2
     assert len(model.received) == 3  # Plan, section 1, section 2: no LLM call for the preview
@@ -353,3 +363,106 @@ def test_cli_arrange_invalid_style(monkeypatch: pytest.MonkeyPatch, capsys: pyte
     assert main(["--arrange", "polka", "3"]) == 2
     assert "Invalid arrangement request" in capsys.readouterr().err
     assert model.received == []
+
+
+# ---------------------------------------------------------------- q = quit at every prompt (Decision 36)
+
+PLAN_PAYLOAD = {"type": "plan", "plan": {"style": "hypnotic", "minutes": 3, "bpm": 130, "sections": []}, "timing": []}
+
+
+@pytest.mark.parametrize(
+    ("ask_once", "lines"),
+    [
+        (lambda: answer({"type": "confirm", "code": "", "explanation": "", "play_enabled": True}), ["q"]),
+        (lambda: answer({"type": "confirm", "code": "", "explanation": "", "play_enabled": True}), ["r", "q"]),
+        (lambda: answer_confirm({"code": "", "play_enabled": True}, arrange=True), ["Q"]),
+        (lambda: answer({"type": "feedback"}), ["q"]),
+        (lambda: answer_plan(PLAN_PAYLOAD), ["q"]),
+        (lambda: answer_plan(PLAN_PAYLOAD), ["r", "q"]),
+        (lambda: answer_section_failed({"error": "boom", "section": 2}), ["q"]),
+        (lambda: answer_section_failed({"error": "boom", "section": 2}), ["r", "q"]),
+        (lambda: answer_section_feedback(), ["q"]),
+    ],
+)
+def test_q_quits_at_every_prompt(monkeypatch: pytest.MonkeyPatch, ask_once: Any, lines: list[str]) -> None:
+    feed(monkeypatch, *lines)
+    with pytest.raises(QuitRequested):
+        ask_once()
+
+
+def test_prompts_show_the_quit_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts: list[str] = []
+    answers = iter(["r", "darker"])
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    answer({"type": "confirm", "code": "", "explanation": "", "play_enabled": False})
+    assert prompts == ["[c]opy / [r]eject / [q]uit: ", "Short comment (q = quit): "]
+
+
+def test_confirm_shows_a_play_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    feed(monkeypatch, "k")
+    payload = {"code": "x", "play_enabled": True, "play_error": "ERROR: SuperCollider server is not running"}
+    answer_confirm(payload, arrange=True)
+    assert "✗ ERROR: SuperCollider server is not running" in capsys.readouterr().out
+
+
+def test_cli_loop_quit_stops_the_music(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    model = scripted_llm(monkeypatch, submit())
+    stops: list[str] = []
+    monkeypatch.setattr(cli, "stop_playback", lambda: stops.append("stop") or "OK: playback stopped.")
+    feed(monkeypatch, "Make a raw techno kick", "q")  # q at the code prompt
+    assert main(["--no-play"]) == 0
+    assert stops == ["stop"]
+    assert "Quit." in capsys.readouterr().out
+    assert len(model.received) == 1
+
+
+def test_cli_arrange_quit_offers_export_when_a_section_is_done(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
+    stops: list[str] = []
+    monkeypatch.setattr(cli, "stop_playback", lambda: stops.append("stop") or "OK: playback stopped.")
+    scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
+    prompts: list[str] = []
+    answers = iter(["a", "k", "q", "e"])  # Keep section 1, quit at section 2, export
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    out = capsys.readouterr().out
+    assert "\n[e]xport / [q]uit: " in prompts
+    assert "Arrangement cancelled." in out
+    assert stops == ["stop"]
+    exported = json.loads((tmp_path / "outputs" / "arrangements" / "hypnotic_3min_130bpm.json").read_text(encoding="utf-8"))
+    assert exported["complete"] is False
+    assert [s["status"] for s in exported["sections"]] == ["done", "current"]
+
+
+def test_cli_arrange_quit_before_any_section_skips_the_export(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS))
+    prompts: list[str] = []
+    answers = iter(["a", "q"])
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    assert "\n[e]xport / [q]uit: " not in prompts
+    assert "Arrangement cancelled." in capsys.readouterr().out
+
+
+def test_seed_option() -> None:
+    assert parse_args(["--seed", "7"]).seed == 7
+    assert parse_args([]).seed is None

@@ -213,3 +213,56 @@ def test_pick_uses_the_kick_rule_set(kick_rule: str, seed: int) -> None:
     assert picked[0] in sound
     assert picked[1] in rhythm
     assert all(p in effect for p in picked[2:])
+
+
+# ---------------------------------------------------------------- Decision 36: the kick in the first proposal
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_opening_adds_one_kick_directive_first(seed: int) -> None:
+    picked = pick_variations(random.Random(seed), opening=True)
+    assert picked[0] in variation.KICK_DIRECTIVES
+    assert sum(d in variation.KICK_DIRECTIVES for d in picked) == 1
+    assert picked[1] in SOUND_DIRECTIVES and picked[2] in RHYTHM_DIRECTIVES
+
+
+def test_kick_directives_cover_sample_filter_and_accents() -> None:
+    text = "\n".join(variation.KICK_DIRECTIVES)
+    for feature in ("sample=", "lpf", "hpf", "amp=["):
+        assert feature in text, feature
+    assert all("four-on-the-floor" in d for d in variation.KICK_DIRECTIVES)
+
+
+def test_kick_directive_examples_pass_the_kick_check() -> None:
+    from renardo_loop_agent.code_guard import check_code
+
+    for example in (
+        'k1 >> play("x...x...x...x...", dur=1/4, sample=3)',
+        'k1 >> play("x...x...x...x...", dur=1/4, lpf=900)',
+        'k1 >> play("x", dur=1, amp=[1, 0.8, 0.9, 0.8])',
+    ):
+        assert any(example in d for d in variation.KICK_DIRECTIVES)
+        assert check_code(example).ok
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_fixed_kick_never_touches_the_kick(seed: int) -> None:
+    picked = pick_variations(random.Random(seed), kick_fixed=True)
+    assert not any(d in variation.KICK_DIRECTIVES for d in picked)
+    for directive in picked:
+        assert variation.KICK_FIXED in directive or NOT_THE_KICK in directive or "other than the kick" in directive
+
+
+def test_no_kick_section_gets_no_kick_directive_even_as_opening() -> None:
+    for seed in SEEDS:
+        assert not any(
+            d in variation.KICK_DIRECTIVES for d in pick_variations(random.Random(seed), kick_rule="none", opening=True)
+        )
+
+
+def test_set_seed_makes_picks_reproducible(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(variation, "variation_rng", variation.variation_rng)  # Restored afterwards
+    variation.set_seed(11)
+    first = [pick_variations(opening=True) for _ in range(5)]
+    variation.set_seed(11)
+    assert [pick_variations(opening=True) for _ in range(5)] == first

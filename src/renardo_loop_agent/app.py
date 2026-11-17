@@ -53,6 +53,7 @@ def init_state() -> None:
         "mode_active": MODES[0],  # Mode of the open session; the radio differs right after a switch
         "pending_mode": None,  # Mode to select before the radio is drawn (after opening a session)
         "infos": [],  # Info events of the last agent run (e.g. kick restored), shown on the section card
+        "play_error": None,  # Error of the sidebar's Play again (e.g. SuperCollider not running)
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -395,7 +396,12 @@ def sidebar() -> dict[str, Any]:
             and not st.session_state.playing
             and st.button("Play again", key="play_again", width="stretch")
         ):
-            notify(play(code))
+            result = play(code)
+            if agent.is_error(result):  # e.g. SuperCollider not running: shown as an error
+                st.session_state.play_error = result
+            else:
+                st.session_state.play_error = None
+                notify(result)
             st.rerun()
 
         st.header("Track")
@@ -446,6 +452,8 @@ def code_card(payload: dict[str, Any]) -> None:
         st.code(payload.get("code", ""), language="python", wrap_lines=True)
         if preview_error:
             st.error(f"Preview failed: {preview['result']}")
+        elif payload.get("play_error"):
+            st.error(payload["play_error"])
 
         # A new key per preview attempt, so the box starts with the latest error text
         attempt = preview["attempt"] if preview is not None else 0
@@ -503,6 +511,8 @@ def main() -> None:
 
     if st.session_state.config_error:
         st.error(f"Cannot start the agent: {st.session_state.config_error}")
+    if st.session_state.play_error:
+        st.error(st.session_state.play_error)
 
     if st.session_state.mode_active == MODES[1]:
         helpers = ui_arrangement.AppHelpers(

@@ -17,6 +17,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from renardo_loop_agent import sc_server
 from renardo_loop_agent.code_guard import KickRule, check_code
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
@@ -462,6 +463,11 @@ def play_code_tool(
     if blocked:
         return blocked
     sent = "\n".join([*stops, code])
+
+    # Environment check before every play: without scsynth nothing would sound (and the runtime
+    # start would wait for SuperCollider). An 'ERROR: ' text, so it never goes to the LLM.
+    if not sc_server.server_running():
+        return f"{ERROR_PREFIX}{sc_server.SERVER_NOT_RUNNING}"
 
     runner = get_runner()
     if not runner.is_running:

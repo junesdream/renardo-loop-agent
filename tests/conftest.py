@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from renardo_loop_agent import sc_server
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.db import DB_ENV_VAR
 
@@ -35,3 +36,11 @@ def user_loop_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(loops, "DEFAULT_CHROMA_PATH", path)
     monkeypatch.setattr(loops, "default_embed", fake_embed)
     return path
+
+
+@pytest.fixture(autouse=True)
+def supercollider_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests play with fake runners: the SuperCollider server check says 'running' unless a
+    test patches sc_server.server_running itself (tests/test_sc_server.py keeps a reference to
+    the real function)."""
+    monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: True)

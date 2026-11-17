@@ -1051,3 +1051,43 @@ def test_opening_an_arrangement_session_switches_to_arrangement_mode(fake: FakeA
     assert at.radio(key="mode").value == "Arrangement"
     assert any("boom" in e.value for e in at.error)
     assert keyed(at, "retry_section_1_") is not None
+
+
+# ---------------------------------------------------------------- Decision 36: plan editor and play errors
+
+
+def test_plan_editor_removes_kick_from_a_no_kick_section(fake: FakeAgent) -> None:
+    at = at_section(fake, plan_payload(), {})
+    at.button(key="plan_edit").click().run()
+    draft = [
+        {"name": "main", "bars": 48, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor"},
+        {"name": "breakdown", "bars": 16, "layers": ["kick", "hihat"], "kick_rule": "none"},
+        {"name": "main", "bars": 32, "layers": ["kick", "bass"], "kick_rule": "four_on_floor"},
+    ]
+    at.session_state["plan_draft"] = draft
+    at.run()
+    fake.values = arrangement_values(0, [])
+    fake.queue({**CONFIRM, "code": SECTION_ONE, "played": False}, status="awaiting_confirmation")
+    at.button(key="plan_apply").click().run()
+    assert not at.exception
+    resume = last_resume(fake)
+    assert resume["action"] == "edit"
+    assert resume["plan"]["sections"][1]["layers"] == ["hihat"]  # No error, kick removed
+    assert any("Removed 'kick' from the layers of section 2" in info.value for info in at.info)
+    assert not at.error
+
+
+def test_section_card_shows_a_play_error(fake: FakeAgent) -> None:
+    error = "ERROR: SuperCollider server is not running – run Renardo.start; in SuperCollider and try again."
+    payload = {**CONFIRM, "code": SECTION_TWO, "played": False, "play_error": error}
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE]))
+    assert any(e.value == error for e in at.error)
+    assert keyed(at, "section_play_1_").label == "▶ Play"
+
+
+def test_play_section_error_is_shown(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    error = "ERROR: SuperCollider server is not running – run Renardo.start; in SuperCollider and try again."
+    monkeypatch.setattr(session_mod, "play_section", lambda session, index: error)
+    at = at_section(fake, {**CONFIRM, "code": SECTION_TWO, "played": False}, arrangement_values(1, [SECTION_ONE]))
+    at.button(key="play_section_0").click().run()
+    assert any(e.value == error for e in at.error)

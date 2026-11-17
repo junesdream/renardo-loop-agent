@@ -20,7 +20,7 @@ from typing import Any
 from langchain_core.messages import AnyMessage
 
 from renardo_loop_agent import prompts
-from renardo_loop_agent.memory import loops, recent
+from renardo_loop_agent.memory import loops, openings, recent
 from renardo_loop_agent.memory.taste import TasteProfile, compute_taste, describe
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,15 @@ logger = logging.getLogger(__name__)
 RECENT_IN_CONTEXT = 3
 MAX_CODE_CHARS_IN_CONTEXT = 1500  # Keeps the context short even for long loops
 DUPLICATE_ERROR = "This loop is identical to a recent one. Apply the variation directives."
+TOO_SIMILAR_ERROR = (
+    "This opening is too similar to a recent loop. Make it audibly different: use other "
+    "snippets, other sample numbers and other rhythms."
+)
+OPENINGS_INTRO = (
+    "Recent openings in this style (first proposals of earlier sessions). Your first proposal "
+    "must sound clearly different from all of them: use other snippets, other sample numbers "
+    "and other rhythms:"
+)
 
 RECENT_INTRO = (
     "Recent loops (do not repeat them). Your new code must differ from all of these; the current "
@@ -52,6 +61,17 @@ def recent_text(entries: list[dict[str, Any]]) -> str | None:
         for i, e in enumerate(entries, 1)
     ]
     return f"{prompts.MEMORY_CONTEXT_PREFIX} {RECENT_INTRO}\n\n" + "\n\n".join(blocks)
+
+
+def openings_text(entries: list[dict[str, Any]]) -> str | None:
+    """The 'Recent openings' message, or None if there are none."""
+    if not entries:
+        return None
+    blocks = [
+        _code_block(i, str(e.get("style") or openings.UNKNOWN_STYLE), str(e.get("code", "")))
+        for i, e in enumerate(entries, 1)
+    ]
+    return f"{prompts.MEMORY_CONTEXT_PREFIX} {OPENINGS_INTRO}\n\n" + "\n\n".join(blocks)
 
 
 def taste_text(profile: TasteProfile) -> str | None:
@@ -105,6 +125,25 @@ class LongTermMemory:
             logger.warning("Could not read recent proposals, skipping the repeat check", exc_info=True)
             return False
 
+    def recent_openings(self, style: str | None) -> list[dict[str, Any]]:
+        """The last openings of `style` (all styles if None), newest first; [] if unreadable."""
+        if not self.enabled:
+            return []
+        try:
+            return openings.list_openings(style, openings.OPENINGS_IN_CONTEXT, db_path=self.db_path)
+        except Exception:
+            logger.warning("Could not read recent openings", exc_info=True)
+            return []
+
+    def record_opening(self, code: str, style: str | None) -> None:
+        """Store the first proposal of a session / of section 1 (never raises)."""
+        if not self.enabled:
+            return
+        try:
+            openings.add(code, style, db_path=self.db_path)
+        except Exception:
+            logger.warning("Could not record the opening in long-term memory", exc_info=True)
+
     def context_messages(self) -> list[str]:
         """Memory texts for the next LLM call: recent loops, then taste + examples (if any)."""
         if not self.enabled:
@@ -129,11 +168,14 @@ def default_memory() -> LongTermMemory:
 
 
 def clear_memory(db_path: str | Path | None = None, chroma_path: Path | None = None) -> tuple[int, int]:
-    """Delete kept loops (store + 'user_loops' Chroma collection) and recent proposals.
-
-    Sessions and their checkpoints stay. Returns (kept loops deleted, recent proposals deleted).
+    """Delete kept loops (store + 'user_loops' Chroma collection), recent proposals and recent
+    openings. Sessions and their checkpoints stay. Returns (kept loops deleted, recent proposals
+    deleted); openings are counted in the log only.
     """
     kept = loops.clear_kept_loops(db_path=db_path, chroma_path=chroma_path)
     proposals = recent.clear(db_path=db_path)
-    logger.info("Cleared long-term memory: %d kept loops, %d recent proposals", kept, proposals)
+    opened = openings.clear(db_path=db_path)
+    logger.info(
+        "Cleared long-term memory: %d kept loops, %d recent proposals, %d openings", kept, proposals, opened
+    )
     return kept, proposals

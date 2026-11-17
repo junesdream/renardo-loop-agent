@@ -49,6 +49,17 @@ BLOCKED_CALLS = {
     "memoryview",
 }
 
+# Players that stream audio files from disk instead of the sample characters (Decision 36):
+# loop("file") reads any audio file. Blocked as a name only, so the Pattern method
+# P[...].loop(n) stays allowed.
+BLOCKED_PLAYERS: dict[str, str] = {
+    "loop": (
+        "Name 'loop' is not allowed: loop() plays audio files. For fx use play() with sample "
+        'characters (e.g. play("#") crash, play("/") reverse sounds, play("%") noise bursts) '
+        "or a synth."
+    ),
+}
+
 # Modules and objects that give access to the system
 BLOCKED_NAMES = {
     "os",
@@ -477,7 +488,9 @@ class _SecurityVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id in BLOCKED_NAMES:
+        if node.id in BLOCKED_PLAYERS:
+            self._add(node, BLOCKED_PLAYERS[node.id])
+        elif node.id in BLOCKED_NAMES:
             self._add(node, f"Name '{node.id}' is not allowed")
         elif node.id.startswith("_"):
             self._add(node, f"Names starting with '_' are not allowed: {node.id}")

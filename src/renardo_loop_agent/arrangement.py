@@ -277,6 +277,117 @@ def restore_kick_line(previous_code: str, code: str) -> str | None:
     return "\n".join(result)
 
 
+def kick_source_index(sections: list[Section], index: int) -> int | None:
+    """Index of the section whose kick the section at `index` keeps: the last earlier section
+    that has a kick (kick_rule not 'none'), so the kick before a breakdown comes back after it.
+    None if there is none."""
+    for earlier in range(index - 1, -1, -1):
+        if sections[earlier].kick_rule != "none":
+            return earlier
+    return None
+
+
+# Words that refer to the kick in an explanation (also in Korean and Japanese replies)
+_KICK_SENTENCE_RE = re.compile(
+    r"\b(kicks?|kick ?drums?|bass ?drums?|bassdrums?)\b|킥|キック", re.IGNORECASE
+)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
+
+
+def explanation_without_kick(explanation: str, kick_player: str, note: str) -> str:
+    """After a kick repair: drop the sentences that talk about the kick (kick, bass drum, the
+    kick player name, 킥, キック), then append `note`. Only the note if nothing is left."""
+    player_re = re.compile(rf"\b{re.escape(kick_player)}\b") if kick_player else None
+    sentences = [part.strip() for part in _SENTENCE_END_RE.split(explanation.strip()) if part.strip()]
+    kept = [
+        sentence
+        for sentence in sentences
+        if not _KICK_SENTENCE_RE.search(sentence) and not (player_re and player_re.search(sentence))
+    ]
+    return " ".join([*kept, note]).strip()
+
+
+# ---------------------------------------------------------------- layers and players
+
+# Player name prefix per layer (Decision 36): the convention of the system prompt and of every
+# library snippet (k1 kick, h1 hats, c1 percussion, b1 bass, s1 synth, a1 pad, f1 fx). The single
+# place for it: the prompt text and the plan layer check are built from it.
+LAYER_PLAYER_PREFIX: dict[str, str] = {
+    "kick": "k",
+    "hihat": "h",
+    "percussion": "c",
+    "bass": "b",
+    "synth": "s",
+    "pad": "a",
+    "fx": "f",
+}
+LAYER_LABELS = {"hihat": "hats"}  # How the prompt names a layer, if not its own name
+PREFIX_LAYER = {prefix: layer for layer, prefix in LAYER_PLAYER_PREFIX.items()}
+
+# Words in a user comment that refer to a layer (English; the kick words also cover German)
+LAYER_WORDS: dict[str, str] = {
+    "kick": KICK_WORDS_RE.pattern,
+    "hihat": r"\b(hi-?hats?|hats?|hh|ride|cymbals?)\b",
+    "percussion": r"\b(percussion|perc|snares?|claps?|rims?|rimshots?|shakers?|toms?)\b",
+    "bass": r"\b(bass|bassline|sub)\b",
+    "synth": r"\b(synths?|leads?|stabs?|arps?|arpeggios?|melody)\b",
+    "pad": r"\b(pads?|chords?|strings?)\b",
+    "fx": r"\b(fx|effects?|sweeps?|risers?|noise)\b",
+}
+
+
+def player_names_text() -> str:
+    """'k1 kick, h1 hats, c1 percussion, b1 bass, s1 synth, a1 pad, f1 fx' for the prompt."""
+    return ", ".join(f"{prefix}1 {LAYER_LABELS.get(layer, layer)}" for layer, prefix in LAYER_PLAYER_PREFIX.items())
+
+
+def layer_player(layer: str) -> str:
+    """The usual player name of a layer, e.g. 'b1' for bass."""
+    return f"{LAYER_PLAYER_PREFIX[layer]}1"
+
+
+def mentions_layer(layer: str, comments: list[str]) -> bool:
+    """True if one of the user's comments talks about `layer`."""
+    pattern = LAYER_WORDS.get(layer)
+    return bool(pattern) and any(re.search(pattern, c, re.IGNORECASE) for c in comments)
+
+
+def active_players(code: str) -> list[str]:
+    """Players the code sets (`p1 >> ...`) and does not stop; [] if the code does not parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    stopped = _stopped_players(tree)
+    return [name for name in _player_names(tree) if name not in stopped]
+
+
+def layer_errors(code: str, layers: list[str], comments: list[str]) -> list[str]:
+    """The section plan against the code's players (player prefix = layer, see
+    LAYER_PLAYER_PREFIX). Every planned layer needs an active player, and a player of a layer
+    that is not planned is not allowed; a user comment that names the layer allows both. Stop
+    calls are always allowed, players with other prefixes are not judged."""
+    players = active_players(code)
+    prefixes = {name[0] for name in players}
+    errors: list[str] = []
+    for layer in layers:
+        prefix = LAYER_PLAYER_PREFIX.get(layer)
+        if prefix is None or prefix in prefixes or mentions_layer(layer, comments):
+            continue
+        errors.append(
+            f"Section plan requires layer '{layer}' (player {layer_player(layer)}) but it is missing."
+        )
+    for name in players:
+        layer = PREFIX_LAYER.get(name[0])
+        if layer is None or layer in layers or mentions_layer(layer, comments):
+            continue
+        errors.append(
+            f"Layer '{layer}' (player {name}) is not in this section's plan "
+            f"(layers: {', '.join(layers)}). Remove it, or stop it with {name}.stop()."
+        )
+    return errors
+
+
 # ---------------------------------------------------------------- templates
 
 

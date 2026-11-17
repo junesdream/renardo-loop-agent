@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import sqlite3
 import uuid
 from collections.abc import Callable, Sequence
@@ -17,7 +18,8 @@ from typing import Any, Literal
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from renardo_loop_agent import llm, playback, prompts
+from renardo_loop_agent import llm, playback, prompts, variation
+from renardo_loop_agent import tools as tools_module
 from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
 from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.graph import (
@@ -152,6 +154,13 @@ def create_session(
         session_index.create(thread_id, db_path=db_path)
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
     return Session(graph=graph, config=config, db_path=Path(db_path) if db_path is not None else None)
+
+
+def set_seed(seed: int | None) -> None:
+    """Make the randomness reproducible (tests, evaluation): the variation picks and the sample
+    of search_sounds hits ('3 of the top 6'). None = fresh randomness."""
+    variation.set_seed(seed)
+    tools_module.sound_rng = random.Random(seed)
 
 
 def start_input(text: str, play_enabled: bool = True) -> dict[str, Any]:

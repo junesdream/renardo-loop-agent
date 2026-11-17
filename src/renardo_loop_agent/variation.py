@@ -130,24 +130,71 @@ DIRECTIVES_BY_KICK_RULE: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple
     "none": (SOUND_DIRECTIVES_NO_KICK, RHYTHM_DIRECTIVES_NO_KICK, EFFECT_DIRECTIVES_NO_KICK),
 }
 
+# ---------------------------------------------------------------- the kick (Decision 36, variety A)
+# The first proposal of a loop session (until the first Keep) and section 1 of an arrangement
+# also vary the kick: its sample, its filter or its amp accents. Four-on-the-floor stays (the
+# guard checks it). Afterwards the kick is fixed: loop mode after the first Keep, arrangement
+# sections from section 2 (the kick repair keeps it anyway).
+
+KICK_DIRECTIVES: tuple[str, ...] = (
+    ("Give the kick another sound: pick another sample with sample=N (N between 0 and 4) or "
+    "another kick character (x, X, V, v), e.g. "
+    'k1 >> play("x...x...x...x...", dur=1/4, sample=3). Keep one hit on every beat '
+    "(four-on-the-floor)."),
+    ("Shape the kick with a filter: an lpf between 600 and 2500 or an hpf between 30 and 60, e.g. "
+    'k1 >> play("x...x...x...x...", dur=1/4, lpf=900). Keep one hit on every beat '
+    "(four-on-the-floor)."),
+    ("Give the kick amp accents, one hit per beat, e.g. "
+    'k1 >> play("x", dur=1, amp=[1, 0.8, 0.9, 0.8]). Keep it four-on-the-floor and keep amp '
+    "between 0.5 and 1."),
+)
+
+# After the kick is fixed: the four-on-the-floor directives without any change to the kick
+KICK_FIXED = "The kick is fixed now: do not change the kick player at all; apply this to another player."
+SOUND_DIRECTIVES_FIXED_KICK: tuple[str, ...] = (
+    ("Use the sample=N keyword (N between 1 and 4) on one hi-hat or percussion player to pick "
+    f'another variant of its sound, e.g. h1 >> play("-.-.", dur=1/4, sample=2). {KICK_FIXED}'),
+    ("Use a different snare, clap or hi-hat character than the snippet (o snare, O heavy snare, "
+    "u soft snare, * clap, - closed hat, = open hat), but only a character that appears in the "
+    f"snippets or docs. {KICK_FIXED}"),
+)
+EFFECT_DIRECTIVES_FIXED_KICK = _with_note(EFFECT_DIRECTIVES, KICK_STEADY, KICK_FIXED)
+
 EFFECT_CHANCE = 0.5  # Probability of adding one EFFECT directive
 
 # Module-level RNG; tests replace it with a seeded random.Random for deterministic results
 variation_rng: random.Random = random.Random()
 
 
-def pick_variations(rng: random.Random | None = None, kick_rule: KickRule = "four_on_floor") -> list[str]:
+def pick_variations(
+    rng: random.Random | None = None,
+    kick_rule: KickRule = "four_on_floor",
+    *,
+    opening: bool = False,
+    kick_fixed: bool = False,
+) -> list[str]:
     """Always 1 SOUND + 1 RHYTHM directive, plus 1 EFFECT directive with EFFECT_CHANCE.
 
     kick_rule picks the directive set (see DIRECTIVES_BY_KICK_RULE); the default is the loop
-    mode's four-on-the-floor set. Uses the module-level variation_rng unless an rng is given.
+    mode's four-on-the-floor set. opening=True adds one KICK directive first (not for a section
+    without kick). kick_fixed=True uses the four-on-the-floor set without kick changes. Uses the
+    module-level variation_rng unless an rng is given (set_seed() makes it reproducible).
     """
     rng = rng or variation_rng
     sound, rhythm, effect = DIRECTIVES_BY_KICK_RULE[kick_rule]
-    picked = [rng.choice(sound), rng.choice(rhythm)]
+    if kick_fixed and kick_rule == "four_on_floor":
+        sound, effect = SOUND_DIRECTIVES_FIXED_KICK, EFFECT_DIRECTIVES_FIXED_KICK
+    picked = [rng.choice(KICK_DIRECTIVES)] if opening and kick_rule != "none" and not kick_fixed else []
+    picked += [rng.choice(sound), rng.choice(rhythm)]
     if rng.random() < EFFECT_CHANCE:
         picked.append(rng.choice(effect))
     return picked
+
+
+def set_seed(seed: int | None) -> None:
+    """Reproducible variation picks (tests, evaluation); None = fresh randomness."""
+    global variation_rng
+    variation_rng = random.Random(seed)
 
 
 def variation_message(directives: list[str]) -> str:

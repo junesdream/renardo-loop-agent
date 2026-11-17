@@ -732,3 +732,17 @@ def test_parallel_play_section_and_stop_playback_keep_a_consistent_state(monkeyp
     expected = "" if last == "STOP" else next(code for code in (S1, S2, S3) if last.endswith(code))
     assert last_played_code() == expected
     session_mod.stop_playback()
+
+
+# ---------------------------------------------------------------- Decision 36: seed
+
+
+def test_set_seed_makes_variations_and_sound_sampling_reproducible(monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent import tools, variation
+
+    monkeypatch.setattr(variation, "variation_rng", variation.variation_rng)  # Restored afterwards
+    monkeypatch.setattr(tools, "sound_rng", tools.sound_rng)
+    session_mod.set_seed(42)
+    first = (variation.pick_variations(opening=True), tools.sound_rng.random())
+    session_mod.set_seed(42)
+    assert (variation.pick_variations(opening=True), tools.sound_rng.random()) == first

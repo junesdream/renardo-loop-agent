@@ -190,3 +190,49 @@ def test_normalize_style_aliases(value: str, expected: str) -> None:
 def test_normalize_style_unknown_raises() -> None:
     with pytest.raises(ValueError, match="unknown style 'polka'. Allowed: hypnotic, raw"):
         normalize_style("polka")
+
+
+# ---------------------------------------------------------------- the real library (Decision 35 B)
+
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+LIBRARY = DATA_DIR / "sound_library.jsonl"
+AUDITION = DATA_DIR / "audition_results.json"
+
+
+def test_real_library_loads_with_unique_ids() -> None:
+    """load_library validates every snippet (also check_code) and rejects duplicate ids."""
+    snippets = load_library(LIBRARY)
+    lines = [line for line in LIBRARY.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(snippets) == len(lines)
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_every_style_has_several_kicks_and_hats(style: str) -> None:
+    snippets = [s for s in load_library(LIBRARY) if s.style == style]
+    assert len([s for s in snippets if s.instrument == "kick"]) >= 5
+    assert len([s for s in snippets if s.instrument == "hihat"]) >= 4
+
+
+@pytest.mark.parametrize("instrument", ["kick", "hihat"])
+def test_kick_and_hat_ids_are_numbered_without_gaps(instrument: str) -> None:
+    for style in STYLES:
+        numbers = sorted(
+            int(s.id.rsplit("_", 1)[1])
+            for s in load_library(LIBRARY)
+            if s.style == style and s.instrument == instrument
+        )
+        assert numbers == list(range(1, len(numbers) + 1)), (style, instrument, numbers)
+
+
+def test_unrated_snippets_are_not_indexed() -> None:
+    """Only snippets with audition status 'keep' go into the RAG index; new, not yet auditioned
+    snippets stay out until they are rated."""
+    from renardo_loop_agent.rag.indexer import load_kept_snippets
+
+    results = json.loads(AUDITION.read_text(encoding="utf-8"))
+    library = load_library(LIBRARY)
+    kept = load_kept_snippets(LIBRARY, AUDITION)
+    unrated = [s.id for s in library if s.id not in results]
+    assert {s.id for s in kept} == {s.id for s in library if results.get(s.id, {}).get("status") == "keep"}
+    assert not {s.id for s in kept} & set(unrated)
+    assert len(kept) <= len(library)
