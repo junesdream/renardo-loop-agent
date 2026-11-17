@@ -2,8 +2,8 @@
 
 Two modes, chosen at START by state["mode"]:
 - loop: agent -> tools / validate -> hitl -> play -> feedback (one loop, improved by feedback).
-- arrange (plan-and-execute): planner -> plan_check -> plan_hitl; the approved plan is built
-  section by section later (Step 29, commit 4).
+- arrange (plan-and-execute): planner -> plan_check -> plan_hitl, then next_section builds
+  the approved plan section by section with the same agent -> validate -> hitl loop.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from renardo_loop_agent.arrangement import (
     bars_for_minutes,
     check_plan,
     section_timing,
+    stop_lines,
     template_plan,
 )
 from renardo_loop_agent.code_guard import check_code
@@ -57,6 +58,7 @@ from renardo_loop_agent.tools import (
     TOOL_REGISTRY,
     get_tools,
     is_error,
+    kick_rule_from_state,
     validation_error_text,
 )
 
@@ -82,6 +84,7 @@ PLAN_ACTIONS = ("approve", "edit", "reject")
 PLAN_OK_TEXT = "Plan passed the check. Waiting for the user's decision."
 PLAN_APPROVED = "plan_approved"
 AWAITING_PLAN = "awaiting_plan"
+ARRANGEMENT_DONE = "arrangement_done"
 
 Status = Literal[
     "running",
@@ -89,6 +92,7 @@ Status = Literal[
     "awaiting_feedback",
     "awaiting_plan",
     "plan_approved",
+    "arrangement_done",
     "done",
     "failed",
 ]
@@ -124,6 +128,9 @@ class AgentState(TypedDict):
     plan_messages: NotRequired[Annotated[list[AnyMessage], add_messages]]
     plan_explanation: NotRequired[str]  # submit_plan.explanation or the fallback text; default ""
     plan_errors: NotRequired[list[str]]  # Problems of an invalid user edit; default []
+    # Per section: the stop lines (e.g. "k1.stop()") for players of the previous section that the
+    # accepted code no longer sets; default []
+    section_stops: NotRequired[list[list[str]]]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -280,6 +287,7 @@ def initial_arrange_state(
         "plan_attempts": 0,
         "section_index": 0,
         "section_codes": [],
+        "section_stops": [],
         "plan_messages": [HumanMessage(content=text)],
         "plan_explanation": "",
         "plan_errors": [],
@@ -369,6 +377,67 @@ def _last_plan_ai_message(state: AgentState) -> AIMessage | None:
     if messages and isinstance(messages[-1], AIMessage):
         return messages[-1]
     return None
+
+
+def is_arrange(state: AgentState) -> bool:
+    """True in arrangement mode; checkpoints without a mode are loop sessions."""
+    return state.get("mode", "loop") == "arrange"
+
+
+def new_variations(state: AgentState) -> list[str]:
+    """Variation directives for a new proposal; in arrangement mode they follow the section's
+    kick_rule, in loop mode they are picked exactly as before."""
+    if not is_arrange(state):
+        return variation.pick_variations()
+    return variation.pick_variations(kick_rule=kick_rule_from_state(state))
+
+
+def _clock(seconds: float) -> str:
+    """92.3 -> '1:32'."""
+    total = round(seconds)
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def section_context_message(state: AgentState) -> str:
+    """The transient section message: which section to build, its timing, layers, kick rule,
+    notes and the previous section's code as the base."""
+    plan = ArrangementPlan.model_validate(state.get("plan"))
+    index = state.get("section_index", 0)
+    section = plan.sections[index]
+    timing = section_timing(plan)[index]
+    codes = state.get("section_codes") or []
+    previous_code = codes[index - 1] if 0 < index <= len(codes) else ""
+    previous = (
+        prompts.PREVIOUS_SECTION_TEMPLATE.format(code=previous_code.strip())
+        if previous_code.strip()
+        else prompts.NO_PREVIOUS_SECTION
+    )
+    return prompts.SECTION_CONTEXT_TEMPLATE.format(
+        prefix=prompts.SECTION_CONTEXT_PREFIX,
+        index=index + 1,
+        total=len(plan.sections),
+        name=section.name,
+        start_bar=timing.start_bar,
+        end_bar=timing.end_bar,
+        bars=section.bars,
+        start=_clock(timing.start_s),
+        end=_clock(timing.start_s + timing.duration_s),
+        layers=", ".join(section.layers),
+        kick=prompts.SECTION_KICK_RULES[section.kick_rule],
+        notes=section.notes or "-",
+        previous=previous,
+    )
+
+
+def section_accepted(state: AgentState) -> dict[str, Any]:
+    """Store the accepted code and its stop lines for the current section, move to the next."""
+    index = state.get("section_index", 0)
+    codes = list(state.get("section_codes") or [])
+    stops = list(state.get("section_stops") or [])
+    previous_code = codes[index - 1] if 0 < index <= len(codes) else ""
+    codes[index:] = [state["code"]]  # Replace, never append twice for one section
+    stops[index:] = [stop_lines(previous_code, state["code"])]
+    return {"section_codes": codes, "section_stops": stops, "section_index": index + 1}
 
 
 def _last_ai_message(state: AgentState) -> AIMessage | None:
@@ -512,6 +581,7 @@ def build_graph(
             "plan": plan,
             "section_index": 0,
             "section_codes": [],
+            "section_stops": [],
             "plan_errors": [],
             "last_error": None,
             "status": PLAN_APPROVED,
@@ -565,8 +635,13 @@ def build_graph(
         # A HumanMessage, because some providers only accept system text at the start.
         language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
         # Same mechanism for long-term memory (recent loops, taste) and the variations of this
-        # proposal; read on every call, empty if the memory cannot be read
-        transient = [HumanMessage(content=text) for text in mem.context_messages()]
+        # proposal; read on every call, empty if the memory cannot be read. In arrangement mode
+        # the section message replaces the memory context: sections build on each other, so
+        # "do not repeat recent loops" would work against the plan.
+        if is_arrange(state):
+            transient = [HumanMessage(content=section_context_message(state))]
+        else:
+            transient = [HumanMessage(content=text) for text in mem.context_messages()]
         directives = state.get("variations") or []
         if directives:
             transient.append(HumanMessage(content=variation.variation_message(directives)))
@@ -597,9 +672,11 @@ def build_graph(
         except ValidationError as exc:
             error = validation_error_text(exc)
         else:
-            result = check_code(args.code)
+            arrange = is_arrange(state)
+            result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
-            if error is None and mem.is_recent_duplicate(args.code):
+            # Sections may repeat each other (e.g. outro = intro): no repeat check there
+            if error is None and not arrange and mem.is_recent_duplicate(args.code):
                 error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
 
         # Every tool call needs an answer, or the next LLM request is invalid
@@ -612,7 +689,8 @@ def build_graph(
             tool_messages.append(ToolMessage(content=content, tool_call_id=call["id"]))
 
         if args is not None and error is None:
-            mem.record_proposal(args.code, state["messages"])
+            if not is_arrange(state):  # Arrangement sections stay out of long-term memory
+                mem.record_proposal(args.code, state["messages"])
             return {
                 "messages": tool_messages,
                 "code": args.code,
@@ -668,7 +746,10 @@ def build_graph(
 
         comment = str(answer.get("comment") or "").strip()
         update: dict[str, Any] = {"decision": decision, "feedback": comment or None}
-        if decision == "keep":
+        if decision in ("keep", "copy") and is_arrange(state):
+            # Section accepted: store it and move on; no long-term memory in arrangement mode
+            update.update(section_accepted(state))
+        elif decision == "keep":
             # Long-term memory: the agent learns from loops the user liked. state["code"] is
             # only set after validation, so only safe code gets here. Never blocks Keep.
             thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
@@ -682,15 +763,17 @@ def build_graph(
             update["attempts"] = 0
             update["last_error"] = None
             update["status"] = "running"
-            update["variations"] = variation.pick_variations()  # New proposal, new variations
+            update["variations"] = new_variations(state)  # New proposal, new variations
             if comment:  # The comment is also a user message
                 update["reply_language"] = _next_language(state, comment)
         return update
 
     def play(state: AgentState) -> dict[str, Any]:
         """Play the confirmed code through the play_code tool."""
-        result = str(play_tool.invoke({"code": state["code"]}))
+        result = str(play_tool.invoke({"code": state["code"], "kick_rule": kick_rule_from_state(state)}))
         if not is_error(result):
+            if is_arrange(state):  # Played and accepted: store the section, then next_section
+                return {"last_error": None, "status": "running", **section_accepted(state)}
             return {"last_error": None, "status": "awaiting_feedback"}
 
         update = {
@@ -718,9 +801,31 @@ def build_graph(
             "decision": None,
             "reply": None,
             "reply_language": _next_language(state, text),
-            "variations": variation.pick_variations(),  # New proposal, new variations
+            "variations": new_variations(state),  # New proposal, new variations
             "status": "running",
         }
+
+    def next_section(state: AgentState) -> dict[str, Any]:
+        """Start the section at section_index, or finish when all sections are accepted."""
+        plan = ArrangementPlan.model_validate(state.get("plan"))
+        index = state.get("section_index", 0)
+        if index >= len(plan.sections):
+            return {"status": ARRANGEMENT_DONE}
+        codes = state.get("section_codes") or []
+        update = {
+            # The previous section is the base; the system prompt shows it as the current code
+            "code": codes[index - 1] if 0 < index <= len(codes) else "",
+            "explanation": "",
+            "next_idea": "",
+            "attempts": 0,
+            "last_error": None,
+            "decision": None,
+            "feedback": None,
+            "reply": None,
+            "status": "running",
+        }
+        update["variations"] = new_variations(state)  # New section: picked for its kick_rule
+        return update
 
     # ------------------------------------------------------------ routing
 
@@ -747,8 +852,16 @@ def build_graph(
         if decision == "play":
             return "play"
         if decision == "reject":
-            return "agent"  # New proposal
+            return "agent"  # New proposal (in arrangement mode: for the same section)
+        if is_arrange(state):
+            return "next_section"  # copy and keep: section accepted
         return "feedback"  # copy and keep: no (second) play
+
+    def route_after_play(state: AgentState) -> str:
+        return route_retry(state, "next_section" if is_arrange(state) else "feedback")
+
+    def route_after_next_section(state: AgentState) -> str:
+        return END if state.get("status") == ARRANGEMENT_DONE else "agent"
 
     def route_after_feedback(state: AgentState) -> str:
         return END if state.get("status") == "done" else "agent"
@@ -774,7 +887,7 @@ def build_graph(
     def route_after_plan_hitl(state: AgentState) -> str:
         status = state.get("status")
         if status == PLAN_APPROVED:
-            return END  # Commit 4: next_section builds the approved plan section by section
+            return "next_section"  # Build the approved plan section by section
         if status == AWAITING_PLAN:
             return "plan_hitl"  # Invalid edit: show the plan again with the errors
         return "planner"  # Reject
@@ -795,6 +908,7 @@ def build_graph(
     builder.add_node("plan_retry", plan_retry)
     builder.add_node("plan_check", plan_check)
     builder.add_node("plan_hitl", plan_hitl)
+    builder.add_node("next_section", next_section)
 
     builder.add_conditional_edges(START, route_start, ["agent", "planner"])
     builder.add_conditional_edges(
@@ -803,7 +917,8 @@ def build_graph(
     builder.add_edge("plan_tools", "planner")
     builder.add_conditional_edges("plan_retry", route_after_plan_check, ["planner", "plan_hitl"])
     builder.add_conditional_edges("plan_check", route_after_plan_check, ["planner", "plan_hitl"])
-    builder.add_conditional_edges("plan_hitl", route_after_plan_hitl, ["planner", "plan_hitl", END])
+    builder.add_conditional_edges("plan_hitl", route_after_plan_hitl, ["planner", "plan_hitl", "next_section"])
+    builder.add_conditional_edges("next_section", route_after_next_section, ["agent", END])
     builder.add_conditional_edges(
         "agent", route_after_agent, ["tools", "validate", "reply", "remind"]
     )
@@ -815,10 +930,8 @@ def build_graph(
     builder.add_conditional_edges(
         "validate", lambda s: route_retry(s, "hitl"), ["agent", "hitl", END]
     )
-    builder.add_conditional_edges("hitl", route_after_hitl, ["play", "agent", "feedback"])
-    builder.add_conditional_edges(
-        "play", lambda s: route_retry(s, "feedback"), ["agent", "feedback", END]
-    )
+    builder.add_conditional_edges("hitl", route_after_hitl, ["play", "agent", "feedback", "next_section"])
+    builder.add_conditional_edges("play", route_after_play, ["agent", "feedback", "next_section", END])
     builder.add_conditional_edges("feedback", route_after_feedback, ["agent", END])
 
     return builder.compile(checkpointer=checkpointer or InMemorySaver())

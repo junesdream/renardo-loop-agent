@@ -11,12 +11,13 @@ import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from langchain_core.tools import BaseTool, StructuredTool
+from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.code_guard import KickRule, check_code
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
 from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
@@ -133,12 +134,28 @@ def _short(text: str) -> str:
     return "..." + text[-MAX_ERROR_CHARS:]
 
 
-def _guard_error(code: str) -> str | None:
+def _guard_error(code: str, kick_rule: KickRule = "four_on_floor") -> str | None:
     """Return 'ERROR [code]: ...' feedback if the code guard blocks the code, else None."""
-    result = check_code(code)
+    result = check_code(code, kick_rule=kick_rule)
     if result.ok:
         return None
     return f"{CODE_ERROR_PREFIX}{result.to_feedback()}"
+
+
+def kick_rule_from_state(state: Any) -> KickRule:
+    """kick_rule of the section being built in arrangement mode; "four_on_floor" otherwise.
+
+    Reads the graph state (mode, plan, section_index). Anything missing or invalid, e.g. a state
+    from before Step 29 or no state at all, falls back to the strict default.
+    """
+    if not isinstance(state, dict) or state.get("mode") != "arrange":
+        return "four_on_floor"
+    sections = (state.get("plan") or {}).get("sections") or []
+    index = state.get("section_index", 0)
+    if not isinstance(index, int) or not 0 <= index < len(sections):
+        return "four_on_floor"
+    rule = sections[index].get("kick_rule", "four_on_floor")
+    return rule if rule in ("four_on_floor", "free", "none") else "four_on_floor"
 
 
 def is_error(result: str) -> bool:
@@ -249,6 +266,20 @@ class CodeArgs(BaseModel):
     code: str = Field(description="A complete Renardo/FoxDot code block, e.g. 'k1 >> play(\"x...\")'.")
 
 
+class ValidateCodeArgs(CodeArgs):
+    """Arguments for validate_code. `state` is injected by the graph's ToolNode and is not part of
+    the schema the LLM sees, so the LLM cannot choose the kick rule; extra arguments such as a
+    kick_rule from the LLM are ignored."""
+
+    state: Annotated[dict[str, Any] | None, InjectedState] = None
+
+
+class PlayCodeArgs(CodeArgs):
+    """Arguments for play_code (never bound to the LLM; called by the graph and the session)."""
+
+    kick_rule: KickRule = "four_on_floor"
+
+
 class NoArgs(BaseModel):
     """No arguments."""
 
@@ -258,6 +289,7 @@ class SaveTrackArgs(BaseModel):
 
     code: str = Field(description="The full Renardo code of the track to save.")
     name: str = Field(description="Short track name; it is cleaned to lowercase letters, digits, '_' and '-'.")
+    kick_rule: KickRule = "four_on_floor"  # Not bound to the LLM; set by the application
 
 
 # ---------------------------------------------------------------- tool functions
@@ -301,15 +333,15 @@ def search_docs_tool(query: str, k: int = 4) -> str:
 
 
 @_safe
-def validate_code_tool(code: str) -> str:
-    """Run the static code guard."""
-    return _guard_error(code) or "OK"
+def validate_code_tool(code: str, state: dict[str, Any] | None = None) -> str:
+    """Run the static code guard with the kick rule of the current section (from the state)."""
+    return _guard_error(code, kick_rule_from_state(state)) or "OK"
 
 
 @_safe
-def play_code_tool(code: str) -> str:
+def play_code_tool(code: str, kick_rule: KickRule = "four_on_floor") -> str:
     """Validate, then send code to the shared Renardo runner."""
-    blocked = _guard_error(code)
+    blocked = _guard_error(code, kick_rule)
     if blocked:
         return blocked
 
@@ -335,9 +367,9 @@ def stop_playback_tool() -> str:
 
 
 @_safe
-def save_track_tool(code: str, name: str) -> str:
+def save_track_tool(code: str, name: str, kick_rule: KickRule = "four_on_floor") -> str:
     """Validate, then write the code to outputs/<name>.py without overwriting."""
-    blocked = _guard_error(code)
+    blocked = _guard_error(code, kick_rule)
     if blocked:
         return blocked
 
@@ -399,7 +431,7 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "or a list of problems (syntax errors, imports, while/def/class, names starting with "
             "'_', blocked calls). Fix every problem before playing or saving."
         ),
-        args_schema=CodeArgs,
+        args_schema=ValidateCodeArgs,
         handle_validation_error=validation_error_text,
     ),
     "play_code": StructuredTool.from_function(
@@ -411,7 +443,7 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
             "'ERROR [code]: ...' with the guard feedback or the Renardo error message (fix the code "
             "and retry), or 'ERROR: ...' for other problems."
         ),
-        args_schema=CodeArgs,
+        args_schema=PlayCodeArgs,
         handle_validation_error=validation_error_text,
     ),
     "stop_playback": StructuredTool.from_function(

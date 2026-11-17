@@ -277,3 +277,41 @@ PLAN_FALLBACK_TEMPLATE = (
 def build_planner_prompt() -> str:
     """Persona (same as the agent), then the planner rules."""
     return f"## Persona\n{PERSONA}\n{PLANNER_PERSONA_PRECEDENCE}\n\n{PLANNER_SYSTEM_PROMPT}"
+
+
+# ---------------------------------------------------------------- section building (arrangement mode)
+
+# Prefix of the per-call section message (a HumanMessage, never stored)
+SECTION_CONTEXT_PREFIX = "[Section context from the application, not a user request]"
+
+SECTION_KICK_RULES: dict[str, str] = {
+    "four_on_floor": "Kick: four-on-the-floor, one kick on every beat.",
+    "free": (
+        "Kick: free. For this section this overrides the four-on-the-floor rule of the system "
+        "prompt: the kick may be half-time, broken or sparse (e.g. k1 >> play(\"x.......\", dur=1/4))."
+    ),
+    "none": (
+        "Kick: none. For this section this overrides the four-on-the-floor rule of the system "
+        "prompt: the code must not contain a kick player. If the previous section has a kick, "
+        "leave it out and stop it (e.g. k1.stop())."
+    ),
+}
+
+NO_PREVIOUS_SECTION = "This is the first section: there is no previous code, start a new loop."
+
+PREVIOUS_SECTION_TEMPLATE = """\
+Previous section code (build on the previous section; change only what the section needs):
+```python
+{code}
+```"""
+
+SECTION_CONTEXT_TEMPLATE = """\
+{prefix}
+Build section {index}/{total} of the arrangement: {name}, bars {start_bar}-{end_bar} \
+({bars} bars, {start} to {end}).
+Layers in this section: {layers}.
+{kick}
+Notes: {notes}
+{previous}
+Submit the COMPLETE code of this section with submit_code. Players of the previous section that \
+this section does not need: leave them out and add a stop call (e.g. b1.stop())."""

@@ -24,13 +24,13 @@ from pydantic import Field, ValidationError
 from renardo_loop_agent import tools, variation
 from renardo_loop_agent.arrangement import template_plan
 from renardo_loop_agent.graph import (
+    ARRANGEMENT_DONE,
     DECISIONS,
     EXPLANATION_FIELD_TEXT,
     MAX_ATTEMPTS,
     MAX_PLAN_ATTEMPTS,
     MAX_PLAN_TOOL_ROUNDS,
     NEXT_IDEA_FIELD_TEXT,
-    PLAN_APPROVED,
     build_graph,
     initial_arrange_state,
     initial_state,
@@ -44,12 +44,15 @@ from renardo_loop_agent.prompts import (
     FIELD_LANGUAGE_RULE,
     LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
+    NO_PREVIOUS_SECTION,
     PLAN_CONTEXT_PREFIX,
     PLAN_REJECT_WITHOUT_COMMENT,
     PLAN_REMINDER,
     PLAN_TOOL_LIMIT,
     REJECT_WITHOUT_COMMENT,
     REMINDER,
+    SECTION_CONTEXT_PREFIX,
+    SECTION_KICK_RULES,
     SYSTEM_PROMPT,
     VARIATION_INSTRUCTION_PREFIX,
     VARIATION_RULE,
@@ -927,19 +930,17 @@ def test_planner_reply_language_follows_the_user() -> None:
     assert model.received[0][-1].content == plan_language_message("de")
 
 
-def test_approve_stores_plan_and_ends() -> None:
-    model = ScriptedModel(responses=[submit_plan()])
+def test_approve_stores_plan_and_starts_the_first_section() -> None:
+    model = ScriptedModel(responses=[submit_plan(), submit()])
     graph, config, result = start_arrange(model)
     payload = interrupt_value(result)
     result = resume(graph, config, {"action": "approve"})
-    assert "__interrupt__" not in result
-    snapshot = graph.get_state(config)
-    assert snapshot.next == ()
-    state = snapshot.values
-    assert state["status"] == PLAN_APPROVED
+    assert interrupt_value(result)["type"] == "confirm"  # Section 1 proposal
+    state = graph.get_state(config).values
     assert state["plan"] == payload["plan"]
     assert state["section_index"] == 0
     assert state["section_codes"] == []
+    assert state["section_stops"] == []
 
 
 def test_search_round_then_submit() -> None:
@@ -1026,15 +1027,17 @@ def test_arrange_reject_without_comment_uses_default_text() -> None:
     assert any(m.content == PLAN_REJECT_WITHOUT_COMMENT for m in model.received[1] if isinstance(m, HumanMessage))
 
 
-def test_valid_edit_is_approved_without_llm_call() -> None:
-    model = ScriptedModel(responses=[submit_plan()])
+def test_valid_edit_is_approved_without_planner_call() -> None:
+    model = ScriptedModel(responses=[submit_plan(), submit()])
     graph, config, _ = start_arrange(model)
     edited = template_plan("hypnotic", 8).model_dump(mode="json")  # The user may change the length
-    resume(graph, config, {"action": "edit", "plan": edited})
-    state = graph.get_state(config).values
-    assert state["status"] == PLAN_APPROVED
-    assert state["plan"] == edited
-    assert len(model.received) == 1
+    result = resume(graph, config, {"action": "edit", "plan": edited})
+    assert interrupt_value(result)["type"] == "confirm"
+    assert graph.get_state(config).values["plan"] == edited
+    # Call 1: the planner; call 2: the agent for section 1 (no second planner call)
+    assert len(model.received) == 2
+    assert isinstance(model.received[1][0], SystemMessage)
+    assert model.received[1][0].content != build_planner_prompt()
 
 
 def test_invalid_edit_shows_the_plan_again_with_errors() -> None:
@@ -1103,3 +1106,262 @@ def test_state_without_new_fields_still_runs(fake_runner: FakeRunner) -> None:
     values = graph.get_state(config).values
     assert "mode" not in values
     assert "plan" not in values
+
+
+# ---------------------------------------------------------------- arrangement mode: sections
+
+# 3 minutes at 130 BPM = 98 bars: a 88-bar main and an 8-bar breakdown without kick
+SECTION_ONE = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+SECTION_TWO = 'h1 >> play("-.-.", dur=1/4)'  # Drops k1: section_stops gets k1.stop()
+HALF_TIME_KICK = 'k1 >> play("x.......", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+
+
+def two_section_plan() -> AIMessage:
+    """submit_plan with a main section and a breakdown with kick_rule 'none'."""
+    return submit_plan(
+        style="hypnotic",
+        bpm=130,
+        minutes=3,
+        explanation="Main, then a short breakdown.",
+        sections=[
+            {"name": "main", "bars": 88, "layers": ["kick", "hihat"], "notes": "Steady groove."},
+            {"name": "breakdown", "bars": 8, "layers": ["hihat"], "kick_rule": "none"},
+        ],
+    )
+
+
+def start_sections(model: ScriptedModel, **kwargs: Any) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Start an arrangement of the two-section plan and approve it: returns the section 1 result.
+    The model's first response must be two_section_plan()."""
+    graph = build_graph(chat_model=model, **kwargs)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    return graph, config, resume(graph, config, {"action": "approve"})
+
+
+def section_message(messages: list[BaseMessage]) -> str:
+    found = [str(m.content) for m in messages if str(m.content).startswith(SECTION_CONTEXT_PREFIX)]
+    assert len(found) == 1, "expected exactly one section message"
+    return found[0]
+
+
+def tool_texts(messages: list[BaseMessage]) -> str:
+    return "\n".join(str(m.content) for m in messages if isinstance(m, ToolMessage))
+
+
+class RecordingMemory:
+    """Long-term memory double: says every code is a recent duplicate and records all calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def remember_kept(self, state: dict[str, Any], thread_id: str) -> None:
+        self.calls.append("remember_kept")
+
+    def record_proposal(self, code: str, messages: list[Any]) -> None:
+        self.calls.append("record_proposal")
+
+    def is_recent_duplicate(self, code: str) -> bool:
+        self.calls.append("is_recent_duplicate")
+        return True
+
+    def context_messages(self) -> list[str]:
+        self.calls.append("context_messages")
+        return []
+
+
+def test_arrangement_runs_all_sections_until_done() -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, result = start_sections(model)
+    assert interrupt_value(result)["code"] == SECTION_ONE
+    result = resume(graph, config, {"decision": "keep"})
+    assert interrupt_value(result)["code"] == SECTION_TWO
+    result = resume(graph, config, {"decision": "keep"})
+    assert "__interrupt__" not in result
+    snapshot = graph.get_state(config)
+    assert snapshot.next == ()
+    state = snapshot.values
+    assert state["status"] == ARRANGEMENT_DONE
+    assert state["section_index"] == 2
+    assert state["section_codes"] == [SECTION_ONE, SECTION_TWO]
+    assert state["section_stops"] == [[], ["k1.stop()"]]
+
+
+def test_section_stop_lines_skip_players_the_code_stops() -> None:
+    stopped = "k1.stop()\n" + SECTION_TWO
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(stopped)])
+    graph, config, _ = start_sections(model)
+    resume(graph, config, {"decision": "keep"})
+    resume(graph, config, {"decision": "keep"})
+    assert graph.get_state(config).values["section_stops"] == [[], []]
+
+
+def test_copy_accepts_a_section() -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, _ = start_sections(model)
+    result = resume(graph, config, {"decision": "copy"})
+    assert interrupt_value(result)["code"] == SECTION_TWO
+    assert graph.get_state(config).values["section_codes"] == [SECTION_ONE]
+
+
+def test_play_accepts_a_section_after_playing(fake_runner: FakeRunner) -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, _ = start_sections(model)
+    result = resume(graph, config, {"decision": "play"})
+    assert fake_runner.sent == [SECTION_ONE]
+    assert interrupt_value(result)["code"] == SECTION_TWO
+    assert graph.get_state(config).values["section_index"] == 1
+
+
+def test_section_message_reaches_the_agent() -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, _ = start_sections(model)
+    first = section_message(model.received[1])
+    assert "Build section 1/2" in first
+    assert "main, bars 1-88" in first
+    assert "Steady groove." in first
+    assert SECTION_KICK_RULES["four_on_floor"] in first
+    assert NO_PREVIOUS_SECTION in first
+    resume(graph, config, {"decision": "keep"})
+    sent = model.received[2]
+    second = section_message(sent)
+    assert "Build section 2/2" in second
+    assert "breakdown, bars 89-96" in second
+    assert SECTION_KICK_RULES["none"] in second
+    assert "overrides the four-on-the-floor rule" in second
+    assert SECTION_ONE in second  # The previous section is the base
+    assert sent[-1].content == language_message("en")  # Language stays last
+
+
+def test_section_message_is_not_stored_and_replaces_memory_context() -> None:
+    memory = RecordingMemory()
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE)])
+    graph, config, _ = start_sections(model, memory=memory)
+    stored = "\n".join(str(m.content) for m in graph.get_state(config).values["messages"])
+    assert SECTION_CONTEXT_PREFIX not in stored
+    assert "context_messages" not in memory.calls
+
+
+def test_free_section_message_overrides_four_on_the_floor() -> None:
+    plan = plan_args("hypnotic", 3)
+    plan["sections"] = [{"name": "main", "bars": 96, "layers": ["kick"], "kick_rule": "free"}]
+    model = ScriptedModel(responses=[submit_plan(**plan), submit(HALF_TIME_KICK)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert SECTION_KICK_RULES["free"] in section_message(model.received[1])
+    assert interrupt_value(result)["code"] == HALF_TIME_KICK  # A half-time kick passes validate
+
+
+def test_no_kick_section_rejects_a_kick_then_accepts_code_without() -> None:
+    model = ScriptedModel(
+        responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_ONE), submit(SECTION_TWO)]
+    )
+    graph, config, _ = start_sections(model)
+    result = resume(graph, config, {"decision": "keep"})
+    assert interrupt_value(result)["code"] == SECTION_TWO
+    assert "This section must not contain a kick" in tool_texts(model.received[3])
+    assert graph.get_state(config).values["attempts"] == 1
+
+
+def test_four_on_the_floor_section_rejects_a_half_time_kick() -> None:
+    model = ScriptedModel(responses=[two_section_plan(), submit(HALF_TIME_KICK), submit(SECTION_ONE)])
+    _graph, _config, result = start_sections(model)
+    assert interrupt_value(result)["code"] == SECTION_ONE
+    assert "breaks four-on-the-floor" in tool_texts(model.received[2])
+
+
+def test_validate_code_tool_uses_the_section_kick_rule() -> None:
+    """The LLM passes kick_rule='free' in section 2 ('none'): it is ignored, the state wins."""
+    model = ScriptedModel(
+        responses=[
+            two_section_plan(),
+            submit(SECTION_ONE),
+            ai(call("validate_code", code=SECTION_ONE, kick_rule="free")),
+            submit(SECTION_TWO),
+        ]
+    )
+    graph, config, _ = start_sections(model)
+    resume(graph, config, {"decision": "keep"})
+    result_text = str([m for m in model.received[3] if isinstance(m, ToolMessage)][-1].content)
+    assert result_text.startswith("ERROR [code]")
+    assert "This section must not contain a kick" in result_text
+
+
+def test_validate_code_schema_has_no_kick_rule_or_state() -> None:
+    model = ScriptedModel()
+    build_graph(chat_model=model)
+    parameters = model.bound_tool_schemas["validate_code"]["parameters"]
+    assert set(parameters["properties"]) == {"code"}
+
+
+def test_attempts_are_reset_for_each_section() -> None:
+    model = ScriptedModel(
+        responses=[two_section_plan(), submit(BAD_CODE), submit(SECTION_ONE), submit(SECTION_TWO)]
+    )
+    graph, config, _ = start_sections(model)
+    assert graph.get_state(config).values["attempts"] == 1
+    resume(graph, config, {"decision": "keep"})
+    state = graph.get_state(config).values
+    assert state["section_index"] == 1
+    assert state["attempts"] == 0
+
+
+def test_section_reject_stays_in_the_same_section() -> None:
+    model = ScriptedModel(
+        responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_ONE), submit(SECTION_TWO)]
+    )
+    graph, config, _ = start_sections(model)
+    result = resume(graph, config, {"decision": "reject", "comment": "More open hats"})
+    assert interrupt_value(result)["type"] == "confirm"
+    state = graph.get_state(config).values
+    assert state["section_index"] == 0
+    assert state["section_codes"] == []
+    retry = model.received[2]
+    assert "Build section 1/2" in section_message(retry)
+    assert any(isinstance(m, HumanMessage) and m.content == "More open hats" for m in retry)
+    result = resume(graph, config, {"decision": "keep"})
+    assert interrupt_value(result)["code"] == SECTION_TWO
+
+
+def test_arrangement_skips_duplicate_check_and_memory_writes() -> None:
+    memory = RecordingMemory()  # Reports every code as a recent duplicate
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, result = start_sections(model, memory=memory)
+    assert interrupt_value(result)["code"] == SECTION_ONE  # Not rejected as a duplicate
+    resume(graph, config, {"decision": "keep"})
+    resume(graph, config, {"decision": "keep"})
+    assert graph.get_state(config).values["status"] == ARRANGEMENT_DONE
+    assert memory.calls == []
+
+
+def test_keep_hook_is_not_called_in_arrangement_mode() -> None:
+    kept: list[str] = []
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, _ = start_sections(model, keep_loop=lambda state, thread_id: kept.append(state["code"]))
+    resume(graph, config, {"decision": "keep"})
+    assert kept == []
+
+
+def test_loop_mode_still_uses_the_duplicate_check_and_memory() -> None:
+    memory = RecordingMemory()
+    model = ScriptedModel(responses=[submit() for _ in range(MAX_ATTEMPTS)])
+    start(model, memory=memory)
+    assert "is_recent_duplicate" in memory.calls
+    assert "context_messages" in memory.calls
+
+
+def test_section_variations_follow_the_kick_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    rules: list[str] = []
+
+    def pick(rng: Any = None, kick_rule: str = "four_on_floor") -> list[str]:
+        rules.append(kick_rule)
+        return [f"directive for {kick_rule}"]
+
+    monkeypatch.setattr(variation, "pick_variations", pick)
+    model = ScriptedModel(responses=[two_section_plan(), submit(SECTION_ONE), submit(SECTION_TWO)])
+    graph, config, _ = start_sections(model)
+    resume(graph, config, {"decision": "keep"})
+    assert rules == ["four_on_floor", "none"]
+    assert "directive for none" in text_of(model.received[2])

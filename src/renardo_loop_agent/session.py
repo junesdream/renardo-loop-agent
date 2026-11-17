@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMes
 from langgraph.types import Command
 
 from renardo_loop_agent import llm, prompts
+from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.graph import (
     DECISIONS,
     REPLY_TOOL_NAME,
@@ -333,12 +334,12 @@ def final_state(session: Session) -> dict[str, Any]:
     }
 
 
-def play_code(code: str) -> str:
-    """Play code directly (UI preview / play again).
+def play_code(code: str, kick_rule: KickRule = "four_on_floor") -> str:
+    """Play code directly (UI preview / play again); kick_rule of the section in arrangement mode.
 
     Returns 'OK: ...', 'ERROR [code]: ...' (code error) or 'ERROR: ...' (environment error).
     """
-    return str(TOOL_REGISTRY["play_code"].invoke({"code": code}))
+    return str(TOOL_REGISTRY["play_code"].invoke({"code": code, "kick_rule": kick_rule}))
 
 
 def is_error(result: str) -> bool:

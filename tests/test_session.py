@@ -230,7 +230,11 @@ def test_play_code_calls_the_play_tool(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setitem(session_mod.TOOL_REGISTRY, "play_code", SimpleNamespace(invoke=invoke))
     assert session_mod.play_code('k1 >> play("x...")') == "OK: code is playing."
-    assert sent == [{"code": 'k1 >> play("x...")'}]
+    assert session_mod.play_code('h1 >> play("-.-.")', kick_rule="none") == "OK: code is playing."
+    assert sent == [
+        {"code": 'k1 >> play("x...")', "kick_rule": "four_on_floor"},
+        {"code": 'h1 >> play("-.-.")', "kick_rule": "none"},
+    ]
 
 
 def test_is_code_error_separates_code_and_environment_errors() -> None:

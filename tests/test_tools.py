@@ -540,3 +540,62 @@ def test_search_sounds_schema_lists_allowed_styles() -> None:
     ]
     assert style["anyOf"][1] == {"type": "null"}  # Optional
     assert "'techno' means no style filter" in TOOL_REGISTRY["search_sounds"].description
+
+
+# ---------------------------------------------------------------- kick_rule (arrangement sections)
+
+HALF_TIME = 'k1 >> play("x.......", dur=1/4)'
+NO_KICK = 'h1 >> play("-.-.", dur=1/4)'
+
+
+def arrange_state(kick_rule: str, index: int = 0) -> dict[str, Any]:
+    sections = [{"name": "main", "bars": 64, "layers": ["kick"]}, {"name": "breakdown", "bars": 32, "layers": ["pad"], "kick_rule": kick_rule}]
+    return {"mode": "arrange", "plan": {"sections": sections}, "section_index": index}
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (None, "four_on_floor"),
+        ({}, "four_on_floor"),
+        ({"mode": "loop", "plan": {"sections": [{"kick_rule": "none"}]}}, "four_on_floor"),
+        (arrange_state("none", 0), "four_on_floor"),
+        (arrange_state("none", 1), "none"),
+        (arrange_state("free", 1), "free"),
+        (arrange_state("none", 5), "four_on_floor"),  # Index out of range
+        (arrange_state("half_time", 1), "four_on_floor"),  # Invalid value
+        ({"mode": "arrange", "plan": None}, "four_on_floor"),
+    ],
+)
+def test_kick_rule_from_state(state: Any, expected: str) -> None:
+    assert tools.kick_rule_from_state(state) == expected
+
+
+def test_validate_code_uses_the_injected_state() -> None:
+    assert run("validate_code", code=HALF_TIME).startswith("ERROR [code]")  # No state: strict
+    assert run("validate_code", code=HALF_TIME, state=arrange_state("free", 1)) == "OK"
+    blocked = run("validate_code", code=GOOD_CODE, state=arrange_state("none", 1))
+    assert "This section must not contain a kick" in blocked
+
+
+def test_validate_code_ignores_a_kick_rule_argument() -> None:
+    assert run("validate_code", code=HALF_TIME, kick_rule="free").startswith("ERROR [code]")
+
+
+def test_validate_code_schema_shows_only_code() -> None:
+    schema = TOOL_REGISTRY["validate_code"].tool_call_schema.model_json_schema()
+    assert set(schema["properties"]) == {"code"}
+
+
+def test_play_code_with_kick_rule(fake_runner: FakeRunner) -> None:
+    assert run("play_code", code=HALF_TIME).startswith("ERROR [code]")
+    assert run("play_code", code=HALF_TIME, kick_rule="free").startswith("OK")
+    assert "must not contain a kick" in run("play_code", code=GOOD_CODE, kick_rule="none")
+    assert run("play_code", code=NO_KICK, kick_rule="none").startswith("OK")
+    assert fake_runner.sent == [HALF_TIME, NO_KICK]
+
+
+def test_save_track_with_kick_rule(tracks_dir: Path) -> None:
+    assert run("save_track", code=HALF_TIME, name="intro").startswith("ERROR [code]")
+    assert run("save_track", code=HALF_TIME, name="intro", kick_rule="free").startswith("OK")
+    assert (tracks_dir / "intro.py").exists()

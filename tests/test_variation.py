@@ -155,3 +155,61 @@ def test_instruction_keeps_the_style() -> None:
     )
     assert sentence in VARIATION_INSTRUCTION_INTRO
     assert sentence in variation_message(["x"])
+
+
+# ---------------------------------------------------------------- kick_rule (arrangement sections)
+
+
+def all_directives(kick_rule: str) -> tuple[str, ...]:
+    sound, rhythm, effect = variation.DIRECTIVES_BY_KICK_RULE[kick_rule]
+    return sound + rhythm + effect
+
+
+def test_four_on_the_floor_set_is_unchanged() -> None:
+    assert variation.DIRECTIVES_BY_KICK_RULE["four_on_floor"] == (
+        SOUND_DIRECTIVES,
+        RHYTHM_DIRECTIVES,
+        EFFECT_DIRECTIVES,
+    )
+
+
+def test_default_pick_equals_four_on_the_floor_pick() -> None:
+    for seed in SEEDS:
+        assert pick_variations(random.Random(seed)) == pick_variations(random.Random(seed), kick_rule="four_on_floor")
+
+
+@pytest.mark.parametrize("directive", all_directives("none"))
+def test_no_kick_directives_never_ask_for_a_kick(directive: str) -> None:
+    assert variation.NO_KICK in directive
+    assert NOT_THE_KICK not in directive
+    assert KICK_STEADY not in directive
+    assert "k1" not in directive
+    assert "four-on-the-floor" not in directive
+
+
+@pytest.mark.parametrize("directive", all_directives("free"))
+def test_free_kick_directives_allow_a_broken_kick(directive: str) -> None:
+    assert variation.FREE_KICK in directive
+    assert NOT_THE_KICK not in directive
+    assert KICK_STEADY not in directive
+    assert "(four-on-the-floor)" not in directive
+
+
+@pytest.mark.parametrize("kick_rule", ["none", "free"])
+def test_section_sets_keep_the_categories(kick_rule: str) -> None:
+    sound, rhythm, effect = variation.DIRECTIVES_BY_KICK_RULE[kick_rule]
+    assert len(sound) == len(SOUND_DIRECTIVES)
+    assert len(rhythm) == len(RHYTHM_DIRECTIVES)
+    assert len(effect) == len(EFFECT_DIRECTIVES)
+    for feature in ("ghost note", "offbeat", "fill", "dur list"):
+        assert feature in "\n".join(rhythm), feature
+
+
+@pytest.mark.parametrize("kick_rule", ["none", "free"])
+@pytest.mark.parametrize("seed", SEEDS)
+def test_pick_uses_the_kick_rule_set(kick_rule: str, seed: int) -> None:
+    sound, rhythm, effect = variation.DIRECTIVES_BY_KICK_RULE[kick_rule]
+    picked = pick_variations(random.Random(seed), kick_rule=kick_rule)  # type: ignore[arg-type]
+    assert picked[0] in sound
+    assert picked[1] in rhythm
+    assert all(p in effect for p in picked[2:])

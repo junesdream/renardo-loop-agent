@@ -19,6 +19,7 @@ from __future__ import annotations
 import random
 
 from renardo_loop_agent import prompts
+from renardo_loop_agent.code_guard import KickRule
 
 # All styles in scope are four-on-the-floor techno: the kick is the backbone of the style.
 # RHYTHM directives never touch the kick; SOUND and EFFECT directives may, but keep it steady.
@@ -71,21 +72,81 @@ EFFECT_DIRECTIVES: tuple[str, ...] = (
 
 VARIATION_DIRECTIVES: tuple[str, ...] = SOUND_DIRECTIVES + RHYTHM_DIRECTIVES + EFFECT_DIRECTIVES
 
+# ---------------------------------------------------------------- arrangement sections
+# A section's kick_rule changes what the directives may do with the kick (Step 29):
+# none = the section has no kick, so no directive mentions or adds one;
+# free = the kick may be half-time or broken, so the directives no longer demand every beat.
+
+NO_KICK = "This section has no kick: apply it to another player and do not add a kick."
+FREE_KICK = (
+    "The kick does not need a hit on every beat in this section: it may be half-time, broken "
+    "or sparse, as long as it fits the style."
+)
+
+SOUND_DIRECTIVES_NO_KICK: tuple[str, ...] = (
+    ("Use the sample=N keyword (N between 1 and 4) on one drum or percussion player to pick "
+    f'another variant of its sound, e.g. h1 >> play("-.-.", dur=1/4, sample=2). {NO_KICK}'),
+    ("Use a different snare, clap or hi-hat character than the snippet (o snare, O heavy snare, "
+    "u soft snare, * clap, - closed hat, = open hat), but only a character that appears in the "
+    f"snippets or docs. {NO_KICK}"),
+)
+
+SOUND_DIRECTIVES_FREE_KICK: tuple[str, ...] = (
+    ("Use the sample=N keyword (N between 1 and 4) on one drum player to pick another variant "
+    f'of its sound, e.g. k1 >> play("x.......", dur=1/4, sample=2). {FREE_KICK}'),
+    ("Use a different kick character than the snippet (x bass drum, X heavy kick, V hard kick, "
+    f"v soft kick), but only a character that appears in the snippets or docs. {FREE_KICK}"),
+)
+
+
+def _with_note(directives: tuple[str, ...], old: str, new: str) -> tuple[str, ...]:
+    """The directives with the kick note `old` replaced by `new` (same musical idea)."""
+    return tuple(directive.replace(old, new) for directive in directives)
+
+
+RHYTHM_DIRECTIVES_NO_KICK = _with_note(RHYTHM_DIRECTIVES, NOT_THE_KICK, NO_KICK)
+RHYTHM_DIRECTIVES_FREE_KICK = _with_note(
+    RHYTHM_DIRECTIVES,
+    NOT_THE_KICK,
+    f"Apply it to any player, the kick included. {FREE_KICK}",
+)
+EFFECT_DIRECTIVES_NO_KICK: tuple[str, ...] = (
+    f"Modulate one filter with linvar, e.g. lpf=linvar([600, 4000], 16) or hpf=linvar([0, 2000], 32). {NO_KICK}",
+    f"Move one player in the stereo field with a wide pan list, e.g. pan=[-0.8, 0.8]. {NO_KICK}",
+    f"Vary the amp of one player with a short list, e.g. amp=[1, 0.6, 0.9, 0.5]. {NO_KICK}",
+    f'Add a stutter every few bars to one player, e.g. .every(8, "stutter", 2). {NO_KICK}',
+)
+EFFECT_DIRECTIVES_FREE_KICK: tuple[str, ...] = (
+    f"Modulate one filter with linvar, e.g. lpf=linvar([600, 4000], 16) or hpf=linvar([0, 2000], 32). {FREE_KICK}",
+    f"Move one player other than the kick in the stereo field with a wide pan list, e.g. pan=[-0.8, 0.8]. {FREE_KICK}",
+    f"Vary the amp of one player with a short list, e.g. amp=[1, 0.6, 0.9, 0.5]. {FREE_KICK}",
+    f'Add a stutter every few bars to one player, e.g. .every(8, "stutter", 2). {FREE_KICK}',
+)
+
+# (SOUND, RHYTHM, EFFECT) per kick_rule; four_on_floor keeps the original directives
+DIRECTIVES_BY_KICK_RULE: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {
+    "four_on_floor": (SOUND_DIRECTIVES, RHYTHM_DIRECTIVES, EFFECT_DIRECTIVES),
+    "free": (SOUND_DIRECTIVES_FREE_KICK, RHYTHM_DIRECTIVES_FREE_KICK, EFFECT_DIRECTIVES_FREE_KICK),
+    "none": (SOUND_DIRECTIVES_NO_KICK, RHYTHM_DIRECTIVES_NO_KICK, EFFECT_DIRECTIVES_NO_KICK),
+}
+
 EFFECT_CHANCE = 0.5  # Probability of adding one EFFECT directive
 
 # Module-level RNG; tests replace it with a seeded random.Random for deterministic results
 variation_rng: random.Random = random.Random()
 
 
-def pick_variations(rng: random.Random | None = None) -> list[str]:
+def pick_variations(rng: random.Random | None = None, kick_rule: KickRule = "four_on_floor") -> list[str]:
     """Always 1 SOUND + 1 RHYTHM directive, plus 1 EFFECT directive with EFFECT_CHANCE.
 
-    Uses the module-level variation_rng unless an rng is given.
+    kick_rule picks the directive set (see DIRECTIVES_BY_KICK_RULE); the default is the loop
+    mode's four-on-the-floor set. Uses the module-level variation_rng unless an rng is given.
     """
     rng = rng or variation_rng
-    picked = [rng.choice(SOUND_DIRECTIVES), rng.choice(RHYTHM_DIRECTIVES)]
+    sound, rhythm, effect = DIRECTIVES_BY_KICK_RULE[kick_rule]
+    picked = [rng.choice(sound), rng.choice(rhythm)]
     if rng.random() < EFFECT_CHANCE:
-        picked.append(rng.choice(EFFECT_DIRECTIVES))
+        picked.append(rng.choice(effect))
     return picked
 
 
