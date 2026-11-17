@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -175,7 +177,7 @@ def test_confirm_in_loop_mode_still_shows_next_idea(monkeypatch: pytest.MonkeyPa
 
 def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
-    feed(monkeypatch, "a", "k", "k")
+    feed(monkeypatch, "a", "k", "k", "q")  # q: no export
     assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
     out = capsys.readouterr().out
     assert "Plan: hypnotic, 3 min, 130 BPM" in out
@@ -214,7 +216,7 @@ def test_cli_arrange_play_is_a_preview_then_keep(
     runner = PlayRunner()
     tools.set_runner(runner)
     prompts: list[str] = []
-    answers = iter(["a", "p", "k", "k"])
+    answers = iter(["a", "p", "k", "k", "q"])
 
     def fake_input(prompt: str = "") -> str:
         prompts.append(prompt)
@@ -240,7 +242,7 @@ def test_cli_arrange_done_in_section_feedback_is_a_comment(
 ) -> None:
     question = ai(call("reply_only", message="Which kick do you want?"))
     model = scripted_llm(monkeypatch, two_section_plan(), question, submit(KICK_AND_HATS), submit(HATS_ONLY))
-    feed(monkeypatch, "a", "done", "k", "k")
+    feed(monkeypatch, "a", "done", "k", "k", "q")
     assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
     out = capsys.readouterr().out
     assert "Which kick do you want?" in out
@@ -268,7 +270,7 @@ def test_cli_arrange_failed_section_retry_then_done(
     blocked = [submit(BLOCKED_KICK) for _ in range(3)]
     model = scripted_llm(monkeypatch, two_section_plan(), *blocked, submit(KICK_AND_HATS), submit(HATS_ONLY))
     prompts: list[str] = []
-    answers = iter(["a", "r", "simpler please", "k", "k"])
+    answers = iter(["a", "r", "simpler please", "k", "k", "q"])
 
     def fake_input(prompt: str = "") -> str:
         prompts.append(prompt)
@@ -295,9 +297,45 @@ def test_cli_arrange_failed_section_quit(monkeypatch: pytest.MonkeyPatch, capsys
     assert len(model.received) == 4
 
 
+def test_cli_arrange_export_after_the_end(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
+    scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
+    prompts: list[str] = []
+    answers = iter(["a", "k", "k", "x", "e"])  # 'x' is asked again
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    out = capsys.readouterr().out
+    folder = tmp_path / "outputs" / "arrangements"
+    json_file = folder / "hypnotic_3min_130bpm.json"
+    py_file = folder / "hypnotic_3min_130bpm.py"
+    assert json_file.exists() and py_file.exists()
+    assert str(json_file) in out and str(py_file) in out
+    assert prompts[-1] == "\n[e]xport / [q]uit: "
+    assert json.loads(json_file.read_text(encoding="utf-8"))["complete"] is True
+    assert "Clock.bpm = 130" in py_file.read_text(encoding="utf-8")
+
+
+def test_cli_arrange_quit_after_the_end_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
+    scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
+    feed(monkeypatch, "a", "k", "k", "q")
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    assert not (tmp_path / "outputs").exists()
+    assert "Exported" not in capsys.readouterr().out
+
+
 def test_cli_arrange_reject_then_approve(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     model = scripted_llm(monkeypatch, two_section_plan(), two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
-    feed(monkeypatch, "r", "shorter breakdown", "a", "k", "k")
+    feed(monkeypatch, "r", "shorter breakdown", "a", "k", "k", "q")
     assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
     assert "shorter breakdown" in [str(m.content) for m in model.received[1]]
 

@@ -15,7 +15,7 @@ from typing import Any
 import streamlit as st
 from langgraph.errors import GraphRecursionError
 
-from renardo_loop_agent import llm
+from renardo_loop_agent import llm, ui_arrangement
 from renardo_loop_agent import session as agent
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.prompts import EXPLANATION_LEVELS
@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 LLM_TOOLS = ("search_sounds", "search_docs", "validate_code")
 FINISHED = {"done", "failed"}
 DECISION_LABELS = {"play": "▶ Play", "copy": "Copy", "keep": "Keep", "reject": "Reject"}
+MODES = ("Loop", "Arrangement")
 
 
 # ---------------------------------------------------------------- state
@@ -49,6 +50,9 @@ def init_state() -> None:
         "notice": None,  # Toast text to show after the next rerun
         "confirm_clear": False,  # True while the "Clear memory" confirmation is shown
         "confirm_delete": None,  # thread_id whose delete confirmation is shown
+        "mode_active": MODES[0],  # Mode of the open session; the radio differs right after a switch
+        "pending_mode": None,  # Mode to select before the radio is drawn (after opening a session)
+        "infos": [],  # Info events of the last agent run (e.g. kick restored), shown on the section card
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -136,12 +140,26 @@ def stop_before_switch() -> None:
     st.session_state.playing = False
 
 
+def new_session(settings: dict[str, Any]) -> bool:
+    """Stop the music and start a fresh session in the current mode."""
+    stop_before_switch()
+    st.session_state.messages = []
+    st.session_state.infos = []
+    st.session_state.plan_editing = False
+    return build_session(settings)
+
+
 def open_session(thread_id: str, settings: dict[str, Any]) -> None:
     """Reopen a saved session: chat history and any pending code card / feedback come back."""
     stop_before_switch()
     st.session_state.messages = []
     if build_session(settings, thread_id=thread_id):
         restored = agent.restore_session(st.session_state.session)
+        # Show the session in its own mode (an arrangement opens the arrangement view)
+        mode = MODES[1] if restored.arrangement is not None else MODES[0]
+        st.session_state.pending_mode = mode
+        st.session_state.mode_active = mode
+        st.session_state.infos = []
         st.session_state.messages = list(restored.messages)
         st.session_state.payload = restored.payload
         st.session_state.status = restored.status
@@ -246,6 +264,8 @@ def render_event(event: agent.Event) -> None:
         st.markdown(f":red[✗ {event.node}: {event.text}]")
     elif event.kind == "reply":
         st.markdown(event.text)
+    elif event.kind == "info":
+        st.info(event.text)
 
 
 def run_agent(graph_input: Any) -> None:
@@ -270,6 +290,7 @@ def run_agent(graph_input: Any) -> None:
     for event in events:
         if event.kind == "reply":
             add_message("assistant", event.text)
+    st.session_state.infos = [event.text for event in events if event.kind == "info"]
 
     st.session_state.payload = payload
     st.session_state.card_id += 1
@@ -322,6 +343,10 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
 def sidebar() -> dict[str, Any]:
     """Settings, tools and actions; returns the chosen settings."""
     with st.sidebar:
+        if st.session_state.pending_mode is not None:  # Set before the radio exists in this run
+            st.session_state.mode = st.session_state.pending_mode
+            st.session_state.pending_mode = None
+        mode = st.radio("Mode", MODES, horizontal=True, key="mode")
         st.header("Settings")
         model = st.text_input("Model", value=llm.default_chat_model(), key="model")
         temperature = st.slider("Temperature", 0.0, 1.0, 0.7, step=0.1, key="temperature")
@@ -341,10 +366,13 @@ def sidebar() -> dict[str, Any]:
             "play_enabled": play_enabled,
         }
 
+        if mode != st.session_state.mode_active:
+            # Mode switch: silence the music and start a new session; the old one stays in the list
+            st.session_state.mode_active = mode
+            new_session(settings)
+            st.rerun()
         if st.button("New session", key="new_session", width="stretch"):
-            stop_before_switch()
-            st.session_state.messages = []
-            build_session(settings)
+            new_session(settings)
             st.rerun()
 
         applied = st.session_state.applied_settings
@@ -470,10 +498,18 @@ def main() -> None:
     settings = sidebar()
 
     st.title("Renardo Loop Agent")
-    st.caption("Describe a techno loop; the agent writes Renardo code, you preview, keep or reject it.")
+    if st.session_state.mode_active == MODES[0]:
+        st.caption("Describe a techno loop; the agent writes Renardo code, you preview, keep or reject it.")
 
     if st.session_state.config_error:
         st.error(f"Cannot start the agent: {st.session_state.config_error}")
+
+    if st.session_state.mode_active == MODES[1]:
+        helpers = ui_arrangement.AppHelpers(
+            run=run_agent, new_session=lambda: new_session(settings), add_message=add_message, notify=notify
+        )
+        ui_arrangement.render(settings, helpers)
+        return
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):

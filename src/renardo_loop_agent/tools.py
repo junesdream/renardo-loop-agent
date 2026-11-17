@@ -21,6 +21,13 @@ from renardo_loop_agent.code_guard import KickRule, check_code
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
 from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
+from renardo_loop_agent.safe_files import (
+    DEFAULT_NAME,
+    free_stem,
+    inside,
+    sanitize_name,
+    write_new,
+)
 from renardo_loop_agent.sound_library import (
     STYLES,
     Instrument,
@@ -34,8 +41,7 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TRACKS_DIR = PROJECT_ROOT / "outputs"  # Created on first save; git-ignored
 
-MAX_NAME_CHARS = 50
-DEFAULT_TRACK_NAME = "track"
+DEFAULT_TRACK_NAME = DEFAULT_NAME
 MAX_ERROR_CHARS = 1500  # Keep error text short for the LLM context
 MAX_CODE_LINE_CHARS = 300  # The failing code line quoted in a Renardo error
 STOP_CODE = "Clock.clear()"
@@ -287,20 +293,7 @@ def renardo_error_text(stderr_lines: list[str], sent_code: str, line_offset: int
 
 def sanitize_track_name(name: str) -> str:
     """Lowercase, only [a-z0-9_-], at most MAX_NAME_CHARS, never empty."""
-    cleaned = re.sub(r"[^a-z0-9_-]+", "_", name.lower())
-    cleaned = re.sub(r"_+", "_", cleaned).strip("_-")[:MAX_NAME_CHARS].strip("_-")
-    return cleaned or DEFAULT_TRACK_NAME
-
-
-def _free_track_path(tracks_dir: Path, stem: str) -> Path:
-    """First path <stem>.py, <stem>_2.py, ... that does not exist yet."""
-    candidate = tracks_dir / f"{stem}.py"
-    counter = 2
-    while candidate.exists():
-        suffix = f"_{counter}"
-        candidate = tracks_dir / f"{stem[: MAX_NAME_CHARS - len(suffix)]}{suffix}.py"
-        counter += 1
-    return candidate
+    return sanitize_name(name, DEFAULT_TRACK_NAME)
 
 
 # ---------------------------------------------------------------- args schemas
@@ -500,13 +493,9 @@ def save_track_tool(code: str, name: str, kick_rule: KickRule = "four_on_floor")
 
     tracks_dir = Path(TRACKS_DIR).resolve()
     tracks_dir.mkdir(parents=True, exist_ok=True)
-    target = _free_track_path(tracks_dir, sanitize_track_name(name)).resolve()
-    if target.parent != tracks_dir:
-        raise ValueError("refusing to write outside the tracks folder")
-
-    # 'x' mode never overwrites, even if a file appears in the meantime
-    with target.open("x", encoding="utf-8") as f:
-        f.write(code.rstrip("\n") + "\n")
+    stem = free_stem(tracks_dir, sanitize_track_name(name), (".py",))
+    target = inside(tracks_dir, f"{stem}.py")
+    write_new(target, code.rstrip("\n") + "\n")  # Never overwrites
 
     root = Path(PROJECT_ROOT).resolve()
     shown = target.relative_to(root) if target.is_relative_to(root) else target

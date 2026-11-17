@@ -32,6 +32,8 @@ from renardo_loop_agent.graph import (
     build_graph,
     initial_arrange_state,
     initial_state,
+    section_comments_of,
+    validate_plan,
 )
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import db as memory_db
@@ -387,8 +389,38 @@ def start_arrangement(
 
     Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
     """
-    graph_input = initial_arrange_state(style, minutes, bpm=bpm, user_message=message, play_enabled=play_enabled)
+    graph_input = arrange_input(style, minutes, bpm=bpm, message=message, play_enabled=play_enabled)
     return run_until_interrupt(session, graph_input, on_event=on_event)
+
+
+def arrange_input(
+    style: str, minutes: float, bpm: int | None = None, message: str = "", play_enabled: bool = True
+) -> dict[str, Any]:
+    """Graph input that starts an arrangement (like start_input for a loop).
+
+    Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
+    """
+    return initial_arrange_state(style, minutes, bpm=bpm, user_message=message, play_enabled=play_enabled)
+
+
+def arrangement_values(session: Session) -> dict[str, Any]:
+    """The graph state values of the session (for arrangement_progress and the export)."""
+    return dict(session.graph.get_state(session.config).values or {})
+
+
+def check_plan_edit(plan: dict[str, Any]) -> list[str]:
+    """Problems of a plan edited by the user (field rules and check_plan); [] when valid.
+    The graph checks the edit again, this is for showing errors before sending it."""
+    return validate_plan(plan)[1]
+
+
+def section_feedback(text: str) -> Command:
+    """Command that answers the feedback interrupt in an arrangement: any text (also 'done') is a
+    comment for the current section; ending is the front end's job."""
+    cleaned = text.strip()
+    if not cleaned:
+        raise ValueError("Feedback text must not be empty")
+    return Command(resume={"feedback": cleaned})
 
 
 def plan_value(action: str, plan: dict[str, Any] | None = None, comment: str | None = None) -> dict[str, Any]:
@@ -448,6 +480,7 @@ def arrangement_progress(state: dict[str, Any] | None) -> dict[str, Any] | None:
         "current": None,
         "section_codes": list(state.get("section_codes") or []),
         "section_stops": list(state.get("section_stops") or []),
+        "section_comments": section_comments_of(state),  # type: ignore[arg-type]
         "done": state.get("status") == ARRANGEMENT_DONE,
     }
     if not state.get("plan"):

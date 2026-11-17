@@ -32,7 +32,10 @@ from renardo_loop_agent.session import (
     RECURSION_LIMIT,
     Event,
     Session,
+    arrange_input,
     arrangement_progress,
+    arrangement_values,
+    check_plan_edit,
     confirm_resume,
     create_session,
     feedback_resume,
@@ -46,6 +49,7 @@ from renardo_loop_agent.session import (
     restore_session,
     retry_section,
     run_until_interrupt,
+    section_feedback,
     start_arrangement,
 )
 
@@ -597,6 +601,69 @@ def test_format_events_reports_a_restored_kick() -> None:
     events = format_events("validate", {"kick_restored": True, "status": "awaiting_confirmation"})
     assert events == [Event("validate", "info", KICK_RESTORED_NOTE)]
     assert format_events("validate", {"kick_restored": False}) == []
+
+
+# ---------------------------------------------------------------- restored history after a kick repair
+
+KICK_SECTIONS = [
+    {"name": "main", "bars": 48, "layers": ["kick", "hihat"]},
+    {"name": "main", "bars": 48, "layers": ["kick", "hihat", "bass"]},
+]
+CHANGED_KICK = 'k1 >> play("V...V...V...V...", dur=1/4)\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+REPAIRED = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+
+
+def test_restored_history_shows_the_repaired_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message(KICK_SECTIONS), submit(S1), submit(CHANGED_KICK))
+    start_arrangement(session, "hypnotic", 3)
+    run_until_interrupt(session, plan_approve())
+    events, payload = run_until_interrupt(session, confirm_resume("keep"))
+    assert payload is not None and payload["code"] == REPAIRED
+    assert Event("validate", "info", KICK_RESTORED_NOTE) in events
+    run_until_interrupt(session, confirm_resume("keep"))
+
+    reopened, _ = arrange_session(monkeypatch, thread_id=session.thread_id)
+    restored = restore_session(reopened)
+    shown = [m["code"] for m in restored.messages if m.get("code")]
+    assert shown == [S1, REPAIRED]  # Not the LLM's V... kick
+    assert any(m.get("code") == REPAIRED and "Kick kept from the previous section." in m["text"] for m in restored.messages)
+
+
+# ---------------------------------------------------------------- helpers for the UI
+
+
+def test_arrange_input_validates_the_request() -> None:
+    graph_input = arrange_input("acid", 4, bpm=140)
+    assert graph_input["mode"] == "arrange"
+    assert graph_input["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": 140}
+    with pytest.raises(ValidationError):
+        arrange_input("polka", 4)
+
+
+def test_check_plan_edit_reports_plan_problems() -> None:
+    plan = {"style": "hypnotic", "bpm": 130, "minutes": 3, "sections": SECTIONS}
+    assert check_plan_edit(plan) == []
+    no_main = {**plan, "sections": [{"name": "intro", "bars": 96, "layers": ["pad"], "kick_rule": "none"}]}
+    assert "The plan needs at least one 'main' section." in check_plan_edit(no_main)
+    bad_bars = {**plan, "sections": [{"name": "main", "bars": 5, "layers": ["kick"]}]}
+    assert any("multiple of 4" in error for error in check_plan_edit(bad_bars))
+
+
+def test_section_feedback_keeps_done_as_text() -> None:
+    assert section_feedback(" done ").resume == {"feedback": "done"}
+    with pytest.raises(ValueError):
+        section_feedback("   ")
+
+
+def test_arrangement_values_and_progress_include_section_comments(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message(), submit(S1), submit(S1))
+    start_arrangement(session, "hypnotic", 3)
+    run_until_interrupt(session, plan_approve())
+    run_until_interrupt(session, confirm_resume("reject", "darker hats"))
+    values = arrangement_values(session)
+    assert values["section_comments"] == ["darker hats"]
+    progress = arrangement_progress(values)
+    assert progress is not None and progress["section_comments"] == ["darker hats"]
 
 
 def test_restore_session_in_loop_mode_has_no_arrangement() -> None:

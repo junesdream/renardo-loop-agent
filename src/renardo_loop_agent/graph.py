@@ -522,6 +522,16 @@ def section_accepted(state: AgentState) -> dict[str, Any]:
     return {"section_codes": codes, "section_stops": stops, "section_index": index + 1}
 
 
+def _with_submit_args(message: AIMessage, call_id: str, code: str, explanation: str) -> AIMessage:
+    """Copy of `message` (same id) whose submit_code call `call_id` carries `code` and
+    `explanation`; other tool calls stay as they are."""
+    calls = [
+        {**call, "args": {**call["args"], "code": code, "explanation": explanation}} if call["id"] == call_id else call
+        for call in message.tool_calls
+    ]
+    return message.model_copy(update={"tool_calls": calls})
+
+
 def _last_ai_message(state: AgentState) -> AIMessage | None:
     """Return the newest message if it is an AIMessage."""
     messages = state["messages"]
@@ -793,8 +803,14 @@ def build_graph(
             explanation = args.explanation
             if kick_restored:
                 explanation = f"{explanation.rstrip()} {KICK_RESTORED_TEXT}".strip()
+            messages: list[AnyMessage] = list(tool_messages)
+            if kick_restored:
+                # Same message id: add_messages replaces the stored submit_code call in place, so
+                # the history (and the restored chat) shows the repaired code that was accepted,
+                # with the explanation the user saw
+                messages.insert(0, _with_submit_args(message, submit["id"], args.code, explanation))
             accepted: dict[str, Any] = {
-                "messages": tool_messages,
+                "messages": messages,
                 "code": args.code,
                 "explanation": explanation,
                 "next_idea": args.next_idea,

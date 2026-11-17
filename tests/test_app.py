@@ -10,6 +10,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from renardo_loop_agent import session as session_mod
+from renardo_loop_agent.arrangement import load_templates
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
@@ -49,6 +50,8 @@ class FakeAgent:
         self.taste = TasteProfile()  # What taste_profile returns
         self.cleared = 0  # clear_memory calls
         self.deleted: list[str] = []  # delete_session calls
+        self.values: dict[str, Any] = {}  # Graph state values (arrangement_values)
+        self.played_sections: list[int] = []  # play_section calls
 
     def create_session(self, **kwargs: Any) -> Any:
         if self.config_error:
@@ -98,6 +101,13 @@ class FakeAgent:
         self.played.append(code)
         return self.play_result
 
+    def arrangement_values(self, session: Any) -> dict[str, Any]:
+        return dict(self.values)
+
+    def play_section(self, session: Any, index: int) -> str:
+        self.played_sections.append(index)
+        return "OK: code is playing."
+
     def runtime_running(self) -> bool:
         return self.runtime
 
@@ -128,6 +138,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "taste_profile",
         "clear_memory",
         "delete_session",
+        "arrangement_values",
+        "play_section",
     ):
         monkeypatch.setattr(session_mod, name, getattr(agent, name))
     monkeypatch.setattr(session_mod, "save_code", lambda code, name: f"OK: saved to outputs/{name}.py")
@@ -804,3 +816,238 @@ def test_delete_keeps_taste(fake: FakeAgent) -> None:
     at.button(key="delete_yes_t1").click().run()
     assert fake.cleared == 0
     assert "**4** kept loops" in sidebar_text(at)
+
+
+# ---------------------------------------------------------------- arrangement mode
+
+ARR_SECTIONS = [
+    {"name": "main", "bars": 48, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": ""},
+    {"name": "breakdown", "bars": 16, "layers": ["hihat"], "kick_rule": "none", "notes": ""},
+    {"name": "main", "bars": 32, "layers": ["kick", "bass"], "kick_rule": "four_on_floor", "notes": ""},
+]
+ARR_PLAN = {"style": "hypnotic", "bpm": 130, "minutes": 3.0, "sections": ARR_SECTIONS}
+SECTION_ONE = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+SECTION_TWO = 'h1 >> play("-.-.", dur=1/4)'
+SECTION_THREE = 'k1 >> play("x...x...x...x...", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+
+
+def plan_payload(errors: list[str] | None = None) -> dict[str, Any]:
+    timing = [
+        {"index": 1, "name": "main", "start_bar": 1, "end_bar": 48, "start_s": 0.0, "duration_s": 88.6},
+        {"index": 2, "name": "breakdown", "start_bar": 49, "end_bar": 64, "start_s": 88.6, "duration_s": 29.5},
+        {"index": 3, "name": "main", "start_bar": 65, "end_bar": 96, "start_s": 118.2, "duration_s": 59.1},
+    ]
+    return {"type": "plan", "plan": ARR_PLAN, "timing": timing, "explanation": "Groove, break, groove.", "errors": errors or []}
+
+
+def arrangement_values(index: int, codes: list[str], status: str = "awaiting_confirmation", **extra: Any) -> dict[str, Any]:
+    return {
+        "mode": "arrange",
+        "status": status,
+        "plan": ARR_PLAN,
+        "plan_explanation": "Groove, break, groove.",
+        "section_index": index,
+        "section_codes": codes,
+        "section_stops": [[] for _ in codes],
+        **extra,
+    }
+
+
+def arrangement_app(fake: FakeAgent) -> AppTest:
+    """App switched to arrangement mode (new session, start form)."""
+    at = start_app()
+    at.radio(key="mode").set_value("Arrangement").run()
+    assert not at.exception
+    return at
+
+
+def at_section(fake: FakeAgent, payload: dict[str, Any] | None, values: dict[str, Any], infos: list[str] | None = None) -> AppTest:
+    """Arrangement mode with a given interrupt payload and graph state."""
+    at = arrangement_app(fake)
+    fake.values = values
+    at.session_state["payload"] = payload
+    at.session_state["infos"] = infos or []
+    at.run()
+    assert not at.exception
+    return at
+
+
+def keyed(at: AppTest, prefix: str) -> Any:
+    """The one button whose key starts with `prefix` (section card keys end with the card id)."""
+    matches = [b for b in at.button if b.key and b.key.startswith(prefix)]
+    assert len(matches) == 1, f"expected one {prefix!r} button, found {[b.key for b in matches]}"
+    return matches[0]
+
+
+def test_switching_to_arrangement_stops_music_and_starts_a_new_session(fake: FakeAgent) -> None:
+    at = at_code_card(fake)  # A loop session exists
+    created = len(fake.created)
+    at.radio(key="mode").set_value("Arrangement").run()
+    assert not at.exception
+    assert len(fake.created) == created + 1
+    assert fake.log[-2:] == ["stop", "create"]  # Music stopped before the new session
+    assert at.button(key="arr_plan") is not None
+    assert at.selectbox(key="arr_style").value in load_templates()
+    assert at.slider(key="arr_minutes").value == 6
+    assert not at.chat_input  # No loop chat in arrangement mode
+
+    at.radio(key="mode").set_value("Loop").run()
+    assert len(fake.created) == created + 2
+    assert at.chat_input
+
+
+def test_start_form_plans_with_own_bpm(fake: FakeAgent) -> None:
+    at = arrangement_app(fake)
+    at.selectbox(key="arr_style").set_value("acid")
+    at.slider(key="arr_minutes").set_value(4)
+    at.checkbox(key="arr_custom_bpm").check().run()
+    at.number_input(key="arr_bpm").set_value(140)
+    fake.queue(plan_payload(), status="awaiting_plan")
+    at.button(key="arr_plan").click().run()
+    assert not at.exception
+    graph_input = fake.inputs[-1]
+    assert graph_input["mode"] == "arrange"
+    assert graph_input["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": 140}
+
+
+def test_plan_is_shown_and_approved(fake: FakeAgent) -> None:
+    at = arrangement_app(fake)
+    fake.queue(plan_payload(), status="awaiting_plan")
+    at.button(key="arr_plan").click().run()
+    assert at.dataframe  # The plan table
+    assert any("Groove, break, groove." in m.value for m in at.markdown)
+    for key in ("plan_approve", "plan_edit", "plan_reject"):
+        assert at.button(key=key) is not None
+
+    fake.values = arrangement_values(0, [])
+    fake.queue({**CONFIRM, "code": SECTION_ONE, "played": False}, status="awaiting_confirmation")
+    at.button(key="plan_approve").click().run()
+    assert not at.exception
+    assert last_resume(fake) == {"action": "approve"}
+    assert any(code.value == SECTION_ONE for code in at.code)
+    assert keyed(at, "section_keep_0_") is not None
+
+
+def test_plan_reject_sends_the_comment(fake: FakeAgent) -> None:
+    at = at_section(fake, plan_payload(), {})
+    at.text_input(key="plan_reject_comment").set_value("longer breakdown")
+    fake.queue(plan_payload(), status="awaiting_plan")
+    at.button(key="plan_reject").click().run()
+    assert last_resume(fake) == {"action": "reject", "comment": "longer breakdown"}
+
+
+def test_plan_editor_shows_errors_of_an_invalid_plan(fake: FakeAgent) -> None:
+    at = at_section(fake, plan_payload(), {})
+    at.button(key="plan_edit").click().run()
+    assert not at.exception
+    assert at.button(key="plan_apply") is not None
+    # No 'main' section and too short: check_plan reports both, nothing is sent
+    at.session_state["plan_draft"] = [{"name": "intro", "bars": 16, "layers": ["pad"], "kick_rule": "none"}]
+    at.run()
+    inputs = len(fake.inputs)
+    at.button(key="plan_apply").click().run()
+    assert not at.exception
+    errors = " ".join(e.value for e in at.error)
+    assert "at least one 'main' section" in errors
+    assert "add up to 16 bars" in errors
+    assert len(fake.inputs) == inputs
+
+
+def test_plan_editor_sends_a_valid_edit(fake: FakeAgent) -> None:
+    at = at_section(fake, plan_payload(), {})
+    at.button(key="plan_edit").click().run()
+    fake.values = arrangement_values(0, [])
+    fake.queue({**CONFIRM, "code": SECTION_ONE, "played": False}, status="awaiting_confirmation")
+    at.button(key="plan_apply").click().run()
+    assert not at.exception
+    resume = last_resume(fake)
+    assert resume["action"] == "edit"
+    assert [s["name"] for s in resume["plan"]["sections"]] == ["main", "breakdown", "main"]
+
+
+def test_section_cards_show_done_current_and_pending(fake: FakeAgent) -> None:
+    payload = {**CONFIRM, "code": SECTION_TWO, "explanation": "Hats only.", "played": False}
+    values = arrangement_values(1, [SECTION_ONE], section_comments=["remove the kick"])
+    at = at_section(fake, payload, values, infos=["kick line restored from previous section"])
+    codes = [code.value for code in at.code]
+    assert SECTION_ONE in codes and SECTION_TWO in codes
+    assert all(code.proto.wrap_lines for code in at.code)
+    assert any(info.value == "kick line restored from previous section" for info in at.info)
+    assert any("1. remove the kick" in caption.value for caption in at.caption)
+    assert "Section 2/3" in at.get("progress")[0].proto.text
+
+    at.button(key="play_section_0").click().run()
+    assert fake.played_sections == [0]
+
+
+def test_section_keep_and_reject(fake: FakeAgent) -> None:
+    payload = {**CONFIRM, "code": SECTION_TWO, "played": False}
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE]))
+    fake.queue({**CONFIRM, "code": SECTION_THREE, "played": False}, status="awaiting_confirmation")
+    keyed(at, "section_keep_1_").click().run()
+    assert last_resume(fake) == {"decision": "keep"}
+
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE]))
+    at.text_input(key=keyed(at, "section_reject_1_").key.replace("section_reject", "section_reject_comment")).set_value("no hats")
+    fake.queue({**CONFIRM, "code": SECTION_TWO, "played": False}, status="awaiting_confirmation")
+    keyed(at, "section_reject_1_").click().run()
+    assert last_resume(fake) == {"decision": "reject", "comment": "no hats"}
+
+
+def test_section_play_then_play_again(fake: FakeAgent) -> None:
+    payload = {**CONFIRM, "code": SECTION_TWO, "played": False}
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE]))
+    assert keyed(at, "section_play_1_").label == "▶ Play"
+    fake.queue({**payload, "played": True}, status="awaiting_confirmation")
+    keyed(at, "section_play_1_").click().run()
+    assert last_resume(fake) == {"decision": "play"}
+    assert keyed(at, "section_play_1_").label == "▶ Play again"
+
+
+def test_failed_section_offers_retry_and_quit(fake: FakeAgent) -> None:
+    payload = {"type": "section_failed", "error": "Imports are not allowed", "section": 2}
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE], status="section_failed"))
+    assert any("Imports are not allowed" in e.value for e in at.error)
+    at.text_input(key=keyed(at, "retry_section_1_").key.replace("retry_section", "retry_comment")).set_value("simpler")
+    fake.queue({**CONFIRM, "code": SECTION_TWO, "played": False}, status="awaiting_confirmation")
+    keyed(at, "retry_section_1_").click().run()
+    assert last_resume(fake) == {"action": "retry", "comment": "simpler"}
+
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE], status="section_failed"))
+    created = len(fake.created)
+    keyed(at, "quit_arrangement_1_").click().run()
+    assert len(fake.created) == created + 1  # Fresh session, the old one stays in the list
+
+
+def test_finished_arrangement_offers_both_downloads(fake: FakeAgent) -> None:
+    values = arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done")
+    at = at_section(fake, None, values)
+    assert any("Arrangement finished" in s.value for s in at.success)
+    downloads = at.get("download_button")
+    labels = {d.proto.label for d in downloads}
+    assert {"Download JSON", "Download .py"} <= labels
+
+
+def test_partial_export_while_building(fake: FakeAgent) -> None:
+    at = at_section(fake, {**CONFIRM, "code": SECTION_TWO, "played": False}, arrangement_values(1, [SECTION_ONE]))
+    assert {"Download JSON", "Download .py"} <= {d.proto.label for d in at.get("download_button")}
+    assert any("Partial export" in c.value for c in at.caption)
+
+
+def test_opening_an_arrangement_session_switches_to_arrangement_mode(fake: FakeAgent) -> None:
+    fake.sessions = [SessionInfo(thread_id="arr1", title="Plan a 3-minute hypnotic track", created_at="2026-11-16T09:00:00+00:00", updated_at="2026-11-16T09:30:00+00:00")]
+    payload = {"type": "section_failed", "error": "boom", "section": 2}
+    fake.restored["arr1"] = RestoredSession(
+        messages=[{"role": "user", "text": "Plan a 3-minute hypnotic track"}],
+        payload=payload,
+        status="section_failed",
+        last_error="boom",
+        arrangement={"mode": "arrange"},
+    )
+    fake.values = arrangement_values(1, [SECTION_ONE], status="section_failed")
+    at = start_app()
+    at.button(key="session_arr1").click().run()
+    assert not at.exception
+    assert at.radio(key="mode").value == "Arrangement"
+    assert any("boom" in e.value for e in at.error)
+    assert keyed(at, "retry_section_1_") is not None

@@ -16,6 +16,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pydantic import ValidationError
 
+from renardo_loop_agent.export import save_arrangement
 from renardo_loop_agent.graph import ARRANGEMENT_DONE, SECTION_FAILED, initial_state
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.prompts import EXPLANATION_LEVELS
@@ -278,10 +279,27 @@ def run_arrangement(session: Session, style: str, minutes: float, bpm: int | Non
 
     state = session.graph.get_state(session.config).values
     progress = arrangement_progress(state)
-    if progress is not None and state.get("status") == ARRANGEMENT_DONE:
+    done = state.get("status") == ARRANGEMENT_DONE
+    if progress is not None and done:
         print_summary(progress)
     print_result(final_state(session))
-    return 0 if state.get("status") == ARRANGEMENT_DONE else 1
+    if done:
+        offer_export(state)
+    return 0 if done else 1
+
+
+def offer_export(state: dict[str, Any]) -> None:
+    """[e]xport writes the arrangement as .json and .py (outputs/arrangements); [q]uit ends."""
+    while (key := input("\n[e]xport / [q]uit: ").strip().lower()[:1]) not in ("e", "q"):
+        pass
+    if key == "q":
+        return
+    try:
+        json_path, py_path = save_arrangement(state)
+    except (OSError, ValueError) as exc:
+        print(f"Export failed: {exc}", file=sys.stderr)
+        return
+    print(f"Exported:\n  {json_path}\n  {py_path}")
 
 
 # ---------------------------------------------------------------- main
