@@ -331,4 +331,12 @@ SECTION_COMMENT_RULES = (
 
 NO_SECTION_COMMENT = "No user comment for this section yet."
 
-SECTION_COMMENT_TEMPLATE = "User's latest comment for this section: {comment}"
+SECTION_COMMENTS_HEADER = (
+    "User comments for this section, oldest first. Fulfil all of these wishes at the same time "
+    "(e.g. a hi-hat removed earlier stays removed); if two comments contradict each other, the "
+    "newer one wins:"
+)
+
+SECTION_RETRY_WITHOUT_COMMENT = (
+    "The previous attempts for this section failed. Try this section again with a fresh approach."
+)

@@ -41,9 +41,9 @@ from renardo_loop_agent.arrangement import (
     ArrangementPlan,
     bars_for_minutes,
     check_plan,
-    kick_continuity_error,
-    mentions_kick,
+    mentions_kick_in,
     needs_same_kick,
+    restore_kick_line,
     section_timing,
     stop_lines,
     template_plan,
@@ -88,6 +88,11 @@ PLAN_OK_TEXT = "Plan passed the check. Waiting for the user's decision."
 PLAN_APPROVED = "plan_approved"
 AWAITING_PLAN = "awaiting_plan"
 ARRANGEMENT_DONE = "arrangement_done"
+# Arrangement: a section failed MAX_ATTEMPTS times; the graph waits for retry (the front end can quit)
+SECTION_FAILED = "section_failed"
+SECTION_ACTIONS = ("retry",)
+KICK_RESTORED_TEXT = "Kick kept from the previous section."  # Appended to the explanation
+KICK_RESTORED_NOTE = "kick line restored from previous section"  # Event / tool result note
 
 Status = Literal[
     "running",
@@ -96,6 +101,7 @@ Status = Literal[
     "awaiting_plan",
     "plan_approved",
     "arrangement_done",
+    "section_failed",
     "done",
     "failed",
 ]
@@ -134,8 +140,14 @@ class AgentState(TypedDict):
     # Per section: the stop lines (e.g. "k1.stop()") for players of the previous section that the
     # accepted code no longer sets; default []
     section_stops: NotRequired[list[list[str]]]
-    # Latest user comment for the section being built (reject comment or feedback); default None
+    # All user comments for the section being built, oldest first (reject comments, feedback,
+    # retry comments); default []. Cleared by next_section.
+    section_comments: NotRequired[list[str]]
+    # Before Step 29 fix C: only the latest comment. Never written any more; old checkpoints that
+    # still have it are read through section_comments_of()
     section_comment: NotRequired[str | None]
+    # True if validate put the previous section's kick line back into the proposal; default False
+    kick_restored: NotRequired[bool]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -305,7 +317,7 @@ def initial_arrange_state(
         "section_index": 0,
         "section_codes": [],
         "section_stops": [],
-        "section_comment": None,
+        "section_comments": [],
         "plan_messages": [HumanMessage(content=text)],
         "plan_explanation": "",
         "plan_errors": [],
@@ -449,13 +461,30 @@ def section_context_message(state: AgentState) -> str:
     )
 
 
+def section_comments_of(state: AgentState) -> list[str]:
+    """The user's comments for the current section, oldest first. A checkpoint from before the
+    list existed only has section_comment (the latest comment): it becomes a one-item list."""
+    comments = state.get("section_comments")
+    if comments is not None:
+        return list(comments)
+    legacy = (state.get("section_comment") or "").strip()
+    return [legacy] if legacy else []
+
+
+def with_section_comment(state: AgentState, comment: str) -> dict[str, Any]:
+    """State update that appends a comment to the section's comments (never drops older ones)."""
+    return {"section_comments": [*section_comments_of(state), comment]}
+
+
 def section_comment_text(state: AgentState) -> str:
-    """The comment part of the section message: the latest comment (if any) and its rules."""
-    comment = (state.get("section_comment") or "").strip()
-    latest = (
-        prompts.SECTION_COMMENT_TEMPLATE.format(comment=comment) if comment else prompts.NO_SECTION_COMMENT
-    )
-    return f"{latest}\n{prompts.SECTION_COMMENT_RULES}"
+    """The comment part of the section message: all comments of the section and their rules."""
+    comments = [c.strip() for c in section_comments_of(state) if c.strip()]
+    if not comments:
+        listed = prompts.NO_SECTION_COMMENT
+    else:
+        numbered = "\n".join(f"{number}. {comment}" for number, comment in enumerate(comments, 1))
+        listed = f"{prompts.SECTION_COMMENTS_HEADER}\n{numbered}"
+    return f"{listed}\n{prompts.SECTION_COMMENT_RULES}"
 
 
 def has_section_proposal(state: AgentState) -> bool:
@@ -468,18 +497,18 @@ def has_section_proposal(state: AgentState) -> bool:
     return bool(code.strip()) and code != previous_code
 
 
-def kick_change_error(state: AgentState, code: str) -> str | None:
-    """Arrangement: feedback if `code` changes the previous section's kick line although the
-    section keeps the kick (four_on_floor + kick layer) and the user's latest comment for this
-    section does not ask for a kick change; None otherwise."""
+def kick_repair(state: AgentState, code: str) -> str | None:
+    """Arrangement: `code` with the previous section's kick line put back, or None if no repair
+    is needed. Applies when the section keeps the kick (from section 2, four_on_floor, kick
+    layer) and no user comment of this section mentions the kick."""
     plan = ArrangementPlan.model_validate(state.get("plan"))
     index = state.get("section_index", 0)
     codes = state.get("section_codes") or []
     if not 0 < index <= len(codes) or index >= len(plan.sections):
         return None  # First section (or no previous code): nothing to keep
-    if not needs_same_kick(plan.sections[index], index) or mentions_kick(state.get("section_comment")):
+    if not needs_same_kick(plan.sections[index], index) or mentions_kick_in(section_comments_of(state)):
         return None
-    return kick_continuity_error(codes[index - 1], code)
+    return restore_kick_line(codes[index - 1], code)
 
 
 def section_accepted(state: AgentState) -> dict[str, Any]:
@@ -513,10 +542,16 @@ def _next_language(state: AgentState, text: str) -> str:
     )
 
 
-def _failed_or(state_update: dict[str, Any], attempts: int, next_status: str) -> dict[str, Any]:
-    """Set status 'failed' once MAX_ATTEMPTS is reached, otherwise next_status."""
+def _failed_or(
+    state_update: dict[str, Any], attempts: int, next_status: str, arrange: bool = False
+) -> dict[str, Any]:
+    """Set status 'failed' once MAX_ATTEMPTS is reached, otherwise next_status.
+
+    In arrangement mode a failed section is SECTION_FAILED instead: the arrangement stays active
+    and the user can retry the section (last_error keeps the reason)."""
     state_update["attempts"] = attempts
-    state_update["status"] = "failed" if attempts >= MAX_ATTEMPTS else next_status
+    failed = SECTION_FAILED if arrange else "failed"
+    state_update["status"] = failed if attempts >= MAX_ATTEMPTS else next_status
     return state_update
 
 
@@ -709,7 +744,7 @@ def build_graph(
             "messages": [HumanMessage(content=prompts.REMINDER)],
             "last_error": "no tool call",
         }
-        return _failed_or(update, attempts, "running")
+        return _failed_or(update, attempts, "running", is_arrange(state))
 
     def validate(state: AgentState) -> dict[str, Any]:
         """Run the code guard on the submitted code."""
@@ -722,15 +757,22 @@ def build_graph(
         arrange = is_arrange(state)
         args: SubmitCodeArgs | None = None
         error: str | None = None
+        kick_restored = False
         try:
             args = (SectionCodeArgs if arrange else SubmitCodeArgs).model_validate(submit["args"])
         except ValidationError as exc:
             error = validation_error_text(exc)
         else:
+            if arrange:
+                # The kick continues unless the user asked for a change: put the previous kick
+                # line back instead of rejecting (no attempt). The repaired code is checked again
+                # in full below, so the security checks still apply to it.
+                repaired = kick_repair(state, args.code)
+                if repaired is not None:
+                    args = args.model_copy(update={"code": repaired})
+                    kick_restored = True
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
-            if error is None and arrange:
-                error = kick_change_error(state, args.code)  # The kick continues unless asked
             # Sections may repeat each other (e.g. outro = intro): no repeat check there
             if error is None and not arrange and mem.is_recent_duplicate(args.code):
                 error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
@@ -739,25 +781,34 @@ def build_graph(
         tool_messages: list[ToolMessage] = []
         for call in message.tool_calls:
             if call["id"] == submit["id"]:
-                content = error or SUBMIT_OK_TEXT
+                ok_text = f"{SUBMIT_OK_TEXT} ({KICK_RESTORED_NOTE})" if kick_restored else SUBMIT_OK_TEXT
+                content = error or ok_text
             else:
                 content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
             tool_messages.append(ToolMessage(content=content, tool_call_id=call["id"]))
 
         if args is not None and error is None:
-            if not is_arrange(state):  # Arrangement sections stay out of long-term memory
+            if not arrange:  # Arrangement sections stay out of long-term memory
                 mem.record_proposal(args.code, state["messages"])
-            return {
+            explanation = args.explanation
+            if kick_restored:
+                explanation = f"{explanation.rstrip()} {KICK_RESTORED_TEXT}".strip()
+            accepted: dict[str, Any] = {
                 "messages": tool_messages,
                 "code": args.code,
-                "explanation": args.explanation,
+                "explanation": explanation,
                 "next_idea": args.next_idea,
                 "last_error": None,
                 "status": "awaiting_confirmation",
             }
+            if arrange:
+                accepted["kick_restored"] = kick_restored
+            return accepted
 
-        update = {"messages": tool_messages, "last_error": error}
-        return _failed_or(update, state.get("attempts", 0) + 1, "running")
+        update: dict[str, Any] = {"messages": tool_messages, "last_error": error}
+        if arrange:
+            update["kick_restored"] = False
+        return _failed_or(update, state.get("attempts", 0) + 1, "running", arrange)
 
     def reply(state: AgentState) -> dict[str, Any]:
         """reply_only: show the message and wait for the next input; code and attempts unchanged."""
@@ -829,10 +880,9 @@ def build_graph(
             update["variations"] = new_variations(state)  # New proposal, new variations
             if comment:  # The comment is also a user message
                 update["reply_language"] = _next_language(state, comment)
-            if is_arrange(state):
-                # Without a comment the section comment is cleared, so an earlier kick
-                # exception does not carry over to the next proposal
-                update["section_comment"] = comment or None
+            if comment and is_arrange(state):
+                # Collected: every wish of this section stays (a reject without comment keeps them)
+                update.update(with_section_comment(state, comment))
         return update
 
     def play(state: AgentState) -> dict[str, Any]:
@@ -853,7 +903,7 @@ def build_graph(
             "messages": [HumanMessage(content=prompts.PLAY_ERROR_TEMPLATE.format(error=result))],
             "last_error": result,
         }
-        return _failed_or(update, state.get("attempts", 0) + 1, "running")
+        return _failed_or(update, state.get("attempts", 0) + 1, "running", arrange)
 
     def feedback(state: AgentState) -> dict[str, Any]:
         """Wait for the next user instruction, or end the session (loop mode only).
@@ -871,7 +921,7 @@ def build_graph(
         text = str(answer.get("feedback") or "").strip()
         if not text:
             raise ValueError("Feedback resume value needs 'feedback' text or 'done': true")
-        update: dict[str, Any] = {"section_comment": text} if is_arrange(state) else {}
+        update: dict[str, Any] = with_section_comment(state, text) if is_arrange(state) else {}
         return update | {
             "messages": [HumanMessage(content=text)],
             "feedback": text,
@@ -901,10 +951,39 @@ def build_graph(
             "decision": None,
             "feedback": None,
             "reply": None,
-            "section_comment": None,  # Comments belong to the section they were made in
+            "section_comments": [],  # Comments belong to the section they were made in
+            "section_comment": None,  # Old checkpoints: drop the single comment as well
+            "kick_restored": False,
             "status": "running",
         }
         update["variations"] = new_variations(state)  # New section: picked for its kick_rule
+        return update
+
+    def section_failed(state: AgentState) -> dict[str, Any]:
+        """A section failed MAX_ATTEMPTS times: wait for retry, the arrangement stays active.
+
+        Resume value {"action": "retry", "comment": "..."}: a fresh attempt budget for the same
+        section; the comment is treated like a reject comment. Quitting is the front end's job
+        (it simply does not resume)."""
+        index = state.get("section_index", 0)
+        answer = interrupt(
+            {"type": SECTION_FAILED, "error": state.get("last_error") or "", "section": index + 1}
+        )
+        action = answer.get("action") if isinstance(answer, dict) else None
+        if action not in SECTION_ACTIONS:
+            raise ValueError(f"Invalid section action {action!r}; expected one of {', '.join(SECTION_ACTIONS)}")
+        comment = str(answer.get("comment") or "").strip()
+        update: dict[str, Any] = {
+            "messages": [HumanMessage(content=comment or prompts.SECTION_RETRY_WITHOUT_COMMENT)],
+            "attempts": 0,
+            "last_error": None,
+            "decision": None,
+            "status": "running",
+            "variations": new_variations(state),
+        }
+        if comment:
+            update["reply_language"] = _next_language(state, comment)
+            update.update(with_section_comment(state, comment))
         return update
 
     # ------------------------------------------------------------ routing
@@ -926,6 +1005,8 @@ def build_graph(
     def route_retry(state: AgentState, success: str) -> str:
         if state.get("status") == "failed":
             return END
+        if state.get("status") == SECTION_FAILED:
+            return "section_failed"  # Arrangement: wait for retry instead of ending
         if state.get("last_error"):
             return "agent"
         return success
@@ -993,6 +1074,7 @@ def build_graph(
     builder.add_node("plan_check", plan_check)
     builder.add_node("plan_hitl", plan_hitl)
     builder.add_node("next_section", next_section)
+    builder.add_node("section_failed", section_failed)
 
     builder.add_conditional_edges(START, route_start, ["agent", "planner"])
     builder.add_conditional_edges(
@@ -1009,13 +1091,14 @@ def build_graph(
     builder.add_conditional_edges("reply", route_after_reply, ["hitl", "feedback"])
     builder.add_edge("tools", "agent")
     builder.add_conditional_edges(
-        "remind", lambda s: route_retry(s, "agent"), ["agent", END]
+        "remind", lambda s: route_retry(s, "agent"), ["agent", "section_failed", END]
     )
     builder.add_conditional_edges(
-        "validate", lambda s: route_retry(s, "hitl"), ["agent", "hitl", END]
+        "validate", lambda s: route_retry(s, "hitl"), ["agent", "hitl", "section_failed", END]
     )
+    builder.add_edge("section_failed", "agent")
     builder.add_conditional_edges("hitl", route_after_hitl, ["play", "agent", "feedback", "next_section"])
-    builder.add_conditional_edges("play", route_after_play, ["agent", "feedback", "hitl", END])
+    builder.add_conditional_edges("play", route_after_play, ["agent", "feedback", "hitl", "section_failed", END])
     builder.add_conditional_edges("feedback", route_after_feedback, ["agent", END])
 
     return builder.compile(checkpointer=checkpointer or InMemorySaver())

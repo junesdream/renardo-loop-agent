@@ -23,8 +23,10 @@ from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.graph import (
     ARRANGEMENT_DONE,
     DECISIONS,
+    KICK_RESTORED_NOTE,
     PLAN_ACTIONS,
     REPLY_TOOL_NAME,
+    SECTION_FAILED,
     SUBMIT_OK_TEXT,
     SUBMIT_TOOL_NAME,
     build_graph,
@@ -112,6 +114,8 @@ def format_events(node: str, update: dict[str, Any] | None) -> list[Event]:
         events.append(Event(node, "reply", str(update["reply"])))
     if update.get("last_error") and node in ERROR_NODES:
         events.append(Event(node, "error", shorten(update["last_error"], RESULT_CHARS)))
+    if node == "validate" and update.get("kick_restored"):
+        events.append(Event(node, "info", KICK_RESTORED_NOTE))
     if update.get("status") == ARRANGEMENT_DONE:
         events.append(Event(node, "info", "Arrangement finished: all sections are done."))
     return events
@@ -264,7 +268,7 @@ def history_from_messages(
     because the code card shows it.
     """
     passed = {
-        m.tool_call_id for m in messages if isinstance(m, ToolMessage) and str(m.content) == SUBMIT_OK_TEXT
+        m.tool_call_id for m in messages if isinstance(m, ToolMessage) and str(m.content).startswith(SUBMIT_OK_TEXT)
     }
     history: list[dict[str, Any]] = []
     proposals: list[int] = []  # Indexes of proposals in history
@@ -273,7 +277,8 @@ def history_from_messages(
             if _is_internal(message):
                 continue
             text = str(message.content)
-            history.append({"role": "user", "text": "Reject" if text == prompts.REJECT_WITHOUT_COMMENT else text})
+            shown = {prompts.REJECT_WITHOUT_COMMENT: "Reject", prompts.SECTION_RETRY_WITHOUT_COMMENT: "Retry"}
+            history.append({"role": "user", "text": shown.get(text, text)})
         elif isinstance(message, AIMessage):
             for call in message.tool_calls:
                 if call["name"] == SUBMIT_TOOL_NAME and call["id"] in passed:
@@ -312,6 +317,15 @@ def restore_session(session: Session) -> RestoredSession:
     arrangement = arrangement_progress(values)
     if arrangement is not None:
         messages = _arrangement_history(values) + messages
+    if isinstance(payload, dict) and payload.get("type") == SECTION_FAILED:
+        # A failed section waits for retry: same status and error as when it failed
+        return RestoredSession(
+            messages=messages,
+            payload=payload,
+            status=SECTION_FAILED,
+            last_error=values.get("last_error") or payload.get("error"),
+            arrangement=arrangement,
+        )
     if isinstance(payload, dict):
         return RestoredSession(
             messages=messages,
@@ -403,6 +417,18 @@ def plan_edit(plan: dict[str, Any]) -> Command:
 def plan_reject(comment: str = "") -> Command:
     """Command that rejects the plan; the comment goes to the planner."""
     return Command(resume=plan_value("reject", comment=comment))
+
+
+def section_retry_value(comment: str | None = None) -> dict[str, Any]:
+    """Resume value for the section_failed interrupt: retry the section."""
+    return {"action": "retry", "comment": (comment or "").strip()}
+
+
+def retry_section(comment: str | None = None) -> Command:
+    """Command that generates the failed section again with a fresh attempt budget; the
+    comment is treated like a reject comment (collected for the section). Run it with
+    run_until_interrupt like the other resume commands."""
+    return Command(resume=section_retry_value(comment))
 
 
 def arrangement_progress(state: dict[str, Any] | None) -> dict[str, Any] | None:

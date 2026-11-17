@@ -16,7 +16,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from renardo_loop_agent.graph import ARRANGEMENT_DONE, initial_state
+from renardo_loop_agent.graph import ARRANGEMENT_DONE, SECTION_FAILED, initial_state
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.prompts import EXPLANATION_LEVELS
 from renardo_loop_agent.session import (
@@ -30,6 +30,7 @@ from renardo_loop_agent.session import (
     final_state,
     plan_approve,
     plan_reject,
+    retry_section,
     run_until_interrupt,
     shorten,  # noqa: F401  (re-exported for backwards compatibility)
     shutdown,
@@ -206,6 +207,16 @@ def answer_section_feedback() -> dict[str, Any] | None:
     return {"feedback": text}
 
 
+def answer_section_failed(payload: dict[str, Any]) -> Command | None:
+    """A section failed: show the error; r = retry (optional short comment), q = quit (None)."""
+    print(f"\nSection {payload.get('section', '?')} failed: {payload.get('error') or 'unknown error'}")
+    while (key := input("[r]etry / [q]uit: ").strip().lower()[:1]) not in ("r", "q"):
+        pass
+    if key == "q":
+        return None
+    return retry_section(input("Short comment (optional): ").strip() or None)
+
+
 def section_header(current: dict[str, Any]) -> str:
     """'Section 2/6 – build – bars 25–56 – 0:44–1:43'."""
     return (
@@ -250,6 +261,11 @@ def run_arrangement(session: Session, style: str, minutes: float, bpm: int | Non
             if progress and progress["current"]:
                 print(f"\n=== {section_header(progress['current'])} ===")
             graph_input = Command(resume=answer_confirm(payload, arrange=True))
+        elif payload.get("type") == SECTION_FAILED:
+            graph_input = answer_section_failed(payload)
+            if graph_input is None:
+                print("\nArrangement cancelled.")
+                return 0
         elif payload.get("type") == "feedback":
             feedback = answer_section_feedback()
             if feedback is None:

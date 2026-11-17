@@ -20,7 +20,13 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from renardo_loop_agent import session as session_mod
-from renardo_loop_agent.graph import ARRANGEMENT_DONE, REPLY_TOOL_NAME
+from renardo_loop_agent.graph import (
+    ARRANGEMENT_DONE,
+    KICK_RESTORED_NOTE,
+    MAX_ATTEMPTS,
+    REPLY_TOOL_NAME,
+    SECTION_FAILED,
+)
 from renardo_loop_agent.memory import sessions as session_index
 from renardo_loop_agent.session import (
     RECURSION_LIMIT,
@@ -38,6 +44,7 @@ from renardo_loop_agent.session import (
     plan_value,
     play_section,
     restore_session,
+    retry_section,
     run_until_interrupt,
     start_arrangement,
 )
@@ -529,6 +536,67 @@ def test_restore_session_after_section_two(monkeypatch: pytest.MonkeyPatch) -> N
     assert restored.messages[0]["role"] == "user"
     assert restored.messages[1] == {"role": "assistant", "text": "Groove, breakdown, groove."}
     assert [m.get("code") for m in restored.messages if m.get("code")] == [S1, S2]  # S3 is on the card
+
+
+# ---------------------------------------------------------------- failed section: retry and restore
+
+BLOCKED = 'k1 >> play("x...x...x...x...", dur=1/4)\nimport os'
+
+
+def fail_section_one(monkeypatch: pytest.MonkeyPatch, *more: AIMessage) -> tuple[Session, dict[str, Any] | None]:
+    """An arrangement whose first section is blocked MAX_ATTEMPTS times."""
+    blocked = [submit(BLOCKED) for _ in range(MAX_ATTEMPTS)]
+    session, _ = arrange_session(monkeypatch, plan_message(), *blocked, *more)
+    start_arrangement(session, "hypnotic", 3)
+    events, payload = run_until_interrupt(session, plan_approve())
+    assert sum(event.kind == "error" for event in events) == MAX_ATTEMPTS
+    return session, payload
+
+
+def test_failed_section_does_not_end_the_arrangement(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, payload = fail_section_one(monkeypatch)
+    assert payload is not None and payload["type"] == SECTION_FAILED
+    assert payload["section"] == 1
+    assert "Imports are not allowed" in payload["error"]
+    assert values_of(session)["status"] == SECTION_FAILED
+    assert session.graph.get_state(session.config).next == ("section_failed",)
+
+
+def test_retry_section_resets_the_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = fail_section_one(monkeypatch, submit(S1))
+    assert values_of(session)["attempts"] == MAX_ATTEMPTS
+    _, payload = run_until_interrupt(session, retry_section("simpler please"))
+    assert payload is not None and payload["type"] == "confirm"
+    assert payload["code"] == S1
+    values = values_of(session)
+    assert values["attempts"] == 0
+    assert values["section_index"] == 0
+    assert values["section_comments"] == ["simpler please"]
+
+
+def test_retry_section_value() -> None:
+    assert retry_section().resume == {"action": "retry", "comment": ""}
+    assert retry_section("  louder  ").resume == {"action": "retry", "comment": "louder"}
+
+
+def test_restore_session_with_a_failed_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = fail_section_one(monkeypatch)
+    reopened, _ = arrange_session(monkeypatch, submit(S1), thread_id=session.thread_id)
+    restored = restore_session(reopened)
+    assert restored.status == SECTION_FAILED
+    assert restored.last_error is not None and "Imports are not allowed" in restored.last_error
+    assert restored.payload is not None and restored.payload["type"] == SECTION_FAILED
+    assert restored.arrangement is not None and restored.arrangement["current"]["number"] == 1
+    _, payload = run_until_interrupt(reopened, retry_section())  # The reopened session goes on
+    assert payload is not None and payload["code"] == S1
+    history = restore_session(reopened).messages
+    assert {"role": "user", "text": "Retry"} in history
+
+
+def test_format_events_reports_a_restored_kick() -> None:
+    events = format_events("validate", {"kick_restored": True, "status": "awaiting_confirmation"})
+    assert events == [Event("validate", "info", KICK_RESTORED_NOTE)]
+    assert format_events("validate", {"kick_restored": False}) == []
 
 
 def test_restore_session_in_loop_mode_has_no_arrangement() -> None:

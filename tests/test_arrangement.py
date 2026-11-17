@@ -282,30 +282,57 @@ KICK = 'k1 >> play("x...x...x...x...", dur=1/4)'
 WITH_KICK = KICK + '\nh1 >> play("..-.", dur=1/4)'
 
 
-def test_kick_continuity_identical_line_is_ok() -> None:
-    assert arrangement.kick_continuity_error(WITH_KICK, WITH_KICK + "\nb1 >> bass([0])") is None
+def test_restore_kick_line_identical_line_needs_no_repair() -> None:
+    assert arrangement.restore_kick_line(WITH_KICK, WITH_KICK + "\nb1 >> bass([0])") is None
 
 
-def test_kick_continuity_ignores_spacing_and_quotes() -> None:
-    assert arrangement.kick_continuity_error(WITH_KICK, "k1 >> play('x...x...x...x...', dur = 1/4)") is None
+def test_restore_kick_line_ignores_spacing_and_quotes() -> None:
+    assert arrangement.restore_kick_line(WITH_KICK, "k1 >> play('x...x...x...x...', dur = 1/4)") is None
 
 
 @pytest.mark.parametrize(
-    "code",
+    "kick",
     [
-        'k1 >> play("X...X...X...X...", dur=1/4)',  # Other pattern
+        'k1 >> play("V...V...V...V...", dur=1/4)',  # Other pattern (CLI test 3)
         'k1 >> play("x...x...x...x...", dur=1/4, amp=1.2)',  # Other arguments
-        'h1 >> play("..-.", dur=1/4)',  # Kick dropped
+        'd1 >> play("X...X...X...X...", dur=1/4)',  # Other player name: the previous one is used
     ],
 )
-def test_kick_continuity_changed_or_missing_kick_is_an_error(code: str) -> None:
-    error = arrangement.kick_continuity_error(WITH_KICK, code)
-    assert error is not None
-    assert error.startswith(f"Keep the kick line identical: {KICK}")
+def test_restore_kick_line_replaces_a_changed_kick_in_place(kick: str) -> None:
+    code = f'h1 >> play("..-.", dur=1/4)\n{kick}\nb1 >> bass([0, 3])'
+    assert arrangement.restore_kick_line(WITH_KICK, code) == f'h1 >> play("..-.", dur=1/4)\n{KICK}\nb1 >> bass([0, 3])'
 
 
-def test_kick_continuity_without_previous_kick_is_ok() -> None:
-    assert arrangement.kick_continuity_error('h1 >> play("-")', 'k1 >> play("x")') is None
+def test_restore_kick_line_replaces_a_kick_over_several_lines() -> None:
+    code = 'k1 >> play("V...V...",\n           dur=1/4)\nh1 >> play("-")'
+    assert arrangement.restore_kick_line(WITH_KICK, code) == f'{KICK}\nh1 >> play("-")'
+
+
+def test_restore_kick_line_inserts_a_missing_kick_at_the_top() -> None:
+    code = 'h1 >> play("..-.", dur=1/4)\nb1 >> bass([0, 3])'
+    assert arrangement.restore_kick_line(WITH_KICK, code) == f"{KICK}\n{code}"
+
+
+def test_restore_kick_line_removes_a_stop_of_the_kick_player() -> None:
+    code = 'k1.stop()\nh1 >> play("..-.", dur=1/4)'
+    assert arrangement.restore_kick_line(WITH_KICK, code) == f'{KICK}\nh1 >> play("..-.", dur=1/4)'
+
+
+@pytest.mark.parametrize(
+    ("previous", "code"),
+    [
+        ('h1 >> play("-")', 'k1 >> play("x")'),  # No kick in the previous section
+        (WITH_KICK, 'k1 >> play("V...'),  # Code does not parse: the guard reports it
+    ],
+)
+def test_restore_kick_line_without_previous_kick_or_valid_code_is_none(previous: str, code: str) -> None:
+    assert arrangement.restore_kick_line(previous, code) is None
+
+
+def test_mentions_kick_in_any_comment() -> None:
+    assert arrangement.mentions_kick_in(["remove the hi-hat", "make the kick softer"])
+    assert not arrangement.mentions_kick_in(["remove the hi-hat", "louder bass"])
+    assert not arrangement.mentions_kick_in([])
 
 
 @pytest.mark.parametrize(

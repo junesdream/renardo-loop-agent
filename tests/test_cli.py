@@ -259,6 +259,42 @@ def test_cli_arrange_q_in_section_feedback_cancels(
     assert len(model.received) == 2
 
 
+BLOCKED_KICK = 'k1 >> play("x...x...x...x...", dur=1/4)\nimport os'
+
+
+def test_cli_arrange_failed_section_retry_then_done(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocked = [submit(BLOCKED_KICK) for _ in range(3)]
+    model = scripted_llm(monkeypatch, two_section_plan(), *blocked, submit(KICK_AND_HATS), submit(HATS_ONLY))
+    prompts: list[str] = []
+    answers = iter(["a", "r", "simpler please", "k", "k"])
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    out = capsys.readouterr().out
+    assert "Section 1 failed: The code was rejected" in out
+    assert "[r]etry / [q]uit: " in prompts
+    assert "Status: arrangement_done" in out
+    assert "simpler please" in [str(m.content) for m in model.received[4]]
+
+
+def test_cli_arrange_failed_section_quit(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    blocked = [submit(BLOCKED_KICK) for _ in range(3)]
+    model = scripted_llm(monkeypatch, two_section_plan(), *blocked)
+    feed(monkeypatch, "a", "q")
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    out = capsys.readouterr().out
+    assert "Section 1 failed" in out
+    assert "Arrangement cancelled." in out
+    assert "Status: failed" not in out
+    assert len(model.received) == 4
+
+
 def test_cli_arrange_reject_then_approve(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     model = scripted_llm(monkeypatch, two_section_plan(), two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     feed(monkeypatch, "r", "shorter breakdown", "a", "k", "k")

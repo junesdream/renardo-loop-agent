@@ -221,23 +221,60 @@ def needs_same_kick(section: Section, index: int) -> bool:
     return index > 0 and section.kick_rule == "four_on_floor" and "kick" in section.layers
 
 
-def kick_continuity_error(previous_code: str, code: str) -> str | None:
-    """Feedback if `code` changes or drops the kick line of the previous section, else None.
+def mentions_kick_in(comments: list[str]) -> bool:
+    """True if any of the user's comments for a section talks about the kick."""
+    return any(mentions_kick(comment) for comment in comments)
 
-    Compared AST-normalized, so spacing and quote style do not count. No kick in the previous
-    section: nothing to keep.
+
+def _stops_player(statement: ast.stmt, player: str) -> bool:
+    """True for a top-level `k1.stop()` statement of `player`."""
+    call = statement.value if isinstance(statement, ast.Expr) else None
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "stop"
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == player
+    )
+
+
+def restore_kick_line(previous_code: str, code: str) -> str | None:
+    """`code` with the previous section's kick line put back; None if nothing must change.
+
+    The kick statement in `code` is replaced at the same place by the previous kick line (with
+    its player name); if `code` has no kick, the previous kick line is inserted at the top.
+    Top-level stop calls of that kick player (e.g. k1.stop()) are removed, the kick goes on.
+    Compared AST-normalized, so spacing and quote style do not count as a change. None as well
+    if the previous section has no kick or either code does not parse (the guard reports that).
     """
     previous = kick_line(previous_code)
     if previous is None:
         return None
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
     current = kick_line(code)
     if current is not None and current.normalized == previous.normalized:
         return None
-    return (
-        f"Keep the kick line identical: {previous.source}\n"
-        "The kick of the previous section continues in this section; change it only when the "
-        "user asks for a kick change."
-    )
+
+    lines = code.splitlines()
+    drop: set[int] = set()  # 0-based line numbers to remove
+    for statement in tree.body:
+        if _stops_player(statement, previous.player):
+            drop.update(range(statement.lineno - 1, (statement.end_lineno or statement.lineno)))
+    if current is None:
+        kept = [line for number, line in enumerate(lines) if number not in drop]
+        return "\n".join([previous.source, *kept])
+    result: list[str] = []
+    for number, line in enumerate(lines):
+        if number == current.start_line - 1:
+            result.append(previous.source)
+        elif current.start_line - 1 < number <= current.end_line - 1 or number in drop:
+            continue
+        else:
+            result.append(line)
+    return "\n".join(result)
 
 
 # ---------------------------------------------------------------- templates

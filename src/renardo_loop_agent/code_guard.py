@@ -635,6 +635,9 @@ class KickLine:
 
     source: str  # Exactly as in the code, e.g. 'k1 >> play("x...x...x...x...", dur=1/4)'
     normalized: str  # ast.unparse, so spaces and quote styles do not count as a change
+    player: str = ""  # Name of the kick player, e.g. "k1"
+    start_line: int = 0  # First and last line (1-based) of the statement in the code
+    end_line: int = 0
 
 
 def kick_line(code: str) -> KickLine | None:
@@ -651,7 +654,13 @@ def kick_line(code: str) -> KickLine | None:
         end = statement.end_lineno or statement.lineno
         if statement.lineno <= kick.line <= end:
             source = ast.get_source_segment(code, statement) or ast.unparse(statement)
-            return KickLine(source=source, normalized=ast.unparse(statement))
+            return KickLine(
+                source=source,
+                normalized=ast.unparse(statement),
+                player=kick.name,
+                start_line=statement.lineno,
+                end_line=end,
+            )
     return None
 
 
