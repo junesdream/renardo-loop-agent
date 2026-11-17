@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from langchain_core.language_models import BaseChatModel
+from helpers import GOOD_CODE, NEXT_IDEA, ScriptedModel, ai, call, submit
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -16,7 +16,6 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
 from pydantic import Field, ValidationError
@@ -62,23 +61,9 @@ from renardo_loop_agent.prompts import (
 from renardo_loop_agent.rag.search import SoundHit
 from renardo_loop_agent.renardo_runner import RunResult
 
-GOOD_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)'
 TRANSIENT_PREFIXES = (LANGUAGE_INSTRUCTION_PREFIX, VARIATION_INSTRUCTION_PREFIX)
 BAD_CODE = "import os"
-_ids = itertools.count()
-
-
-def call(name: str, **args: Any) -> dict[str, Any]:
-    """A tool call dict with a unique id."""
-    return {"name": name, "args": args, "id": f"call_{next(_ids)}"}
-
-
-def ai(*tool_calls: dict[str, Any], content: str = "") -> AIMessage:
-    """An AIMessage with the given tool calls."""
-    return AIMessage(content=content, tool_calls=list(tool_calls))
-
-
-NEXT_IDEA = "Add a rolling acid bassline."
+_ids = itertools.count()  # Unique thread ids
 
 
 def is_transient(message: Any) -> bool:
@@ -89,36 +74,6 @@ def is_transient(message: Any) -> bool:
 def real_user_messages(messages: list[Any]) -> list[HumanMessage]:
     """HumanMessages without the transient language / variation messages."""
     return [m for m in messages if isinstance(m, HumanMessage) and not is_transient(m)]
-
-
-def submit(code: str = GOOD_CODE, explanation: str = "Kick added.", next_idea: str = NEXT_IDEA) -> AIMessage:
-    """An AIMessage that calls submit_code."""
-    return ai(call("submit_code", code=code, explanation=explanation, next_idea=next_idea))
-
-
-class ScriptedModel(BaseChatModel):
-    """Returns pre-defined AIMessages in order and records what it received."""
-
-    responses: list[AIMessage] = Field(default_factory=list)
-    received: list[list[BaseMessage]] = Field(default_factory=list)
-    bound_tool_names: list[str] = Field(default_factory=list)
-    bound_tool_schemas: dict[str, dict[str, Any]] = Field(default_factory=dict)
-
-    @property
-    def _llm_type(self) -> str:
-        return "scripted"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedModel:  # type: ignore[override]
-        functions = [convert_to_openai_tool(t)["function"] for t in tools]
-        self.bound_tool_names = [f["name"] for f in functions]
-        self.bound_tool_schemas = {f["name"]: f for f in functions}
-        return self
-
-    def _generate(self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
-        self.received.append(list(messages))
-        if not self.responses:
-            raise AssertionError("ScriptedModel ran out of responses")
-        return ChatResult(generations=[ChatGeneration(message=self.responses.pop(0))])
 
 
 class FakeRunner:

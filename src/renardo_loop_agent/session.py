@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -18,13 +19,17 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMes
 from langgraph.types import Command
 
 from renardo_loop_agent import llm, prompts
+from renardo_loop_agent.arrangement import ArrangementPlan, section_timing, stop_lines
 from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.graph import (
+    ARRANGEMENT_DONE,
     DECISIONS,
+    PLAN_ACTIONS,
     REPLY_TOOL_NAME,
     SUBMIT_OK_TEXT,
     SUBMIT_TOOL_NAME,
     build_graph,
+    initial_arrange_state,
     initial_state,
 )
 from renardo_loop_agent.memory import context as memory_context
@@ -41,9 +46,11 @@ RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
 ARGS_CHARS = 120
 RESULT_CHARS = 200
 DONE_WORDS = {"done"}
-ERROR_NODES = {"validate", "play", "remind"}
+ERROR_NODES = {"validate", "play", "remind", "plan_check", "plan_retry"}
+TOOL_RESULT_NODES = {"tools", "plan_tools"}
 
-EventKind = Literal["tool_call", "tool_result", "reply", "error"]
+# info: a status note for the user, e.g. "arrangement finished" (front ends may ignore it)
+EventKind = Literal["tool_call", "tool_result", "reply", "error", "info"]
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +82,10 @@ class RestoredSession:
     """What a front end needs to show a reopened session."""
 
     messages: list[dict[str, Any]] = field(default_factory=list)  # {"role", "text", "code"?}
-    payload: dict[str, Any] | None = None  # Pending interrupt (code card or feedback)
+    payload: dict[str, Any] | None = None  # Pending interrupt (code card, feedback or plan)
     status: str | None = None
     last_error: str | None = None
+    arrangement: dict[str, Any] | None = None  # arrangement_progress(); None in loop mode
 
 
 def shorten(text: str, limit: int) -> str:
@@ -91,19 +99,22 @@ def format_events(node: str, update: dict[str, Any] | None) -> list[Event]:
     if not update:
         return []
     events: list[Event] = []
-    for message in update.get("messages", []):
+    # The planner writes into its own channel (plan_messages), the loop agent into messages
+    for message in [*(update.get("messages") or []), *(update.get("plan_messages") or [])]:
         if isinstance(message, AIMessage):
             for call in message.tool_calls:
                 if call["name"] == REPLY_TOOL_NAME:
                     continue  # The reply itself is its own event
                 args = json.dumps(call["args"], ensure_ascii=False)
                 events.append(Event(node, "tool_call", f"{call['name']}({shorten(args, ARGS_CHARS)})"))
-        elif isinstance(message, ToolMessage) and node == "tools":
+        elif isinstance(message, ToolMessage) and node in TOOL_RESULT_NODES:
             events.append(Event(node, "tool_result", shorten(str(message.content), RESULT_CHARS)))
     if node == "reply" and update.get("reply"):
         events.append(Event(node, "reply", str(update["reply"])))
     if update.get("last_error") and node in ERROR_NODES:
         events.append(Event(node, "error", shorten(update["last_error"], RESULT_CHARS)))
+    if update.get("status") == ARRANGEMENT_DONE:
+        events.append(Event(node, "info", "Arrangement finished: all sections are done."))
     return events
 
 
@@ -169,10 +180,11 @@ def run_until_interrupt(
 
 
 def _first_user_text(graph_input: Any) -> str | None:
-    """The user's prompt if graph_input starts a turn (initial_state), else None."""
+    """The user's prompt if graph_input starts a turn (initial_state or initial_arrange_state),
+    else None."""
     if not isinstance(graph_input, dict):
         return None
-    for message in graph_input.get("messages") or []:
+    for message in [*(graph_input.get("messages") or []), *(graph_input.get("plan_messages") or [])]:
         if isinstance(message, HumanMessage):
             return str(message.content)
     return None
@@ -277,20 +289,43 @@ def history_from_messages(
     return history
 
 
+def _arrangement_history(values: dict[str, Any]) -> list[dict[str, Any]]:
+    """The arrangement request and, once approved, the plan explanation (arrangement mode only)."""
+    history: list[dict[str, Any]] = []
+    for message in values.get("plan_messages") or []:
+        if isinstance(message, HumanMessage):
+            history.append({"role": "user", "text": str(message.content)})
+            break
+    # The loop agent only gets messages once the plan is approved and section 1 is being built
+    if values.get("plan") and values.get("plan_explanation") and values.get("messages"):
+        history.append({"role": "assistant", "text": str(values["plan_explanation"])})
+    return history
+
+
 def restore_session(session: Session) -> RestoredSession:
-    """Chat history, pending interrupt and status of a (re)opened session from its checkpoint."""
+    """Chat history, pending interrupt, status and arrangement progress of a (re)opened session
+    from its checkpoint (also in the middle of an arrangement, e.g. after a page reload)."""
     snapshot = session.graph.get_state(session.config)
     payload = snapshot.interrupts[0].value if snapshot.interrupts else None
     values = snapshot.values or {}
     pending_confirm = isinstance(payload, dict) and payload.get("type") == "confirm"
     messages = history_from_messages(values.get("messages", []), pending_confirm=pending_confirm)
+    arrangement = arrangement_progress(values)
+    if arrangement is not None:
+        messages = _arrangement_history(values) + messages
     if isinstance(payload, dict):
-        return RestoredSession(messages=messages, payload=payload, status=f"awaiting_{payload.get('type')}")
+        return RestoredSession(
+            messages=messages,
+            payload=payload,
+            status=f"awaiting_{payload.get('type')}",
+            arrangement=arrangement,
+        )
     return RestoredSession(
         messages=messages,
         payload=None,
         status=values.get("status"),
         last_error=values.get("last_error"),
+        arrangement=arrangement,
     )
 
 
@@ -323,6 +358,143 @@ def feedback_resume(text: str) -> Command:
     return Command(resume=feedback_value(text))
 
 
+# ---------------------------------------------------------------- arrangements
+
+
+def start_arrangement(
+    session: Session,
+    style: str,
+    minutes: float,
+    bpm: int | None = None,
+    message: str = "",
+    play_enabled: bool = True,
+    on_event: Callable[[Event], None] | None = None,
+) -> tuple[list[Event], dict[str, Any] | None]:
+    """Start an arrangement in the session: the planner runs until the plan interrupt.
+
+    Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
+    """
+    graph_input = initial_arrange_state(style, minutes, bpm=bpm, user_message=message, play_enabled=play_enabled)
+    return run_until_interrupt(session, graph_input, on_event=on_event)
+
+
+def plan_value(action: str, plan: dict[str, Any] | None = None, comment: str | None = None) -> dict[str, Any]:
+    """Resume value for the plan interrupt (approve / edit with a plan / reject with comment)."""
+    if action not in PLAN_ACTIONS:
+        raise ValueError(f"Invalid plan action {action!r}; expected one of {', '.join(PLAN_ACTIONS)}")
+    if action == "edit":
+        if not isinstance(plan, dict):
+            raise ValueError("An edit needs the edited plan as a dict")
+        return {"action": "edit", "plan": plan}
+    if action == "reject":
+        return {"action": "reject", "comment": (comment or "").strip()}
+    return {"action": "approve"}
+
+
+def plan_approve() -> Command:
+    """Command that approves the plan; the first section is built next."""
+    return Command(resume=plan_value("approve"))
+
+
+def plan_edit(plan: dict[str, Any]) -> Command:
+    """Command with the user's edited plan; it is checked without an LLM call."""
+    return Command(resume=plan_value("edit", plan=plan))
+
+
+def plan_reject(comment: str = "") -> Command:
+    """Command that rejects the plan; the comment goes to the planner."""
+    return Command(resume=plan_value("reject", comment=comment))
+
+
+def arrangement_progress(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Plan, timing and section progress of an arrangement; None in loop mode.
+
+    `state` are the graph state values. While the planner works there is no plan yet: plan is
+    None, timing empty and current None. After the last section, current is None and done True.
+    """
+    if not state or state.get("mode", "loop") != "arrange":
+        return None
+    progress: dict[str, Any] = {
+        "mode": "arrange",
+        "status": state.get("status"),
+        "plan": state.get("plan"),
+        "explanation": state.get("plan_explanation", ""),
+        "timing": [],
+        "current": None,
+        "section_codes": list(state.get("section_codes") or []),
+        "section_stops": list(state.get("section_stops") or []),
+        "done": state.get("status") == ARRANGEMENT_DONE,
+    }
+    if not state.get("plan"):
+        return progress
+    plan = ArrangementPlan.model_validate(state["plan"])
+    timing = section_timing(plan)
+    progress["timing"] = [t.model_dump() for t in timing]
+    index = state.get("section_index", 0)
+    if 0 <= index < len(plan.sections):
+        section, slot = plan.sections[index], timing[index]
+        progress["current"] = {
+            "index": index,
+            "number": index + 1,
+            "total": len(plan.sections),
+            "name": section.name,
+            "bars": section.bars,
+            "start_bar": slot.start_bar,
+            "end_bar": slot.end_bar,
+            "start_s": slot.start_s,
+            "end_s": slot.start_s + slot.duration_s,
+            "layers": list(section.layers),
+            "kick_rule": section.kick_rule,
+            "notes": section.notes,
+        }
+    else:
+        progress["done"] = True
+    return progress
+
+
+# The code playing in the shared Renardo runtime. It lives at module level, not in Session,
+# because there is one Renardo runtime per process (like the runner in tools.runner_provider),
+# shared by every session. Streamlit runs each browser session in its own thread, so every
+# read-play-update sequence holds _playback_lock: otherwise one thread could compute stop lines
+# from a code that another thread has just replaced or stopped. RLock: the helpers below take
+# it again inside a locked sequence.
+_playback_lock = threading.RLock()
+_last_played = ""
+
+
+def last_played_code() -> str:
+    """The code played last with play_code / play_section; '' after stop_playback."""
+    with _playback_lock:
+        return _last_played
+
+
+def _set_last_played(code: str) -> None:
+    global _last_played
+    with _playback_lock:
+        _last_played = code
+
+
+def play_section(session: Session, index: int) -> str:
+    """Play an accepted section with its kick_rule; first stop the players of the code that is
+    playing now and that the section does not set (e.g. when jumping from section 1 to 3).
+
+    Returns 'OK: ...' or 'ERROR: ...' like play_code.
+    """
+    values = session.graph.get_state(session.config).values or {}
+    codes = values.get("section_codes") or []
+    sections = (values.get("plan") or {}).get("sections") or []
+    if not 0 <= index < len(codes) or index >= len(sections):
+        return f"ERROR: section {index + 1} has no accepted code yet."
+    code = codes[index]
+    kick_rule: KickRule = sections[index].get("kick_rule", "four_on_floor")
+    with _playback_lock:  # Stop lines, play and update in one step
+        stops = stop_lines(last_played_code(), code)
+        result = str(TOOL_REGISTRY["play_code"].invoke({"code": "\n".join([*stops, code]), "kick_rule": kick_rule}))
+        if not _is_error(result):
+            _set_last_played(code)
+    return result
+
+
 def final_state(session: Session) -> dict[str, Any]:
     """Status, last error, current code and next idea of the session."""
     values = session.graph.get_state(session.config).values
@@ -339,7 +511,11 @@ def play_code(code: str, kick_rule: KickRule = "four_on_floor") -> str:
 
     Returns 'OK: ...', 'ERROR [code]: ...' (code error) or 'ERROR: ...' (environment error).
     """
-    return str(TOOL_REGISTRY["play_code"].invoke({"code": code, "kick_rule": kick_rule}))
+    with _playback_lock:
+        result = str(TOOL_REGISTRY["play_code"].invoke({"code": code, "kick_rule": kick_rule}))
+        if not _is_error(result):
+            _set_last_played(code)
+    return result
 
 
 def is_error(result: str) -> bool:
@@ -362,7 +538,11 @@ def runtime_running() -> bool:
 
 def stop_playback() -> str:
     """Silence all players but keep the Renardo runtime alive."""
-    return str(TOOL_REGISTRY["stop_playback"].invoke({}))
+    with _playback_lock:
+        result = str(TOOL_REGISTRY["stop_playback"].invoke({}))
+        if not _is_error(result):
+            _set_last_played("")  # Nothing plays: the next section needs no stop lines
+    return result
 
 
 def save_code(code: str, name: str) -> str:
@@ -372,6 +552,8 @@ def save_code(code: str, name: str) -> str:
 
 def shutdown() -> None:
     """Stop the shared Renardo runner if it is running."""
-    runner = runner_provider.peek()
-    if runner is not None and runner.is_running:
-        runner.stop()
+    with _playback_lock:
+        runner = runner_provider.peek()
+        if runner is not None and runner.is_running:
+            runner.stop()
+        _set_last_played("")

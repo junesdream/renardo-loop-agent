@@ -1,6 +1,7 @@
 """Terminal front end for the co-composer agent.
 
 Run with: uv run python -m renardo_loop_agent.cli [--no-play] [--explanation {short,detailed}]
+Arrangement: uv run python -m renardo_loop_agent.cli --arrange STYLE MINUTES [--bpm BPM] [--no-play]
 """
 
 from __future__ import annotations
@@ -13,22 +14,29 @@ from typing import Any
 
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
+from pydantic import ValidationError
 
-from renardo_loop_agent.graph import initial_state
+from renardo_loop_agent.graph import ARRANGEMENT_DONE, initial_state
 from renardo_loop_agent.llm import LLMConfigError
 from renardo_loop_agent.prompts import EXPLANATION_LEVELS
 from renardo_loop_agent.session import (
     RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
     Event,
+    Session,
+    arrangement_progress,
     confirm_value,
     create_session,
     feedback_value,
     final_state,
+    plan_approve,
+    plan_reject,
     run_until_interrupt,
     shorten,  # noqa: F401  (re-exported for backwards compatibility)
     shutdown,
+    start_arrangement,
     stop_playback,
 )
+from renardo_loop_agent.sound_library import STYLES
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -46,8 +54,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default="short",
         help="how much the agent explains its code (default: short)",
     )
+    parser.add_argument(
+        "--arrange",
+        nargs=2,
+        metavar=("STYLE", "MINUTES"),
+        help=f"plan and build a whole track section by section (styles: {', '.join(STYLES)}; 3-10 minutes)",
+    )
+    parser.add_argument("--bpm", type=int, help="tempo for --arrange (default: the style's tempo)")
     parser.add_argument("-v", "--verbose", action="store_true", help="show log messages")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.bpm is not None and args.arrange is None:
+        parser.error("--bpm needs --arrange")
+    if args.arrange is not None:
+        try:
+            args.arrange = (args.arrange[0], float(args.arrange[1]))
+        except ValueError:
+            parser.error(f"MINUTES must be a number, got {args.arrange[1]!r}")
+    return args
 
 
 def ask(prompt: str) -> str:
@@ -68,21 +91,27 @@ def print_event(event: Event) -> None:
         print(f"\n{event.text}\n")
     elif event.kind == "error":
         print(f"  ✗ {event.node}: {event.text}")
+    elif event.kind == "info":
+        print(f"\n{event.text}")
 
 
-def answer_confirm(payload: dict[str, Any]) -> dict[str, Any]:
-    """Show the proposal and return the resume value for the confirm interrupt."""
+def answer_confirm(payload: dict[str, Any], arrange: bool = False) -> dict[str, Any]:
+    """Show the proposal and return the resume value for the confirm interrupt.
+
+    In arrangement mode the choices are play / keep / reject (keep accepts the section).
+    """
     print(f"\n{payload.get('explanation', '')}")
     if payload.get("next_idea"):
         print(f"Next idea: {payload['next_idea']}")
     print()
     print(payload.get("code", ""))
     print()
-    choices = {"c": "copy", "r": "reject"}
-    prompt = "[c]opy / [r]eject: "
+    accept_key, accept = ("k", "keep") if arrange else ("c", "copy")
+    choices = {accept_key: accept, "r": "reject"}
+    prompt = f"[{accept_key}]{accept[1:]} / [r]eject: "
     if payload.get("play_enabled"):
         choices["p"] = "play"
-        prompt = "[p]lay / [c]opy / [r]eject: "
+        prompt = f"[p]lay / {prompt}"
 
     while (key := input(prompt).strip().lower()[:1]) not in choices:
         pass
@@ -115,6 +144,113 @@ def print_result(state: dict[str, Any]) -> None:
         print(f"\nStatus: {status}")
 
 
+# ---------------------------------------------------------------- arrangement
+
+
+def clock(seconds: float) -> str:
+    """92.3 -> '1:32'."""
+    total = round(seconds)
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def print_plan(payload: dict[str, Any]) -> None:
+    """The plan as a table (section | bars | time | layers | kick_rule), then the explanation."""
+    plan = payload.get("plan") or {}
+    rows = [("Section", "Bars", "Time", "Layers", "kick_rule")]
+    for section, timing in zip(plan.get("sections") or [], payload.get("timing") or [], strict=False):
+        start, end = timing["start_s"], timing["start_s"] + timing["duration_s"]
+        rows.append(
+            (
+                f"{timing['index']}. {section['name']}",
+                f"{timing['start_bar']}-{timing['end_bar']}",
+                f"{clock(start)}-{clock(end)}",
+                ", ".join(section.get("layers") or []),
+                str(section.get("kick_rule", "four_on_floor")),
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    print(f"\nPlan: {plan.get('style')}, {plan.get('minutes'):g} min, {plan.get('bpm')} BPM\n")
+    for number, row in enumerate(rows):
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip())
+        if number == 0:
+            print("  ".join("-" * width for width in widths))
+    if payload.get("explanation"):
+        print(f"\n{payload['explanation']}")
+    for error in payload.get("errors") or []:
+        print(f"  ✗ {error}")
+
+
+def answer_plan(payload: dict[str, Any]) -> Command | None:
+    """Show the plan; a = approve, r = reject with comment, q = quit (None). Edit is UI only."""
+    print_plan(payload)
+    while (key := input("\n[a]pprove / [r]eject / [q]uit: ").strip().lower()[:1]) not in ("a", "r", "q"):
+        pass
+    if key == "q":
+        return None
+    if key == "r":
+        return plan_reject(input("Short comment: "))
+    return plan_approve()
+
+
+def section_header(current: dict[str, Any]) -> str:
+    """'Section 2/6 – build – bars 25–56 – 0:44–1:43'."""
+    return (
+        f"Section {current['number']}/{current['total']} – {current['name']} – "
+        f"bars {current['start_bar']}–{current['end_bar']} – "
+        f"{clock(current['start_s'])}–{clock(current['end_s'])}"
+    )
+
+
+def print_summary(progress: dict[str, Any]) -> None:
+    """All accepted sections with their timing and code."""
+    plan = progress.get("plan") or {}
+    sections = plan.get("sections") or []
+    print(f"\n=== Arrangement: {plan.get('style')}, {plan.get('minutes'):g} min, {plan.get('bpm')} BPM ===")
+    for timing, section, code in zip(progress.get("timing") or [], sections, progress.get("section_codes") or [], strict=False):
+        start, end = timing["start_s"], timing["start_s"] + timing["duration_s"]
+        print(
+            f"\n# Section {timing['index']}/{len(sections)} – {section['name']} – "
+            f"bars {timing['start_bar']}–{timing['end_bar']} – {clock(start)}–{clock(end)} – "
+            f"kick: {section.get('kick_rule', 'four_on_floor')}"
+        )
+        print(code)
+
+
+def run_arrangement(session: Session, style: str, minutes: float, bpm: int | None, play: bool) -> int:
+    """Plan (approve / reject / quit), then build section by section; 0 when all are done."""
+    try:
+        _, payload = start_arrangement(session, style, minutes, bpm=bpm, play_enabled=play, on_event=print_event)
+    except ValidationError as exc:
+        print(f"Invalid arrangement request: {exc.errors()[0]['msg']}", file=sys.stderr)
+        return 2
+    while payload is not None:
+        graph_input: Any
+        if payload.get("type") == "plan":
+            graph_input = answer_plan(payload)
+            if graph_input is None:
+                print("\nArrangement cancelled.")
+                return 0
+        elif payload.get("type") == "confirm":
+            state = session.graph.get_state(session.config).values
+            progress = arrangement_progress(state)
+            if progress and progress["current"]:
+                print(f"\n=== {section_header(progress['current'])} ===")
+            graph_input = Command(resume=answer_confirm(payload, arrange=True))
+        else:
+            graph_input = Command(resume=answer(payload))
+        _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+
+    state = session.graph.get_state(session.config).values
+    progress = arrangement_progress(state)
+    if progress is not None and state.get("status") == ARRANGEMENT_DONE:
+        print_summary(progress)
+    print_result(final_state(session))
+    return 0 if state.get("status") == ARRANGEMENT_DONE else 1
+
+
+# ---------------------------------------------------------------- main
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one interactive composing session."""
     args = parse_args(argv)
@@ -127,6 +263,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     try:
+        if args.arrange is not None:
+            style, minutes = args.arrange
+            return run_arrangement(session, style, minutes, args.bpm, args.play)
         graph_input: Any = initial_state(ask("What should we build? "), play_enabled=args.play)
         while True:
             _, payload = run_until_interrupt(session, graph_input, on_event=print_event)

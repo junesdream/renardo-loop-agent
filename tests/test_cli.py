@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
+from helpers import (  # Shared scripted LLM and message helpers
+    ScriptedModel,
+    ai,
+    call,
+    submit,
+)
 
-from renardo_loop_agent.cli import answer, parse_args, shorten
+from renardo_loop_agent import session as session_mod
+from renardo_loop_agent.cli import answer, answer_confirm, main, parse_args, shorten
 
 
 def feed(monkeypatch: pytest.MonkeyPatch, *lines: str) -> None:
@@ -97,3 +105,90 @@ def test_confirm_without_next_idea_prints_no_line(
     feed(monkeypatch, "c")
     answer({"type": "confirm", "code": "", "explanation": "Kick", "play_enabled": True})
     assert "Next idea:" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- --arrange
+
+KICK_AND_HATS = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+HATS_ONLY = 'h1 >> play("-.-.", dur=1/4)'
+
+
+def two_section_plan() -> Any:
+    """submit_plan: 3 minutes at 130 BPM, an 88-bar main and an 8-bar breakdown without kick."""
+    sections = [
+        {"name": "main", "bars": 88, "layers": ["kick", "hihat"]},
+        {"name": "breakdown", "bars": 8, "layers": ["hihat"], "kick_rule": "none"},
+    ]
+    return ai(call("submit_plan", style="hypnotic", bpm=130, minutes=3, sections=sections, explanation="Long main, short break."))
+
+
+def scripted_llm(monkeypatch: pytest.MonkeyPatch, *responses: Any) -> ScriptedModel:
+    model = ScriptedModel(responses=list(responses))
+    monkeypatch.setattr(session_mod.llm, "get_chat_model", lambda **kwargs: model)
+    return model
+
+
+def test_arrange_option() -> None:
+    args = parse_args(["--arrange", "hypnotic", "6", "--bpm", "128"])
+    assert args.arrange == ("hypnotic", 6.0)
+    assert args.bpm == 128
+    assert parse_args([]).arrange is None
+
+
+@pytest.mark.parametrize("argv", [["--bpm", "128"], ["--arrange", "hypnotic", "six"], ["--arrange", "hypnotic"]])
+def test_arrange_option_errors(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(argv)
+
+
+def test_confirm_in_arrangement_offers_keep(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts: list[str] = []
+    answers = iter(["c", "k"])  # 'c' (copy) is not offered in arrangement mode
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    payload = {"type": "confirm", "code": HATS_ONLY, "explanation": "", "play_enabled": True}
+    assert answer_confirm(payload, arrange=True) == {"decision": "keep"}
+    assert prompts[0] == "[p]lay / [k]eep / [r]eject: "
+
+
+def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
+    feed(monkeypatch, "a", "k", "k")
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    out = capsys.readouterr().out
+    assert "Plan: hypnotic, 3 min, 130 BPM" in out
+    assert "Section" in out and "kick_rule" in out
+    assert "breakdown" in out and "none" in out
+    assert "Long main, short break." in out
+    assert "=== Section 1/2 – main – bars 1–88 – 0:00–2:42 ===" in out
+    assert "=== Section 2/2 – breakdown – bars 89–96 – 2:42–2:57 ===" in out
+    assert "Arrangement finished: all sections are done." in out
+    assert "=== Arrangement: hypnotic, 3 min, 130 BPM ===" in out
+    assert out.index(KICK_AND_HATS) < out.rindex(HATS_ONLY)
+    assert "Status: arrangement_done" in out
+
+
+def test_cli_arrange_reject_then_approve(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    model = scripted_llm(monkeypatch, two_section_plan(), two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
+    feed(monkeypatch, "r", "shorter breakdown", "a", "k", "k")
+    assert main(["--arrange", "hypnotic", "3", "--no-play"]) == 0
+    assert "shorter breakdown" in [str(m.content) for m in model.received[1]]
+
+
+def test_cli_arrange_quit_at_the_plan(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    model = scripted_llm(monkeypatch, two_section_plan())
+    feed(monkeypatch, "q")
+    assert main(["--arrange", "hypnotic", "3"]) == 0
+    assert "Arrangement cancelled." in capsys.readouterr().out
+    assert len(model.received) == 1
+
+
+def test_cli_arrange_invalid_style(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    model = scripted_llm(monkeypatch)
+    assert main(["--arrange", "polka", "3"]) == 2
+    assert "Invalid arrangement request" in capsys.readouterr().err
+    assert model.received == []

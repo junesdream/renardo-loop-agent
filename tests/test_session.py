@@ -2,24 +2,44 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from helpers import (  # Shared scripted LLM and message helpers
+    ScriptedModel,
+    ai,
+    call,
+    submit,
+)
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
+from pydantic import ValidationError
 
 from renardo_loop_agent import session as session_mod
-from renardo_loop_agent.graph import REPLY_TOOL_NAME
+from renardo_loop_agent.graph import ARRANGEMENT_DONE, REPLY_TOOL_NAME
+from renardo_loop_agent.memory import sessions as session_index
 from renardo_loop_agent.session import (
     RECURSION_LIMIT,
     Event,
     Session,
+    arrangement_progress,
     confirm_resume,
     create_session,
     feedback_resume,
     format_events,
+    last_played_code,
+    plan_approve,
+    plan_edit,
+    plan_reject,
+    plan_value,
+    play_section,
+    restore_session,
     run_until_interrupt,
+    start_arrangement,
 )
 
 # ---------------------------------------------------------------- format_events
@@ -270,3 +290,308 @@ def test_runtime_running_never_creates_a_runner(monkeypatch: pytest.MonkeyPatch)
 def test_runtime_running_reports_existing_runner(monkeypatch: pytest.MonkeyPatch, running: bool) -> None:
     monkeypatch.setattr(session_mod.runner_provider, "_runner", SimpleNamespace(is_running=running))
     assert session_mod.runtime_running() is running
+
+
+# ---------------------------------------------------------------- arrangements
+
+# 3 minutes at 130 BPM = 98 bars: main 48, breakdown 16 without kick, main 32
+SECTIONS = [
+    {"name": "main", "bars": 48, "layers": ["kick", "hihat"]},
+    {"name": "breakdown", "bars": 16, "layers": ["hihat"], "kick_rule": "none"},
+    {"name": "main", "bars": 32, "layers": ["kick", "bass"]},
+]
+S1 = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+S2 = 'k1.stop()\nh1 >> play("-.-.", dur=1/4)'
+S3 = 'k1 >> play("x...x...x...x...", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+
+
+def plan_message(sections: list[dict[str, Any]] | None = None) -> AIMessage:
+    args = {"style": "hypnotic", "bpm": 130, "minutes": 3, "sections": sections or SECTIONS}
+    return ai(call("submit_plan", **args, explanation="Groove, breakdown, groove."))
+
+
+def arrange_session(
+    monkeypatch: pytest.MonkeyPatch, *responses: AIMessage, thread_id: str | None = None
+) -> tuple[Session, ScriptedModel]:
+    """A real session (graph + SQLite checkpointer in tmp) on a scripted LLM."""
+    model = ScriptedModel(responses=list(responses))
+    monkeypatch.setattr(session_mod.llm, "get_chat_model", lambda **kwargs: model)
+    return create_session(thread_id=thread_id), model
+
+
+def values_of(session: Session) -> dict[str, Any]:
+    return session.graph.get_state(session.config).values
+
+
+def test_start_arrangement_stops_at_the_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message())
+    events, payload = start_arrangement(session, "hypnotic", 3)
+    assert payload is not None and payload["type"] == "plan"
+    assert len(payload["timing"]) == 3
+    assert payload["explanation"] == "Groove, breakdown, groove."
+    assert any(e.kind == "tool_call" and e.text.startswith("submit_plan(") for e in events)
+    info = session_index.get(session.thread_id)
+    assert info is not None and info.title.startswith("Plan a 3-minute hypnotic")
+
+
+def test_start_arrangement_rejects_an_invalid_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, model = arrange_session(monkeypatch)
+    with pytest.raises(ValidationError):
+        start_arrangement(session, "polka", 3)
+    assert model.received == []
+
+
+def test_plan_approve_builds_the_first_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message(), submit(S1))
+    start_arrangement(session, "hypnotic", 3)
+    _, payload = run_until_interrupt(session, plan_approve())
+    assert payload is not None and payload["type"] == "confirm"
+    assert payload["code"] == S1
+
+
+def test_plan_reject_asks_the_planner_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, model = arrange_session(monkeypatch, plan_message(), plan_message())
+    start_arrangement(session, "hypnotic", 3)
+    _, payload = run_until_interrupt(session, plan_reject("Longer breakdown"))
+    assert payload is not None and payload["type"] == "plan"
+    assert "Longer breakdown" in [str(m.content) for m in model.received[1]]
+
+
+def test_plan_edit_invalid_then_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, model = arrange_session(monkeypatch, plan_message(), submit(S1))
+    _, payload = start_arrangement(session, "hypnotic", 3)
+    assert payload is not None
+    no_main = {**payload["plan"], "sections": [{**sec, "name": "build"} if sec["name"] == "main" else sec for sec in payload["plan"]["sections"]]}
+    _, payload = run_until_interrupt(session, plan_edit(no_main))
+    assert payload is not None and payload["type"] == "plan"
+    assert payload["errors"] == ["The plan needs at least one 'main' section."]
+    assert len(model.received) == 1  # No LLM call for an edit
+    edited = {**payload["plan"], "sections": [*SECTIONS[:2], {**SECTIONS[2], "layers": ["kick", "bass", "synth"]}]}
+    _, payload = run_until_interrupt(session, plan_edit(edited))
+    assert payload is not None and payload["type"] == "confirm"
+    assert values_of(session)["plan"]["sections"][2]["layers"] == ["kick", "bass", "synth"]
+
+
+def test_plan_value_builds_the_resume_values() -> None:
+    assert plan_value("approve") == {"action": "approve"}
+    assert plan_value("reject", comment="  darker ") == {"action": "reject", "comment": "darker"}
+    assert plan_value("edit", plan={"style": "acid"}) == {"action": "edit", "plan": {"style": "acid"}}
+    assert plan_approve().resume == {"action": "approve"}
+    assert plan_reject().resume == {"action": "reject", "comment": ""}
+    with pytest.raises(ValueError):
+        plan_value("play")
+    with pytest.raises(ValueError):
+        plan_value("edit")
+
+
+@pytest.mark.parametrize("state", [None, {}, {"mode": "loop", "plan": {"sections": []}}, {"messages": []}])
+def test_arrangement_progress_is_none_in_loop_mode(state: dict[str, Any] | None) -> None:
+    assert arrangement_progress(state) is None
+
+
+def test_arrangement_progress_while_planning() -> None:
+    progress = arrangement_progress({"mode": "arrange", "plan": None, "status": "running"})
+    assert progress is not None
+    assert progress["plan"] is None
+    assert progress["timing"] == []
+    assert progress["current"] is None
+    assert progress["done"] is False
+
+
+def test_arrangement_progress_during_and_after_the_arrangement(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message(), submit(S1), submit(S2), submit(S3))
+    start_arrangement(session, "hypnotic", 3)
+    run_until_interrupt(session, plan_approve())
+    run_until_interrupt(session, confirm_resume("keep"))
+    progress = arrangement_progress(values_of(session))
+    assert progress is not None
+    assert len(progress["timing"]) == 3
+    assert progress["section_codes"] == [S1]
+    current = progress["current"]
+    assert (current["number"], current["total"], current["name"]) == (2, 3, "breakdown")
+    assert (current["start_bar"], current["end_bar"], current["bars"]) == (49, 64, 16)
+    assert current["kick_rule"] == "none"
+    assert round(current["start_s"], 2) == round(48 * 4 * 60 / 130, 2)
+    assert progress["done"] is False
+    run_until_interrupt(session, confirm_resume("keep"))
+    events, payload = run_until_interrupt(session, confirm_resume("keep"))
+    assert payload is None
+    assert any(e.kind == "info" and "Arrangement finished" in e.text for e in events)
+    progress = arrangement_progress(values_of(session))
+    assert progress is not None
+    assert progress["done"] is True
+    assert progress["current"] is None
+    assert progress["status"] == ARRANGEMENT_DONE
+    assert progress["section_codes"] == [S1, S2, S3]
+
+
+# ---------------------------------------------------------------- play_section
+
+
+@pytest.fixture
+def playback(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
+    """play_code / stop_playback without Renardo; returns what play_code received."""
+    sent: list[dict[str, Any]] = []
+
+    def play(args: dict[str, Any]) -> str:
+        sent.append(args)
+        return "ERROR [code]: broken" if "broken" in args["code"] else "OK: code is playing."
+
+    monkeypatch.setitem(session_mod.TOOL_REGISTRY, "play_code", SimpleNamespace(invoke=play))
+    monkeypatch.setitem(session_mod.TOOL_REGISTRY, "stop_playback", SimpleNamespace(invoke=lambda args: "OK: playback stopped."))
+    session_mod.stop_playback()  # Start with nothing playing
+    yield sent
+    session_mod.stop_playback()
+
+
+def stub_session(codes: list[str]) -> Session:
+    """A session whose state holds the accepted sections (no graph run needed)."""
+    values = {"mode": "arrange", "plan": {"sections": SECTIONS}, "section_codes": codes, "section_index": len(codes)}
+    graph = SimpleNamespace(get_state=lambda config: SimpleNamespace(values=values))
+    return Session(graph=graph, config={"configurable": {"thread_id": "stub"}})
+
+
+def test_play_section_stops_players_when_jumping(playback: list[dict[str, Any]]) -> None:
+    session = stub_session([S1, S2, S3])
+    assert play_section(session, 0).startswith("OK")
+    assert play_section(session, 2).startswith("OK")
+    assert playback[0] == {"code": S1, "kick_rule": "four_on_floor"}
+    assert playback[1] == {"code": "h1.stop()\n" + S3, "kick_rule": "four_on_floor"}
+    assert last_played_code() == S3
+
+
+def test_play_section_passes_the_section_kick_rule(playback: list[dict[str, Any]]) -> None:
+    session = stub_session([S1, S2, S3])
+    play_section(session, 0)
+    play_section(session, 1)
+    assert playback[1] == {"code": S2, "kick_rule": "none"}  # S2 stops k1 itself
+
+
+def test_play_section_after_stop_playback_has_no_stop_lines(playback: list[dict[str, Any]]) -> None:
+    session = stub_session([S1, S2, S3])
+    play_section(session, 0)
+    session_mod.stop_playback()
+    assert last_played_code() == ""
+    play_section(session, 2)
+    assert playback[1]["code"] == S3
+
+
+def test_play_code_is_remembered_for_play_section(playback: list[dict[str, Any]]) -> None:
+    session_mod.play_code(S1)
+    assert last_played_code() == S1
+    play_section(stub_session([S1, S2, S3]), 2)
+    assert playback[1]["code"] == "h1.stop()\n" + S3
+
+
+def test_failed_play_keeps_the_last_played_code(playback: list[dict[str, Any]]) -> None:
+    session_mod.play_code(S1)
+    assert session_mod.play_code("broken").startswith("ERROR")
+    assert last_played_code() == S1
+
+
+def test_play_section_without_accepted_code_is_an_error(playback: list[dict[str, Any]]) -> None:
+    assert play_section(stub_session([S1]), 2).startswith("ERROR: section 3")
+    assert playback == []
+
+
+# ---------------------------------------------------------------- restore in the middle of an arrangement
+
+
+def test_restore_session_with_an_open_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message())
+    start_arrangement(session, "hypnotic", 3)
+    reopened, _ = arrange_session(monkeypatch, submit(S1), thread_id=session.thread_id)
+    restored = restore_session(reopened)
+    assert restored.payload is not None and restored.payload["type"] == "plan"
+    assert restored.status == "awaiting_plan"
+    assert restored.arrangement is not None
+    assert restored.arrangement["plan"]["sections"][1]["kick_rule"] == "none"
+    assert restored.messages == [{"role": "user", "text": "Plan a 3-minute hypnotic techno track."}]
+    _, payload = run_until_interrupt(reopened, plan_approve())  # The reopened session goes on
+    assert payload is not None and payload["code"] == S1
+
+
+def test_restore_session_after_section_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = arrange_session(monkeypatch, plan_message(), submit(S1), submit(S2), submit(S3))
+    start_arrangement(session, "hypnotic", 3)
+    run_until_interrupt(session, plan_approve())
+    run_until_interrupt(session, confirm_resume("keep"))
+    run_until_interrupt(session, confirm_resume("keep"))
+    reopened, _ = arrange_session(monkeypatch, thread_id=session.thread_id)
+    restored = restore_session(reopened)
+    assert restored.payload is not None and restored.payload["type"] == "confirm"
+    assert restored.payload["code"] == S3
+    assert restored.arrangement is not None
+    assert restored.arrangement["current"]["number"] == 3
+    assert restored.arrangement["section_codes"] == [S1, S2]
+    assert restored.messages[0]["role"] == "user"
+    assert restored.messages[1] == {"role": "assistant", "text": "Groove, breakdown, groove."}
+    assert [m.get("code") for m in restored.messages if m.get("code")] == [S1, S2]  # S3 is on the card
+
+
+def test_restore_session_in_loop_mode_has_no_arrangement() -> None:
+    graph = SimpleNamespace(get_state=lambda config: SimpleNamespace(interrupts=(), values={"messages": [], "status": "done"}))
+    restored = restore_session(Session(graph=graph, config={"configurable": {"thread_id": "x"}}))
+    assert restored.arrangement is None
+    assert restored.status == "done"
+
+
+# ---------------------------------------------------------------- events of the planner
+
+
+def test_format_events_for_planner_nodes() -> None:
+    plan_call = AIMessage(content="", tool_calls=[{"name": "submit_plan", "args": {"style": "acid"}, "id": "p1"}])
+    assert format_events("planner", {"plan_messages": [plan_call]}) == [Event("planner", "tool_call", 'submit_plan({"style": "acid"})')]
+    result = ToolMessage(content="[hits]", tool_call_id="s1")
+    assert format_events("plan_tools", {"plan_messages": [result]}) == [Event("plan_tools", "tool_result", "[hits]")]
+    assert format_events("plan_check", {"last_error": "no main"}) == [Event("plan_check", "error", "no main")]
+    done = format_events("next_section", {"status": ARRANGEMENT_DONE})
+    assert [e.kind for e in done] == ["info"]
+
+
+def test_parallel_play_section_and_stop_playback_keep_a_consistent_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two threads (like two Streamlit browser sessions) play sections and stop at the same time.
+
+    The fake runner checks that no two sends overlap; at the end the remembered code matches the
+    last thing that really happened (a played section or a stop)."""
+    lock_free = threading.Lock()  # Held while a send runs; a second concurrent send would fail
+    history: list[str] = []  # What the runtime saw, in order
+    errors: list[BaseException] = []
+
+    def send(code: str) -> str:
+        if not lock_free.acquire(blocking=False):
+            raise AssertionError("two sends overlapped")
+        try:
+            time.sleep(0.001)  # Make overlaps likely if the session did not serialize them
+            history.append(code)
+        finally:
+            lock_free.release()
+        return "OK: done."
+
+    monkeypatch.setitem(session_mod.TOOL_REGISTRY, "play_code", SimpleNamespace(invoke=lambda args: send(args["code"])))
+    monkeypatch.setitem(session_mod.TOOL_REGISTRY, "stop_playback", SimpleNamespace(invoke=lambda args: send("STOP")))
+    session = stub_session([S1, S2, S3])
+    session_mod.stop_playback()
+    history.clear()
+
+    def worker(indexes: list[int]) -> None:
+        try:
+            for index in indexes * 20:
+                play_section(session, index)
+                if index == 2:
+                    session_mod.stop_playback()
+        except Exception as exc:  # Collected and re-raised in the main thread  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=([0, 2],)), threading.Thread(target=worker, args=([1, 0],))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == []
+    assert len(history) == 2 * 40 + 20  # 80 plays + 20 stops, none lost
+    last = history[-1]
+    expected = "" if last == "STOP" else next(code for code in (S1, S2, S3) if last.endswith(code))
+    assert last_played_code() == expected
+    session_mod.stop_playback()
