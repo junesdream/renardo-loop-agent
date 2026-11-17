@@ -13,7 +13,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel
 
@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 
 MAX_CODE_CHARS = 5000
 REJECTED_HEADER = "The code was rejected for these reasons:"  # First line of to_feedback()
+
+# Kick style per section: four_on_floor = kick on every beat (default, all techno styles),
+# free = no kick check (e.g. half-time intro), none = no kick player allowed (e.g. breakdown).
+# Only the kick check depends on it; security, name and player checks always run.
+KickRule = Literal["four_on_floor", "free", "none"]
+KICK_RULES: tuple[str, ...] = get_args(KickRule)
 
 # Builtins that could escape the live-coding sandbox
 BLOCKED_CALLS = {
@@ -604,10 +610,44 @@ def check_kick_four_on_the_floor(tree: ast.AST) -> list[GuardIssue]:
     return [GuardIssue(kind="style", message=message, line=kick.line)]
 
 
-def check_code(code: str, names: RenardoNames | None = None) -> GuardResult:
+def check_no_kick(tree: ast.AST) -> list[GuardIssue]:
+    """The code must not start a kick player (e.g. a breakdown section).
+
+    Uses the same kick detection as the four-on-the-floor check: a `name >> play("...")` with a
+    kick character in the pattern. Stopping a kick (k1.stop()) is not a kick player.
+    """
+    kick = _first_kick_player(tree)
+    if kick is None:
+        return []
+    message = (
+        f"This section must not contain a kick, but player '{kick.name}' plays the kick pattern "
+        f"{kick.pattern!r}. Remove the kick player or stop it with {kick.name}.stop(); keep the "
+        "other players."
+    )
+    return [GuardIssue(kind="style", message=message, line=kick.line)]
+
+
+def check_kick(tree: ast.AST, kick_rule: KickRule) -> list[GuardIssue]:
+    """The kick check for `kick_rule`: four_on_floor (every beat), free (none) or none (no kick)."""
+    if kick_rule == "four_on_floor":
+        return check_kick_four_on_the_floor(tree)
+    if kick_rule == "none":
+        return check_no_kick(tree)
+    if kick_rule == "free":
+        return []
+    raise ValueError(f"Unknown kick_rule {kick_rule!r}; expected one of {', '.join(KICK_RULES)}")
+
+
+def check_code(
+    code: str,
+    names: RenardoNames | None = None,
+    *,
+    kick_rule: KickRule = "four_on_floor",
+) -> GuardResult:
     """Check a Renardo code block for syntax, size, security and Renardo name problems.
 
     `names` defaults to the real names from the installed renardo package (loaded once).
+    `kick_rule` only selects the kick style check; security, name and player checks always run.
     """
     if not code.strip():
         return _blocked([GuardIssue(kind="syntax", message="Code is empty", line=None)])
@@ -622,7 +662,7 @@ def check_code(code: str, names: RenardoNames | None = None) -> GuardResult:
         return _blocked([GuardIssue(kind="syntax", message=exc.msg, line=exc.lineno)])
 
     visitor = _SecurityVisitor(names if names is not None else get_renardo_names())
-    visitor.issues.extend(check_kick_four_on_the_floor(tree))
+    visitor.issues.extend(check_kick(tree, kick_rule))
     visitor.visit(tree)
     if visitor.issues:
         return _blocked(visitor.issues)

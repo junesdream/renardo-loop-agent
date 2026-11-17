@@ -500,3 +500,79 @@ def test_all_kept_library_snippets_still_pass() -> None:
         if not check_code(s["code"], names=no_name_check).ok
     }
     assert failures == {}
+
+
+# ---------------------------------------------------------------- kick_rule
+
+NO_KICK = 'h1 >> play("-.-.", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
+FOUR_ON_FLOOR_KICK = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+HALF_TIME_KICK = 'k1 >> play("x.......", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
+
+
+@pytest.mark.parametrize(
+    ("kick_rule", "code", "ok"),
+    [
+        ("four_on_floor", NO_KICK, True),
+        ("four_on_floor", FOUR_ON_FLOOR_KICK, True),
+        ("four_on_floor", HALF_TIME_KICK, False),
+        ("free", NO_KICK, True),
+        ("free", FOUR_ON_FLOOR_KICK, True),
+        ("free", HALF_TIME_KICK, True),
+        ("none", NO_KICK, True),
+        ("none", FOUR_ON_FLOOR_KICK, False),
+        ("none", HALF_TIME_KICK, False),
+    ],
+)
+def test_kick_rule_matrix(kick_rule: code_guard.KickRule, code: str, ok: bool) -> None:
+    result = check_code(code, kick_rule=kick_rule)
+    assert result.ok is ok
+    assert all(issue.kind == "style" for issue in result.issues)
+
+
+def test_kick_rule_none_message_is_clear() -> None:
+    result = check_code(FOUR_ON_FLOOR_KICK, kick_rule="none")
+    assert len(result.issues) == 1
+    issue = result.issues[0]
+    assert issue.line == 1
+    assert "This section must not contain a kick" in issue.message
+    assert "k1" in issue.message
+
+
+def test_kick_rule_none_allows_stopping_the_kick() -> None:
+    code = 'k1.stop()\nh1 >> play("-.-.", dur=1/4)'
+    assert check_code(code, kick_rule="none").ok
+
+
+@pytest.mark.parametrize("kick_rule", code_guard.KICK_RULES)
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("import os", "Imports are not allowed"),
+        ("_x = 1", "Names starting with '_' are not allowed: _x"),
+        ('Server.record("x")', "Name 'Server' is not allowed"),
+        ('Server.record("x")', "Attribute 'record' is not allowed"),
+    ],
+)
+def test_security_issues_are_reported_for_every_kick_rule(
+    kick_rule: code_guard.KickRule, code: str, message: str
+) -> None:
+    result = check_code(code, kick_rule=kick_rule)
+    assert result.ok is False
+    assert message in [issue.message for issue in result.issues if issue.kind == "security"]
+
+
+@pytest.mark.parametrize("kick_rule", code_guard.KICK_RULES)
+def test_name_and_player_checks_run_for_every_kick_rule(kick_rule: code_guard.KickRule) -> None:
+    code = "kick >> pluck([0], scale=Scale.major_pentatonic)\ns1 >> plock([0])"
+    kinds = {issue.kind for issue in check_code(code, kick_rule=kick_rule).issues}
+    assert {"player", "name"} <= kinds
+
+
+@pytest.mark.parametrize("code", [NO_KICK, FOUR_ON_FLOOR_KICK, HALF_TIME_KICK])
+def test_default_kick_rule_is_four_on_the_floor(code: str) -> None:
+    assert check_code(code) == check_code(code, kick_rule="four_on_floor")
+
+
+def test_unknown_kick_rule_is_an_error() -> None:
+    with pytest.raises(ValueError, match="Unknown kick_rule"):
+        check_code(NO_KICK, kick_rule="half_time")  # type: ignore[arg-type]
