@@ -336,3 +336,27 @@ All decisions made by me, 2026-11-10.
 - SqliteStore needs an autocommit connection; checkpointer and index use separate connections.
 - Findings: reopened sessions do not show the old Play/Copy/Keep decisions (they are not stored as messages). Only one local user (`default`), no login.
 - Result: 611 passed, 1 skipped. Browser test: sessions survive a restart, reopen restores the card, Keep updates the taste, same prompt gives a new loop, Clear memory and delete work with confirmation.
+
+## Step 28: Block Renardo server access in the code guard
+
+**What**
+- Listed every public name that `from renardo.runtime import *` (in `exec_loop.py`) puts into the namespace of the generated code: about 400 names plus 936 two-character players. Each was rated dangerous or harmless.
+- `BLOCKED_NAMES` now also blocks the dangerous Renardo names: server and OSC objects (`Server`, `ServerManager`, `TempoServer`, `custom_osc_lib`), network (`urlopen`, Reaper backend), server control (`SynthDefs`, `effect_manager`, `buffer_manager`, `SCInstrument`), files (`settings`, SC code and sample libraries, startup file, `wave`, `write_to_file`), code execution (`FoxDotCode`, `execute`, `when`), whole packages (`renardo`) and `Go` (endless loop). `inspect` was added to the system modules.
+- New `BLOCKED_ATTRIBUTES`, checked on any object: e.g. `loadSynthDef`, `record`, `stopRecording`, `sclang`, `server`, `send`, `reload`, `code`, `load`. Names in `BLOCKED_NAMES` are blocked as attributes too.
+- New tests: server calls, alias (`s = Server; s.record(...)`), `x.sclang`, objects that reach the server (`Clock.server`), synth code injection (`pluck.code = ...; pluck.load()`), music code that must still pass, and all 117 kept snippets from the sound library.
+
+**Why**
+- The Step 28 analysis found that the guard allowed `Server.loadSynthDef("/tmp/x.scd")` and `Server.record("/tmp/a.aiff")`. `loadSynthDef` makes sclang interpret any file (sclang can run shell commands), and `record` joins the path with `os.path.join`, so an absolute path writes anywhere.
+- The full list found a second path to the same problem: every synth object (`pluck`, `bass`, ...) has `code` and `load()`, which write SuperCollider code to a temp file and let sclang run it.
+- Blocking attributes on any object stops aliases and objects that reach the server from music objects (`Clock.server`, `p1.metro.server`).
+
+**Alternative**
+- Block only `Server` by name: an alias or `Clock.server` gets around it.
+- Allowlist of Renardo names and methods: safest, but a lot of work and it would reject valid player methods the LLM finds in the docs.
+- Remove dangerous names from the runtime namespace in our own exec loop: stronger, but needs a copy of Renardo's `exec_loop.py` and would break when Renardo changes.
+
+**Learned**
+- A blocklist is only as good as the list of names it is checked against. Listing the real namespace found the synth `load()` path, which the first analysis missed.
+- `from renardo.runtime import *` waits up to 120 s for SuperCollider and then continues, so the list can be made without SuperCollider running.
+- Limitations: still a blocklist, not a sandbox. `loop("file.wav")` can read any audio file into a SuperCollider buffer (allowed, because it is a music function). `Clock.schedule` and `lambda` are still allowed. Attribute names like `send`, `load` or `code` are now blocked on every object, even where they would be harmless.
+- Result: all 117 kept snippets pass, with and without the real Renardo names (checked with a Python script; pytest not run in this step).

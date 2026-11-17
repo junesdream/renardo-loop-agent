@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from renardo_loop_agent import code_guard
@@ -403,3 +406,97 @@ def test_non_kick_players_may_use_dur_lists() -> None:
         "b1 >> bass([0, 3], dur=[3/4, 3/4, 1/2])"
     )
     assert check_code(code).ok
+
+
+# ---------------------------------------------------------------- Renardo server access
+
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+
+
+def security_messages(code: str) -> list[str]:
+    return [issue.message for issue in check_code(code).issues if issue.kind == "security"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'Server.loadSynthDef("/tmp/x.scd")',  # sclang interprets any file
+        'Server.record("/tmp/a.aiff")',  # Writes audio to any path
+        "Server.stopRecording()",
+    ],
+)
+def test_server_access_is_blocked(code: str) -> None:
+    messages = security_messages(code)
+    assert check_code(code).ok is False
+    assert "Name 'Server' is not allowed" in messages
+    assert any(message.startswith("Attribute '") for message in messages)
+
+
+def test_alias_of_server_does_not_help() -> None:
+    messages = security_messages('s = Server\ns.record("x")')
+    assert "Name 'Server' is not allowed" in messages
+    assert "Attribute 'record' is not allowed" in messages
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "x.sclang",
+        'Clock.server.loadSynthDef("/tmp/x.scd")',  # Server reachable from a music object
+        's = Clock\ns.record("x")',
+        'pluck.code = "unixCmd"\npluck.load()',  # sclang interprets the synth code
+        "Main.inspect",  # Module reachable as an attribute
+    ],
+)
+def test_dangerous_attributes_are_blocked_on_any_object(code: str) -> None:
+    assert check_code(code).ok is False
+    assert security_messages(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "settings.set('x', 1)",
+        "urlopen('http://example.com')",
+        "FoxDotCode.namespace",
+        "Go()",
+        "renardo.runtime",
+    ],
+)
+def test_dangerous_renardo_names_are_blocked(code: str) -> None:
+    assert check_code(code).ok is False
+    assert security_messages(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "Clock.bpm = 132",
+        "Clock.clear()",
+        "k1.stop()",
+        'k1 >> play("x...x...x...x...", dur=1/4).every(4, "stutter", 2)',
+        "b1 >> bass([0, 3], dur=4, lpf=linvar([400, 2000], 16))",
+        "Scale.default = Scale.minor",
+    ],
+)
+def test_music_code_still_passes(code: str) -> None:
+    assert check_code(code).ok
+
+
+def test_all_kept_library_snippets_still_pass() -> None:
+    """The blocklists must not reject any tested snippet. Name checks are skipped (they depend on
+    the installed SC code library and are tested above); security, player and kick checks run."""
+    results = json.loads((DATA_DIR / "audition_results.json").read_text(encoding="utf-8"))
+    kept = {sid for sid, entry in results.items() if entry.get("status") == "keep"}
+    lines = (DATA_DIR / "sound_library.jsonl").read_text(encoding="utf-8").splitlines()
+    snippets = [json.loads(line) for line in lines if line.strip()]
+    kept_snippets = [s for s in snippets if s["id"] in kept]
+    assert len(kept_snippets) == len(kept) > 0
+
+    no_name_check = RenardoNames(scales=None, synths=None)
+    failures = {
+        s["id"]: check_code(s["code"], names=no_name_check).to_feedback()
+        for s in kept_snippets
+        if not check_code(s["code"], names=no_name_check).ok
+    }
+    assert failures == {}
