@@ -519,3 +519,54 @@ All decisions made by me, 2026-11-10.
 - Tests must never reach the network: `conftest.py` replaces the httpx transport with one that fails like being offline, and points the cache to `tmp_path`; tests that need answers use their own `httpx.MockTransport`.
 - Following redirects automatically would request the next host before it can be checked; redirects are therefore handled one hop at a time.
 - Wikipedia has no own article for most of the library's styles (hypnotic, raw, groove, …): those get the general techno summary, which is honest but less specific.
+
+## Step 35: Deterministic style lookup
+
+**What**
+- First a prompt fix: `STYLE_INFO_RULE` as step 1 of the agent workflow ("if the user asks about a style or names one for the first time, call `lookup_style_info(style)` once BEFORE `search_sounds` and use one fact in the explanation"), `PLANNER_STYLE_INFO_RULE` for the planner (once per plan). Both are only in the prompt when the `lookup_style_info` switch is on (`build_system_prompt(style_info=...)`, `build_planner_prompt(style_info=...)`); the graph and the developer prompt view use the same switch.
+- Then the deterministic version: before the agent's first LLM call of a user turn (loop mode), the graph detects the style in the user's message with the existing detection and aliases (`request_style`); before the planner it uses the style of the arrangement request. If the style was not looked up in this session yet, the graph invokes the `lookup_style_info` tool itself, inside the run (`tool.invoke(args, config)`), so it shows up in LangSmith as a tool run.
+- The result goes into the history as a tool-call pair (an `AIMessage` with the call and its `ToolMessage`, call id prefix `auto_style_info_`), with the untrusted wrapper unchanged. The LLM sees it like a call of its own; the event list shows it too.
+- New state field `styles_looked_up` (default `[]` for old checkpoints). Skipped when the switch is off, no style is found, or the style was looked up before. An `ERROR` result adds nothing and the turn continues; the style still counts as looked up, so an offline Wikipedia does not cost 5 s on every call.
+
+**Why**
+- Live test "What is typical for acid techno? Build a short acid loop based on that.": the tool was bound and on, but `gpt-4.1-mini` called `search_sounds` three times and never `lookup_style_info` (LangSmith trace). The explicit prompt rule did not change that in the next live test either.
+- Same lesson as Steps 19, 26 and 29: when a behaviour must happen, the code does it; the prompt explains it.
+
+**Alternative**
+- Only the prompt rule: tried first, ignored by the default model.
+- Forcing the tool call with `tool_choice`: works for one call, but it would force a tool on every agent step (also retries and follow-ups) and depends on provider support through OpenRouter.
+- A `HumanMessage` with the style info as context: simpler, but it would not show as a tool run in LangSmith and the LLM would not see it as tool output.
+
+**Learned**
+- A tool call the graph makes itself needs a valid pair: a `ToolMessage` without the `AIMessage` that called it is rejected by the providers.
+- Tests stay offline: `conftest.py` makes every Wikipedia request fail, so the auto lookup adds nothing in all older tests; the new tests install their own mock pages.
+
+## Step 36: ChatGPT critique + modification policy
+
+**What**
+- ChatGPT reviewed the README (Easy task E1, raw answer in `docs/chatgpt_review_raw.md`). What I adopted, partly adopted and did not adopt is in `docs/chatgpt_review.md`.
+- **Modification policy** (critique #5 and my own evaluation finding: on "Make the bass darker." both models also changed the kick):
+  - Prompt: `MODIFICATION_POLICY` in the agent prompt: change only the targeted instruments, keep every other player line, rewrite the whole loop only on request, explain an unavoidable extra change.
+  - Code (`modification.py`): the comment is mapped to layers with the existing words (`LAYER_WORDS`, kick words first so "bass drum" is the kick, plus `INSTRUMENT_ALIASES`); the layers give the player prefixes (`LAYER_PLAYER_PREFIX`). No target, or a request for a whole new loop ("completely new loop", "start over", "komplett neu"), means no restriction.
+  - Graph: a feedback comment (and a first message that comes with an existing loop, like the evaluation's follow-up case) sets `mod_targets` and `mod_base` (the loop the comment is about). `validate` compares the new code with `mod_base` player by player (AST-normalized statements per player). Changed players of untargeted layers (edited, added or removed) get **one** fix hint; the next time their lines are restored from `mod_base`, the repaired code passes the full guard again, and the explanation drops the sentences about them and says what was kept. A Reject keeps the restriction (widened by layers named in the reject comment) and gives a new hint; players with an unknown prefix are not judged.
+  - 9 regression tests (14 cases) in `tests/test_modification.py`: bass darker keeps `k1` / `h1`, "more hats" keeps the bass, a full new loop is not restricted, the restored code stays valid, one hint then restore, hint followed means no restore, the first-message case. Two older tests had scripted answers that changed untargeted players; their comments / answers now match what they test.
+- **README** (critique #1, 3, 4, 6, 7, 9, 10): "AST-based static validation (not a sandbox)" with a threat model; a design rationale table; the HITL boundary; RAG sampling and its limits; the evaluation called a preliminary benchmark; "187 auditioned, 183 kept" everywhere; E1 in the optional tasks.
+- `docs/listening_test.md`: a blind listening test template with 10 loops from the evaluation run (5 per model, same prompts) and 5 criteria (1-5); I fill in the ratings.
+
+**Why**
+- Two independent signals (my evaluation and the review) pointed at the same weakness. In music production, keeping what the user did not ask to change is basic.
+- The policy follows the kick auto-repair of arrangement mode (Step 29): prompt rules alone were not reliable, a deterministic check with one hint and then a repair is.
+- One hint before restoring gives the LLM the chance to make a change that fits (e.g. it can explain why another layer had to move); the restore is the safety net.
+- Most review points were about credibility, not features: naming limits honestly is cheaper and safer than new code before the review.
+
+**Alternative**
+- Restore at once, without a hint: simpler, but the LLM never learns in the turn what it did wrong, and its explanation would describe changes that are gone.
+- Only the prompt policy: the evaluation shows the prompt alone does not hold.
+- Restrict by parameters, not players ("only the lpf of the bass"): finer, but the comment would have to be parsed much deeper; players are the unit the user hears.
+- Folder restructure, larger benchmark and a second judge, isolated execution: see `docs/chatgpt_review.md` (future work, too risky or too expensive right before the review).
+
+**Learned**
+- A first message that comes with existing code is a comment on that loop too; without that case the evaluation's follow-up would never reach the policy.
+- Player-by-player comparison must ignore spacing and quote style (AST dump), or reformatting counts as a change.
+- Target detection uses English instrument words (German only where the word is the same: Bass, Kick, Hi-Hats); a comment in another language may get no restriction (documented in the README).
+- The evaluation report is from before the policy; the follow-up case has to be run again to measure the effect.

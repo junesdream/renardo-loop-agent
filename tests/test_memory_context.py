@@ -341,7 +341,8 @@ def test_read_failure_does_not_break_the_agent(broken_store: None, caplog: pytes
     # Keep and the next turn still work
     model.responses = [submit(loop_code(2))]
     graph.invoke(Command(resume={"decision": "keep"}), config)
-    result = graph.invoke(Command(resume={"feedback": "Add a bass"}), config)
+    # loop_code(2) changes hats and bass, so the comment names both (modification policy)
+    result = graph.invoke(Command(resume={"feedback": "Change the hats and the bass"}), config)
     assert result["__interrupt__"][0].value["code"] == loop_code(2)
 
 

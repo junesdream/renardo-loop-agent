@@ -320,7 +320,8 @@ def test_feedback_resets_attempts_and_goes_back_to_agent(fake_runner: FakeRunner
 
 
 def test_current_code_is_given_as_context(fake_runner: FakeRunner) -> None:
-    model = ScriptedModel(responses=[submit()])
+    # The answer keeps h1: the request targets the kick only (modification policy)
+    model = ScriptedModel(responses=[submit("h1 >> play('-.-.')\n" + GOOD_CODE)])
     start(model, code="h1 >> play('-.-.')")
     system_text = str(model.received[0][0].content)
     assert "h1 >> play('-.-.')" in system_text
@@ -774,7 +775,7 @@ def test_feedback_picks_new_variations(fake_runner: FakeRunner, scripted_variati
     model = ScriptedModel(responses=[submit(), submit(SECOND_CODE)])
     graph, config, _ = start(model)
     resume(graph, config, {"decision": "copy"})
-    resume(graph, config, {"feedback": "Add a bass"})
+    resume(graph, config, {"feedback": "Add hats"})  # SECOND_CODE adds h1 (modification policy)
 
     assert graph.get_state(config).values["variations"] == ["v2a", "v2b"]
     assert variation_messages(model.received[-1]) == [variation.variation_message(["v2a", "v2b"])]

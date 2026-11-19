@@ -42,6 +42,7 @@ from renardo_loop_agent.graph import (
     DECISIONS,
     KICK_RESTORED_NOTE,
     PLAN_ACTIONS,
+    PLAYERS_RESTORED_NOTE,
     REPLY_TOOL_NAME,
     SECTION_FAILED,
     SUBMIT_OK_TEXT,
@@ -152,6 +153,9 @@ def format_events(node: str, update: dict[str, Any] | None) -> list[Event]:
         events.append(Event(node, "error", shorten(update["last_error"], RESULT_CHARS)))
     if node == "validate" and update.get("kick_restored"):
         events.append(Event(node, "info", KICK_RESTORED_NOTE))
+    if node == "validate" and update.get("players_restored"):
+        players = ", ".join(update["players_restored"])
+        events.append(Event(node, "info", f"{PLAYERS_RESTORED_NOTE}: {players}"))
     if update.get("status") == ARRANGEMENT_DONE:
         events.append(Event(node, "info", "Arrangement finished: all sections are done."))
     return events

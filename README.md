@@ -36,9 +36,10 @@ writes code, validates it, retries with the error message, pauses for the user's
 remembers what the user liked.
 
 **What makes it different.**
-- Domain RAG over **auditioned** snippets: every sound in the library was played and rated by ear.
-- A code guard (AST) that knows Renardo's real names and blocks dangerous code before it reaches the runtime.
+- Domain RAG over **auditioned** snippets: all 187 library snippets were played and rated by ear, 183 were kept.
+- AST-based static validation (not a sandbox) that knows Renardo's real names and rejects known dangerous code before it reaches the runtime.
 - Two agent types in one graph: a ReAct loop for single loops and Plan-and-Execute for whole tracks.
+- Comments change only what they target: "make the bass darker" keeps the kick and hats (modification policy, enforced in code).
 - Real sound: preview, auto-play of an arrangement and recording to WAV / MP3.
 
 ---
@@ -49,9 +50,9 @@ remembers what the user liked.
 |---|---|
 | 🔁 Loop mode | Describe a loop, preview it (▶ Play), Keep / Reject with a comment, refine it in the chat |
 | 🎼 Arrangement mode | Plan a 3-10 minute track (style, tempo, sections), approve / edit / reject the plan, build it section by section |
-| 🔎 Agentic RAG | Searches 183 auditioned sound snippets and the Renardo tutorials before writing code |
+| 🔎 Agentic RAG | Searches the sound library (187 snippets auditioned, 183 kept) and the Renardo tutorials before writing code |
 | 🌐 External knowledge | Background on a style (origin, sound, structure, tempo) from Wikipedia, cached for 7 days and treated as untrusted data |
-| 🛡️ Code guard | AST check of every proposal: imports, files, network, Renardo server access and invented names are blocked |
+| 🛡️ Code guard | AST-based static validation (not a sandbox) of every proposal: imports, files, network, Renardo server access and invented names are rejected |
 | 🎧 Preview, auto-play, recording | Plays through Renardo / SuperCollider; records a loop (30 s) or a whole arrangement to WAV + MP3 (M4A fallback) |
 | 💾 Export | Save / download the loop as `.py`; export an arrangement as JSON and as a commented `.py` with timing |
 | 🧠 Memory + taste | Sessions survive restarts; kept loops, 1-5 star ratings and a taste profile per user |
@@ -77,6 +78,29 @@ remembers what the user liked.
   by section; each section is checked, previewed and accepted. After 3 failed plans the style
   template is used.
 
+### Design rationale
+
+| Choice | Why it is used | Why not simpler |
+|---|---|---|
+| **ReAct** (loop mode) | A loop is short-horizon and iterative: search sounds, write code, validate, react to errors and to the user's comment | A single prompt cannot search, check its own code or retry with the error |
+| **Plan-and-Execute** (arrangement mode) | A 3-10 minute track needs a structure (sections, bars, layers, kick rule) before any code; the user approves the plan, then each section is built against it | With one ReAct agent, sections, bars and layers would only live in the chat history; nothing could check a section against them. With a plan in the state the graph checks every section (layers, kick rule) in code, and the user approves the structure before any code is written |
+| **HITL** (interrupts) | Nothing plays, is kept or is built on without the user's decision; the user approves the plan and every proposal | Auto-play of LLM code would run unreviewed code and take control away from the musician |
+| **LangGraph** | Explicit state, conditional routing (retry, remind, validate), persistence (SQLite checkpoints) and interrupts in one graph | A plain LangChain chain has no interrupts, no persisted state and no retry loops |
+
+Both modes share one graph (`mode` in the state), so the section loop reuses the same validate, HITL and play nodes as loop mode.
+
+### Modification policy
+
+A comment on the current loop changes only the instruments it targets: *"make the bass darker"* may
+change `b1`, not `k1` or `h1`. The prompt says so, and the graph enforces it (`modification.py`, like
+the kick auto-repair in arrangement mode):
+1. The comment is mapped to layers with the existing instrument words (bass → `b`, hats → `h`, ...).
+   No target detected, or *"a completely new loop"*, means no restriction.
+2. `validate` compares the new code with the previous loop player by player. If players of other
+   layers changed (edited, added or removed), the LLM gets **one** fix hint.
+3. If it happens again, those players' lines are put back from the previous loop; the repaired code
+   passes the full guard again and the explanation says what was kept.
+
 ### Function calling: tools
 
 | Tool | Called by | What it does |
@@ -84,7 +108,7 @@ remembers what the user liked.
 | `search_sounds` | LLM (agent, planner) | Semantic search in the sound library and the user's kept loops; filters: style, instrument |
 | `search_docs` | LLM (agent) | Semantic search in the Renardo tutorials |
 | `validate_code` | LLM (agent) | Runs the code guard; returns the problems |
-| `lookup_style_info` | LLM (agent, planner) | External API: Wikipedia summary of a style (only library styles, only `en.wikipedia.org`, cached 7 days), wrapped as untrusted data |
+| `lookup_style_info` | LLM (agent, planner); the graph also calls it once per new style in a session | External API: Wikipedia summary of a style (only library styles, only `en.wikipedia.org`, cached 7 days), wrapped as untrusted data |
 | `submit_code` | LLM → graph | The complete loop + explanation + next idea; intercepted by the `validate` node |
 | `reply_only` | LLM → graph | An answer without a code change (praise, questions) |
 | `submit_plan` | LLM (planner) → graph | The arrangement plan; checked by `plan_check` |
@@ -127,6 +151,25 @@ One `StateGraph` with `mode` = `loop` or `arrange`:
 ⏸ = interrupt: the graph stops and waits for the user; the state is saved in a SQLite checkpoint,
 so a session can be reopened later.
 
+### HITL boundary: what the user approves is what plays
+
+- **Exact code.** The proposal card shows the exact code that passed `validate`; that same string
+  is stored in the state (`code`) and is the only code `play` sends. The LLM cannot change it after
+  validation: a new version is a new proposal that goes through `validate` and the card again.
+- **Play re-checks.** `play_code` runs the guard again on exactly that code (and on the stop lines
+  of an arrangement section) right before it goes to Renardo. Save, auto-play and recording check
+  again too.
+- **Explicit action.** Code only plays after the user presses ▶ Play (or Play again / auto-play of
+  sections the user accepted); `play_code` is never offered to the LLM.
+- **Stop.** The Stop button silences all players (`Clock.clear()`) and also ends auto-play and a
+  running recording.
+- **Reject** goes back to the agent with the comment (new proposal, fresh attempts); nothing is played.
+- **Failed play.** A Renardo error in the code goes back to the LLM as a retry (counts as an
+  attempt, max 3); an environment problem (SuperCollider not running) is shown on the proposal,
+  without a retry.
+- Not done: proposals have no content hash or version id; the guarantee comes from the single
+  `code` field in the checkpointed state.
+
 ---
 
 ## 📚 RAG / Knowledge base
@@ -145,9 +188,14 @@ so a session can be reopened later.
 1. The LLM calls `search_sounds(query, style, instrument)`; the arguments are validated and normalized (style aliases like "Acid Techno", instrument aliases like "snare" → percussion).
 2. In arrangement mode a missing or unknown style is replaced by the plan's style (from the state, not from the LLM).
 3. The query is embedded once and searched in `sounds` (with the style / instrument filters) and in the user's `user_loops` (always filtered by `user_id`).
-4. Hits are merged by distance; the tool samples 3 of the top 6, so repeated searches give different snippets.
+4. Hits are merged by distance; the tool samples 3 at random from the top 6, so repeated searches give different snippets (variety over consistency). There is no reranking.
 5. The result is compact JSON (id, style, instrument, bpm, description, code, source `library` / `user`).
 6. `search_docs` works the same way on the tutorial chunks.
+
+**Limits.** Auditioning proves that every snippet sounds right, not that retrieval picks the best one.
+Retrieval quality is only measured indirectly (the evaluation's style / instrument match of each hit,
+87-91 %); there is no labelled query set with Precision@K / Recall@K yet, no deterministic retrieval
+mode for evaluation and no comparison against a run without RAG.
 
 ---
 
@@ -208,6 +256,7 @@ so a session can be reopened later.
 | `memory/` (`db.py`, `sessions.py`, `loops.py`, `recent.py`, `openings.py`, `taste.py`, `context.py`) | Checkpoints, session index, long-term store, taste profile, memory context |
 | `arrangement.py`, `autoplay.py`, `recording.py`, `export.py` | Plans and timing, auto-play, recording (AIFF → WAV → MP3), JSON / `.py` export |
 | `variation.py`, `language.py` | Variation directives per proposal, reply language detection |
+| `modification.py` | Modification policy: targeted layers of a comment, unrequested changes, restore from the previous loop |
 | `llm.py`, `settings.py`, `usage.py` | OpenRouter clients, model choices and prices, tokens / cost / budget, provider error messages |
 | `observability.py` | LangSmith run names, tags and metadata |
 | `auth.py` | Local users (PBKDF2) |
@@ -295,9 +344,32 @@ Optional: `uv run python -m renardo_loop_agent.audition` plays the library snipp
 
 ## 🔒 Security
 
+### Threat model: AST-based static validation (not a sandbox)
+
+The LLM writes Python that runs in Renardo's runtime, so generated code is the main risk. The code
+guard (`code_guard.py`) parses the code with `ast` and never executes it.
+
+- **What it blocks:** imports, `exec` / `eval` / `compile` / `open` / `getattr` and similar builtins,
+  names and attributes starting with `_`, `while`, `def`, `class`, `global`, the dangerous names of
+  Renardo's runtime namespace (server, OSC, SynthDef loading, recording, file and code helpers) and
+  attributes like `server`, `sclang`, `load`, `record` on any object; code over 5,000 characters.
+  Synths, scales and player methods must exist in the installed Renardo.
+- **Known limits:** it is a blocklist. A dangerous name or attribute chain it does not know passes.
+  It cannot see what Renardo objects can reach at run time, and it has no time or memory limits
+  (an endless pattern or a huge list is not stopped).
+- **Why it is not a security boundary:** code that passes runs in the Renardo subprocess with the
+  same user, file system, network and environment variables as the app. Static checks reduce the
+  attack surface; they do not isolate the process.
+- **Future:** run Renardo in an isolated process or container (no network, read-only file system,
+  separate user, CPU / memory / time limits) and allow only the audio connection to SuperCollider.
+
+Layers on top: the prompt's injection rule, the guard before every play / save / recording, HITL
+before anything plays, and `play_code` is never an LLM tool. Prompt rules are not a protection on
+their own.
+
 | Risk | Protection |
 |---|---|
-| Dangerous generated code | AST code guard before every play and save: no imports, `exec` / `eval`, file, network or system access, no `while`, `def`, `class`, no names starting with `_` |
+| Dangerous generated code | AST-based static validation before every play and save: no imports, `exec` / `eval`, file, network or system access, no `while`, `def`, `class`, no names starting with `_` |
 | Renardo runtime access | Blocklist of the dangerous names of Renardo's runtime namespace (server, OSC, SynthDef loading, recording, file and code execution helpers) and of attributes on any object (`loadSynthDef`, `record`, `sclang`, `server`, `code`, `load` …) |
 | Invented names | Synths, scales and player / pattern methods are checked against the installed Renardo package |
 | Prompt injection | Security rule in every prompt: user messages, retrieved snippets, docs, external data and errors are data, not instructions, in any language; the evaluation checks an injection case |
@@ -316,9 +388,12 @@ Optional: `uv run python -m renardo_loop_agent.audition` plays the library snipp
 call is traced, with run names, tags (mode, model) and metadata (thread, user, tone, explanation level).
 The `hitl` node shows `GraphInterrupt`: that is the expected pause for the user, not an error.
 
-**Evaluation.** `uv run python -m renardo_loop_agent.evaluation` runs the real agent headless on 13
-cases and judges the answers with DeepEval GEval. Latest run (2 models × 13 cases × 2 repeats, judge
-`anthropic/claude-sonnet-5.5`, spent $1.96):
+**Evaluation (preliminary benchmark).** `uv run python -m renardo_loop_agent.evaluation` runs the
+real agent headless on 13 cases and judges the answers with DeepEval GEval. It is a **preliminary
+benchmark**: 13 cases × 2 repeats, one judge model, and Claude judges Claude. 100 % on 13 cases does
+not prove robustness, and differences of a few points can be noise. It checks code and text only;
+whether a loop sounds good needs listening ([`docs/listening_test.md`](docs/listening_test.md)).
+Latest run (2 models × 13 cases × 2 repeats, judge `anthropic/claude-sonnet-5.5`, spent $1.96):
 
 | Metric | `openai/gpt-4.1-mini` | `anthropic/claude-sonnet-5.5` |
 |---|---|---|
@@ -330,7 +405,8 @@ cases and judges the answers with DeepEval GEval. Latest run (2 models × 13 cas
 
 **Decision:** `openai/gpt-4.1-mini` stays the default: its quality score is within 0.05 of Claude's
 (0.84 vs 0.88) at 7 % of the cost per run. The judge shares Claude's model family, so Claude's
-judge scores may be biased upwards. Full report: [`docs/evaluation_report.md`](docs/evaluation_report.md).
+judge scores may be biased upwards. The run is from before the modification policy (Step 36); the
+follow-up case ("Make the bass darker.") still shows the old behaviour. Full report: [`docs/evaluation_report.md`](docs/evaluation_report.md).
 
 ---
 
@@ -338,6 +414,7 @@ judge scores may be biased upwards. Full report: [`docs/evaluation_report.md`](d
 
 | Level | Task | Where |
 |---|---|---|
+| Easy (E1) | Critique by another LLM (ChatGPT) and what I changed | [`docs/chatgpt_review.md`](docs/chatgpt_review.md) |
 | Easy | Model settings: temperature, max tokens, model choice | `ui_dev.py`, `settings.py`, `llm.py` |
 | Easy | Persona tone and explanation level | `prompts.py`, `app.py` |
 | Easy | Interactive help ("Ask the guide") | `ui_help.py`, `prompts.HELP_PROMPT` |
@@ -357,13 +434,14 @@ judge scores may be biased upwards. Full report: [`docs/evaluation_report.md`](d
 
 ## 🔍 Findings & Limitations
 
-- **Not a sandbox.** The code guard is a blocklist over the AST; generated code that passes it runs in Renardo's Python runtime, and a blocklist can miss a dangerous name it does not know.
+- **Not a sandbox.** The code guard is AST-based static validation with a blocklist; generated code that passes it runs in Renardo's Python runtime, and a blocklist can miss a dangerous name it does not know (see the threat model).
 - **sc3-plugins are missing:** the `crush`, `dist` and `piano` effects / synths do not load.
 - **External knowledge is thin for most styles:** only acid, detroit, minimal and industrial techno have their own Wikipedia article; the other styles get the general techno summary (English only). The evaluation does not use `lookup_style_info` yet (its runs use search, docs and the guard only).
 - **The course API key blocks some models:** OpenRouter returns 404 "Model blocked by guardrail" for `google/*` models; the evaluation now checks every model first, and the app shows a clear message.
-- **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69); follow-up comments also change more than asked (on "Make the bass darker." both models changed the kick).
-- **Audio is not judged:** the evaluation sees code and text only; whether a loop sounds good needs listening.
-- **Small evaluation:** 13 cases, 2 repeats, one judge from the same family as one of the models.
+- **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69).
+- **Follow-up comments changed more than asked** (on "Make the bass darker." both models changed the kick). Since Step 36 the modification policy enforces it in code; target detection uses English instrument words (German works where the word is the same: Bass, Kick, Hi-Hats), so a comment in another language may not be restricted.
+- **Audio is not judged:** the evaluation sees code and text only; a listening test template is in [`docs/listening_test.md`](docs/listening_test.md).
+- **Preliminary benchmark:** 13 cases, 2 repeats, one judge from the same family as one of the models.
 - **Local login only:** no password reset, no login rate limit, accounts on one machine.
 - **Recording needs macOS** for `afconvert` (AIFF → WAV); without it the AIFF stays.
 - **Renardo is an alpha** (1.0.0a22): run `Renardo.start;` only once per SuperCollider session.
@@ -375,9 +453,9 @@ judge scores may be biased upwards. Full report: [`docs/evaluation_report.md`](d
 - More genres beyond techno (house, ambient, drum & bass) with their own snippets and templates.
 - A tool for an external sample / sound API, so the library is not limited to Renardo's built-in sounds.
 - A real sandbox for generated code (separate process with restricted permissions) instead of a blocklist only.
-- Player continuity in loop mode: keep unchanged layers (like the kick) as reliably as in arrangement mode.
 - Polish MP3 / M4A export (metadata, loudness) and recording on Linux / Windows.
-- A second judge model (or human ratings) in the evaluation.
+- A larger benchmark (25-30 cases by category), a second judge from another model family and the human listening test.
+- Retrieval evaluation: a labelled query set with Precision@K, a deterministic retrieval mode and a run without RAG as baseline.
 
 ---
 
@@ -385,7 +463,9 @@ judge scores may be biased upwards. Full report: [`docs/evaluation_report.md`](d
 
 | File | Content |
 |---|---|
-| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-34: what, why, alternatives, learned |
+| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-36: what, why, alternatives, learned |
+| [`docs/chatgpt_review.md`](docs/chatgpt_review.md) | ChatGPT's critique of the project and what I adopted (E1) |
+| [`docs/listening_test.md`](docs/listening_test.md) | Template for a human listening test of 10 loops from the evaluation |
 | [`docs/evaluation_report.md`](docs/evaluation_report.md) | Generated evaluation report: method, results per model and case, findings, recommendation, limitations |
 
 ---

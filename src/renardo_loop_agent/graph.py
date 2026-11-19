@@ -33,7 +33,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent import llm, playback, prompts, variation
+from renardo_loop_agent import llm, modification, playback, prompts, variation
 from renardo_loop_agent.arrangement import (
     BAR_STEP,
     BAR_TOLERANCE,
@@ -108,6 +108,7 @@ SECTION_FAILED = "section_failed"
 SECTION_ACTIONS = ("retry",)
 KICK_RESTORED_TEXT = "Kick kept from the previous section."  # Appended to the explanation
 KICK_RESTORED_NOTE = "kick line restored from previous section"  # Event / tool result note
+PLAYERS_RESTORED_NOTE = "unrequested changes restored from the previous loop"  # Event / tool result note
 
 Status = Literal[
     "running",
@@ -178,6 +179,14 @@ class AgentState(TypedDict):
     # lookup, also after an ERROR result, so a failing lookup is not retried on every call);
     # default [] (checkpoints from before the auto lookup)
     styles_looked_up: NotRequired[list[str]]
+    # Modification policy (loop mode, Step 36): the layers the latest feedback comment targets
+    # (default []: no restriction), the loop that comment was about (default ""), whether
+    # validate already sent its one fix hint for unrequested changes (default False), and the
+    # players validate put back from that loop in the accepted proposal (default []).
+    mod_targets: NotRequired[list[str]]
+    mod_base: NotRequired[str]
+    mod_hint_given: NotRequired[bool]
+    players_restored: NotRequired[list[str]]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -315,6 +324,11 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "opening_done": False,
         "opening_retried": False,
         "styles_looked_up": [],
+        # A first message about an existing loop (e.g. the evaluation's follow-up case) is a
+        # comment on it: the modification policy applies like on a feedback turn
+        "mod_targets": (targets := modification.restriction_for(user_message, code)),
+        "mod_base": code if targets else "",
+        "mod_hint_given": False,
     }
 
 
@@ -628,6 +642,17 @@ def style_lookup_messages(call_id: str, style: str, result: str) -> list[AnyMess
     ]
 
 
+def restriction_after_reject(state: AgentState, comment: str) -> dict[str, Any]:
+    """Loop mode, Reject: the restriction of the feedback turn stays for the new proposal (same
+    loop as base), widened by the layers the reject comment names; a comment that asks for a
+    whole new loop lifts it. The new proposal gets its own fix hint again."""
+    targets = list(state.get("mod_targets") or [])
+    if not targets or modification.wants_full_rewrite(comment):
+        return {"mod_targets": [], "mod_base": "", "mod_hint_given": False}
+    extra = [layer for layer in modification.target_layers(comment) if layer not in targets]
+    return {"mod_targets": [*targets, *extra], "mod_hint_given": False}
+
+
 def _last_ai_message(state: AgentState) -> AIMessage | None:
     """Return the newest message if it is an AIMessage."""
     messages = state["messages"]
@@ -928,6 +953,12 @@ def build_graph(
         error: str | None = None
         kick_restored = False
         opening_retry = False
+        # Modification policy (loop mode): players of layers the comment did not target
+        targets = [] if arrange else list(state.get("mod_targets") or [])
+        base = str(state.get("mod_base") or "")
+        unrequested: list[str] = []
+        restored_players: list[str] = []
+        hint_now = False
         try:
             args = (SectionCodeArgs if arrange else SubmitCodeArgs).model_validate(submit["args"])
         except ValidationError as exc:
@@ -941,12 +972,26 @@ def build_graph(
                 if repaired is not None:
                     args = args.model_copy(update={"code": repaired})
                     kick_restored = True
+            elif targets and base:
+                unrequested = modification.unrequested_changes(base, args.code, targets)
+                if unrequested and state.get("mod_hint_given", False):
+                    # The hint was given once and ignored: put those players back from the loop
+                    # the comment was about (checked again in full below, like the kick repair)
+                    restored = modification.restore_players(base, args.code, unrequested)
+                    if restored is not None:
+                        args = args.model_copy(update={"code": restored})
+                        restored_players = unrequested
+                    unrequested = []
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
             if error is None and arrange:
                 # Every planned layer needs its player, unplanned layers need a user comment
                 error = "\n".join(section_layer_errors(state, args.code)) or None
             # Sections may repeat each other (e.g. outro = intro): no repeat check there
+            if error is None and unrequested:
+                # First time: one fix hint (an attempt, like a guard error); next time: restore
+                error = modification.modification_hint(targets, unrequested)
+                hint_now = True
             if error is None and not arrange and mem.is_recent_duplicate(args.code):
                 error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
             if (
@@ -963,6 +1008,8 @@ def build_graph(
         for call in message.tool_calls:
             if call["id"] == submit["id"]:
                 ok_text = f"{SUBMIT_OK_TEXT} ({KICK_RESTORED_NOTE})" if kick_restored else SUBMIT_OK_TEXT
+                if restored_players:
+                    ok_text = f"{SUBMIT_OK_TEXT} ({PLAYERS_RESTORED_NOTE}: {', '.join(restored_players)})"
                 content = error or ok_text
             else:
                 content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
@@ -977,8 +1024,10 @@ def build_graph(
                 restored = kick_line(args.code)
                 player = restored.player if restored is not None else ""
                 explanation = explanation_without_kick(explanation, player, KICK_RESTORED_TEXT)
+            if restored_players:
+                explanation = modification.explanation_without_players(explanation, restored_players, targets)
             messages: list[AnyMessage] = list(tool_messages)
-            if kick_restored:
+            if kick_restored or restored_players:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
                 # with the explanation the user saw
@@ -993,6 +1042,8 @@ def build_graph(
             }
             if arrange:
                 accepted["kick_restored"] = kick_restored
+            else:
+                accepted["players_restored"] = restored_players
             if opening:
                 style = opening_style(state)
                 if style is None:
@@ -1006,6 +1057,8 @@ def build_graph(
             update["kick_restored"] = False
         if opening_retry:
             update["opening_retried"] = True
+        if hint_now:
+            update["mod_hint_given"] = True
         return _failed_or(update, state.get("attempts", 0) + 1, "running", arrange)
 
     def reply(state: AgentState) -> dict[str, Any]:
@@ -1086,6 +1139,8 @@ def build_graph(
             if comment and is_arrange(state):
                 # Collected: every wish of this section stays (a reject without comment keeps them)
                 update.update(with_section_comment(state, comment))
+            if not is_arrange(state):
+                update.update(restriction_after_reject(state, comment))
         return update
 
     def play(state: AgentState) -> dict[str, Any]:
@@ -1128,7 +1183,14 @@ def build_graph(
         text = str(answer.get("feedback") or "").strip()
         if not text:
             raise ValueError("Feedback resume value needs 'feedback' text or 'done': true")
-        update: dict[str, Any] = with_section_comment(state, text) if is_arrange(state) else {}
+        update: dict[str, Any]
+        if is_arrange(state):
+            update = with_section_comment(state, text)
+        else:
+            # Modification policy: only the instruments this comment targets may change
+            code = str(state.get("code") or "")
+            targets = modification.restriction_for(text, code)
+            update = {"mod_targets": targets, "mod_base": code if targets else "", "mod_hint_given": False}
         return update | {
             "messages": [HumanMessage(content=text)],
             "feedback": text,
