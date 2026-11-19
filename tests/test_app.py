@@ -1203,6 +1203,63 @@ def test_record_arrangement_error_is_shown(fake: FakeAgent, idle_player: IdlePla
     assert any("SuperCollider server is not running" in e.value for e in at.error)
 
 
+RECORDING_DOWNLOAD_KEY = "_recording_download_"  # ui_recording: f"{key_prefix}_download_{suffix}"
+
+
+def recording_downloads(at: AppTest) -> list[Any]:
+    """Only the recording download buttons (arrangement_recording_download_wav, ...), not the
+    export buttons (JSON, .py). A widget key ends the element id."""
+    return [
+        d
+        for d in at.get("download_button")
+        if RECORDING_DOWNLOAD_KEY in (getattr(d, "key", None) or d.proto.id)
+    ]
+
+
+def test_record_arrangement_error_hides_audio_and_downloads_of_the_previous_take(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A RecordingError on the next take: only st.error, no player or downloads of the old take."""
+    from renardo_loop_agent import recording
+
+    monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path))
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert at.get("audio")  # The first take worked
+    # The filter finds the recording buttons, so the empty list below means they are gone
+    assert {d.proto.label for d in recording_downloads(at)} == {"Download WAV", "Download MP3"}
+
+    def refuse(values: Any) -> Any:
+        raise recording.RecordingError("SuperCollider did not finish writing the recording")
+
+    monkeypatch.setattr(recording, "record_arrangement", refuse)
+    at.button(key="record_arrangement").click().run()
+    assert not at.exception
+    assert any("did not finish writing" in e.value for e in at.error)
+    assert not at.get("audio")
+    assert recording_downloads(at) == []
+
+
+def test_failed_recording_result_shows_only_the_error(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A recording that ends with an error (e.g. empty AIFF kept on disk): no player, no downloads."""
+    from renardo_loop_agent import recording
+
+    def failed(values: Any) -> DoneRecording:
+        rec = DoneRecording(tmp_path)
+        rec.result.error = recording.EMPTY_RECORDING
+        return rec
+
+    monkeypatch.setattr(recording, "record_arrangement", failed)
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert not at.exception
+    assert any(e.value == recording.EMPTY_RECORDING for e in at.error)
+    assert not at.get("audio")
+    assert recording_downloads(at) == []
+
+
 def test_loop_record_button_records_the_playing_loop(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -15,6 +15,13 @@ if Renardo uses that one), with the path in the same file: no race, no change to
 package, nothing to set up. SuperCollider writes its default header format, AIFF (32-bit float),
 so the file is named .aiff and converted afterwards.
 
+Stopping: Server.stopRecording only sends the close command (/b_close) to the server; scsynth
+writes the frame count into the AIFF header when it closes the file. Converting before that reads
+0 frames (a WAV with only its header). So the stop script runs in a Routine: stopRecording, then
+server.sync (returns once the server has done the close), then it writes a marker file
+"<name>.aiff.done" next to the AIFF. Python waits for the marker (STOP_TIMEOUT_S), then for a
+stable file size, and only then converts; the WAV is checked for frames afterwards.
+
 The commands are app code sent straight to the runner (playback.send_app_code); the code guard
 keeps blocking Server, record and loadSynthDef for LLM code. Paths are only made here:
 outputs/recordings/, with the safe_files rules (clean names, no path traversal, never overwrite).
@@ -51,6 +58,9 @@ TAIL_S = 2.0  # Reverb tail after the last section
 LOOP_SECONDS = 30.0
 CONVERT_TIMEOUT_S = 300
 FILE_WAIT_S = 5.0  # sclang writes the file asynchronously
+STOP_TIMEOUT_S = 10.0  # Wait for the stop script's marker (stopRecording + server.sync done)
+POLL_S = 0.25
+MARKER_SUFFIX = ".done"  # take.aiff -> take.aiff.done
 MP3_BITRATE = 192
 
 NOTHING_PLAYING = "Nothing is playing: start a loop first, then record it."
@@ -62,6 +72,14 @@ NO_FILE = (
 # sclang: Renardo's server (the default server if Renardo uses that one)
 RENARDO_SERVER_SC = "(Server.named[\\renardo] ?? Server.default)"
 SCRIPT_DIR_NAME = "renardo-loop-agent-sc"  # In the system temp folder; sclang reads the files
+NOT_FINISHED = (
+    "SuperCollider did not finish writing the recording (no confirmation within "
+    f"{STOP_TIMEOUT_S:.0f} s after stopRecording). Look for an error in the SuperCollider post window."
+)
+EMPTY_RECORDING = (
+    "The recording is empty (0 audio frames): SuperCollider recorded nothing. Check that sound was "
+    "playing on Renardo's server; the AIFF file is kept."
+)
 NO_AFCONVERT = "afconvert was not found (it is part of macOS): the recording stays an AIFF file."
 NO_LAMEENC = "lameenc is not installed: wrote an M4A (AAC) file instead of MP3."
 
@@ -94,6 +112,11 @@ def new_recording_path(name: str, directory: Path | None = None) -> Path:
     return inside(folder, f"{stem}.aiff")
 
 
+def marker_path(aiff_path: Path) -> Path:
+    """The file the stop script writes once SuperCollider has closed the AIFF."""
+    return aiff_path.with_name(aiff_path.name + MARKER_SUFFIX)
+
+
 # ---------------------------------------------------------------- Renardo commands
 
 
@@ -103,17 +126,34 @@ def sc_string(text: str) -> str:
 
 
 def start_script(path: Path) -> str:
-    """sclang code that records Renardo's server to `path` (stereo)."""
+    """sclang code that records Renardo's server to `path` (stereo).
+
+    The only start script: record_loop and record_arrangement both use it (via start_recording).
+    node: RootNode(server) is required: without a node, Server.record places the record synth on
+    the default server (port 57110, not running with Renardo), so the file is created on Renardo's
+    server but never grows past its header (88 bytes). Verified in SuperCollider."""
     target = sc_string(str(path))
     return (
-        f"{RENARDO_SERVER_SC}.record({target}, numChannels: 2);\n"
+        f"var server = {RENARDO_SERVER_SC};\n"
+        "// node: the record synth must run on this server, not on Server.default\n"
+        f"server.record({target}, numChannels: 2, node: RootNode(server));\n"
         f'("renardo-loop-agent: recording to " ++ {target}).postln;\n'
     )
 
 
-def stop_script() -> str:
-    """sclang code that stops the recording on Renardo's server."""
-    return f'{RENARDO_SERVER_SC}.stopRecording;\n"renardo-loop-agent: recording stopped".postln;\n'
+def stop_script(path: Path) -> str:
+    """sclang code that stops the recording on Renardo's server and, once the server has closed
+    the file (server.sync after stopRecording), writes the marker next to `path`."""
+    marker = sc_string(str(marker_path(path)))
+    return (
+        "fork {\n"
+        f"    var server = {RENARDO_SERVER_SC};\n"
+        "    server.stopRecording;\n"
+        "    server.sync;\n"
+        f'    File.use({marker}, "w", {{ |file| file.write("done") }});\n'
+        '    "renardo-loop-agent: recording stopped".postln;\n'
+        "};\n"
+    )
 
 
 def write_script(code: str, directory: Path | None = None) -> Path:
@@ -136,14 +176,15 @@ def start_recording(path: Path, send: Callable[[str, str | None], str] | None = 
     """Start recording Renardo's server to `path` (an app-made path, see above)."""
     if not sc_server.server_running():
         raise RecordingError(sc_server.SERVER_NOT_RUNNING)
+    marker_path(path).unlink(missing_ok=True)  # An old marker would end the wait at once
     result = run_script(start_script(path), send)
     if result.startswith("ERROR"):
         raise RecordingError(result)
 
 
-def stop_recording(send: Callable[[str, str | None], str] | None = None) -> str:
-    """Stop the recording; returns the runner's 'OK: ...' or 'ERROR: ...'."""
-    return run_script(stop_script(), send)
+def stop_recording(path: Path, send: Callable[[str, str | None], str] | None = None) -> str:
+    """Stop the recording to `path`; returns the runner's 'OK: ...' or 'ERROR: ...'."""
+    return run_script(stop_script(path), send)
 
 
 def wait_for_file(path: Path, timeout: float = FILE_WAIT_S, sleep: Callable[[float], None] = time.sleep) -> bool:
@@ -156,8 +197,42 @@ def wait_for_file(path: Path, timeout: float = FILE_WAIT_S, sleep: Callable[[flo
             if size > 0 and size == last_size:
                 return True
             last_size = size
-        sleep(0.25)
+        sleep(POLL_S)
     return path.exists() and path.stat().st_size > 0
+
+
+def wait_for_marker(
+    path: Path, timeout: float = STOP_TIMEOUT_S, sleep: Callable[[float], None] = time.sleep
+) -> bool:
+    """True once the stop script wrote the marker for `path` (the AIFF is closed)."""
+    marker = marker_path(path)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if marker.exists():
+            return True
+        sleep(POLL_S)
+    return marker.exists()
+
+
+def wait_until_written(path: Path) -> None:
+    """Wait until SuperCollider has closed the AIFF (marker) and its size is stable.
+    Raises RecordingError with NOT_FINISHED or NO_FILE; the marker is removed either way."""
+    try:
+        if not wait_for_marker(path):
+            raise RecordingError(NOT_FINISHED if path.exists() else NO_FILE)
+        if not wait_for_file(path):
+            raise RecordingError(NO_FILE)
+    finally:
+        marker_path(path).unlink(missing_ok=True)
+
+
+def wav_frames(wav_path: Path) -> int:
+    """Number of audio frames in a WAV (0 if the file cannot be read as WAV)."""
+    try:
+        with wave.open(str(wav_path), "rb") as source:
+            return source.getnframes()
+    except (wave.Error, EOFError, OSError):
+        return 0
 
 
 # ---------------------------------------------------------------- conversion
@@ -199,6 +274,11 @@ def convert(aiff_path: Path) -> RecordingResult:
         result.files = [aiff_path]
         result.error = f"Converting to WAV failed: {exc}"
         return result
+    if wav_frames(wav_path) == 0:  # Header only: no MP3, keep the AIFF for a look
+        wav_path.unlink(missing_ok=True)
+        result.files = [aiff_path]
+        result.error = EMPTY_RECORDING
+        return result
     result.files.append(wav_path)
     try:
         encode_mp3(wav_path, aiff_path.with_suffix(".mp3"))
@@ -216,12 +296,15 @@ def convert(aiff_path: Path) -> RecordingResult:
 
 
 def finish(aiff_path: Path, cancelled: bool, send: Callable[[str, str | None], str] | None = None) -> RecordingResult:
-    """Stop the recording, wait for the file and convert it; a cancelled recording keeps the
-    part recorded so far."""
-    stop_result = stop_recording(send)
-    if not wait_for_file(aiff_path):
-        error = NO_FILE if not stop_result.startswith("ERROR") else stop_result
-        return RecordingResult(error=error, cancelled=cancelled)
+    """Stop the recording, wait until SuperCollider has written the file and convert it; a
+    cancelled recording keeps the part recorded so far."""
+    stop_result = stop_recording(aiff_path, send)
+    if stop_result.startswith("ERROR"):
+        return RecordingResult(error=stop_result, cancelled=cancelled)
+    try:
+        wait_until_written(aiff_path)
+    except RecordingError as exc:  # No conversion of a file that is not closed yet
+        return RecordingResult(error=str(exc), cancelled=cancelled)
     result = convert(aiff_path)
     result.cancelled = cancelled
     return result

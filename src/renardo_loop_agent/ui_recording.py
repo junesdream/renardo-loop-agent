@@ -43,8 +43,9 @@ def result_view(result: recording.RecordingResult | None, key_prefix: str) -> No
     """Downloads and a player for the files of a finished recording."""
     if result is None:
         return
-    if result.error:
+    if result.error:  # A failed recording: only the error, no player or downloads
         st.error(result.error)
+        return
     for warning in result.warnings:
         st.warning(warning)
     if result.cancelled and result.files:
@@ -118,6 +119,7 @@ def arrangement_controls(values: dict[str, Any]) -> None:
                 st.session_state.perf_recording = recording.record_arrangement(values)
                 st.session_state.perf_error = None
             except recording.RecordingError as exc:
+                st.session_state.perf_recording = None  # No player/downloads of an older take
                 st.session_state.perf_error = str(exc)
             st.rerun()
         if columns[2].button("■ Stop", key="perf_stop", disabled=not running):
@@ -148,6 +150,7 @@ def loop_controls() -> None:
             st.session_state.perf_recording = recording.record_loop(recording.LOOP_SECONDS)
             st.session_state.perf_error = None
         except recording.RecordingError as exc:
+            st.session_state.perf_recording = None  # No player/downloads of an older take
             st.session_state.perf_error = str(exc)
         st.rerun()
     if running and columns[1].button("■ Stop recording", key="record_loop_stop"):
