@@ -63,8 +63,8 @@ BUDGET_ENV_VAR = "MAX_SESSION_COST_USD"
 DEV_MODE_ENV_VAR = "DEV_MODE"
 TRUE_VALUES = {"1", "true", "yes", "on"}
 
-# The five tool switches of the developer settings. stop_playback follows play_code.
-TOOL_SWITCHES = ("search_sounds", "search_docs", "validate_code", "play_code", "save_track")
+# The tool switches of the developer settings. stop_playback follows play_code.
+TOOL_SWITCHES = ("search_sounds", "search_docs", "validate_code", "play_code", "save_track", "lookup_style_info")
 
 
 def app_model_choices() -> dict[str, ModelChoice]:

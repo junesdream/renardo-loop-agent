@@ -20,6 +20,9 @@ data/tracks/
 # Long-term memory (LangGraph checkpoints + session index)
 data/memory/
 
+# Cached external data (Wikipedia summaries, 7 days)
+data/cache/
+
 # Tool-Caches
 .ruff_cache/
 .pytest_cache/

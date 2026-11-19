@@ -248,7 +248,9 @@ def test_save_track_switch_off_blocks_saving() -> None:
 def test_tool_enabled_without_a_list_means_all_tools() -> None:
     session = Session(graph=None, config={"configurable": {"thread_id": "t"}})
     assert session_mod.tool_enabled(session, "save_track")
-    assert set(settings.TOOL_SWITCHES) == {"search_sounds", "search_docs", "validate_code", "play_code", "save_track"}
+    assert set(settings.TOOL_SWITCHES) == {
+        "search_sounds", "search_docs", "validate_code", "play_code", "save_track", "lookup_style_info"
+    }
 
 
 def test_create_session_keeps_the_enabled_tools(monkeypatch: pytest.MonkeyPatch) -> None:

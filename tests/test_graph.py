@@ -178,6 +178,7 @@ def test_play_code_is_never_bound() -> None:
         "search_sounds",
         "search_docs",
         "validate_code",
+        "lookup_style_info",
         "submit_code",
         "reply_only",
     }
@@ -845,12 +846,14 @@ def text_of(messages: list[BaseMessage]) -> str:
     return "\n".join(str(m.content) for m in messages)
 
 
-def test_planner_binding_has_only_search_sounds_and_submit_plan() -> None:
+def test_planner_binding_has_search_style_info_and_submit_plan() -> None:
     model = RecordingModel()
     build_graph(chat_model=model)
-    assert model.bindings[0] == ["search_sounds", "submit_plan"]
+    assert model.bindings[0] == ["search_sounds", "lookup_style_info", "submit_plan"]
     assert "submit_plan" not in model.bindings[-1]  # The loop agent never gets submit_plan
-    assert set(model.bindings[-1]) == {"search_sounds", "search_docs", "validate_code", "submit_code", "reply_only"}
+    assert set(model.bindings[-1]) == {
+        "search_sounds", "search_docs", "validate_code", "lookup_style_info", "submit_code", "reply_only"
+    }
 
 
 def test_planner_binding_without_search_sounds() -> None:

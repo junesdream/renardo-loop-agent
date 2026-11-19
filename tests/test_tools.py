@@ -113,7 +113,7 @@ def test_llm_tool_schemas_have_no_user_id_state_or_config() -> None:
     LLM can never choose whose kept loops are searched."""
     from langchain_core.utils.function_calling import convert_to_openai_tool
 
-    for name in ("search_sounds", "search_docs", "validate_code"):
+    for name in ("search_sounds", "search_docs", "validate_code", "lookup_style_info"):
         properties = convert_to_openai_tool(TOOL_REGISTRY[name])["function"]["parameters"]["properties"]
         assert not {"user_id", "state", "config"} & set(properties), name
 
@@ -423,6 +423,7 @@ def test_get_tools_all() -> None:
         "search_sounds",
         "search_docs",
         "validate_code",
+        "lookup_style_info",
         "play_code",
         "stop_playback",
         "save_track",

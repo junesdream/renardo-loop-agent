@@ -24,6 +24,7 @@ TOOL_HELP = {
     "validate_code": "Code guard as an LLM tool (validate always runs the guard)",
     "play_code": "Off: copy mode (no ▶ Play, no stop_playback)",
     "save_track": "Off: Save in the sidebar is disabled",
+    "lookup_style_info": "Wikipedia background on a style (external, cached 7 days); off: not offered to the LLM",
 }
 
 
@@ -116,6 +117,9 @@ def prompt_view(
     if panel is None:
         return
     source = applied if applied is not None else settings_now
+    # Same rule as build_graph: the style step only with the lookup_style_info switch on
+    # (settings without a "tools" entry count as all switches on)
+    style_info = "lookup_style_info" in source.get("tools", settings.TOOL_SWITCHES)
     with panel:
         st.markdown("**System prompt** (read-only, exactly as the agent sends it)")
         st.caption(
@@ -126,6 +130,8 @@ def prompt_view(
         _read_only(
             "Agent system prompt",
             "system_prompt_view",
-            prompts.effective_system_prompt(source["explanation"], source["tone"], code),
+            prompts.effective_system_prompt(source["explanation"], source["tone"], code, style_info),
         )
-        _read_only("Planner system prompt", "planner_prompt_view", prompts.build_planner_prompt(source["tone"]))
+        _read_only(
+            "Planner system prompt", "planner_prompt_view", prompts.build_planner_prompt(source["tone"], style_info)
+        )

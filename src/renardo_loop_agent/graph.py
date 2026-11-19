@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
@@ -83,14 +84,18 @@ REPLY_TOOL_NAME = "reply_only"
 # Tool result for a submit_code call that passed validation (also marks valid proposals in history)
 SUBMIT_OK_TEXT = "Code passed validation. Waiting for the user's decision."
 # Tools the LLM may call directly; play_code is never among them
-LLM_TOOL_NAMES = ("search_sounds", "search_docs", "validate_code")
+LLM_TOOL_NAMES = ("search_sounds", "search_docs", "validate_code", "lookup_style_info")
 # keep = accept code that was already previewed (played) in the UI; handled like copy
 DECISIONS = ("play", "copy", "keep", "reject")
 
 # Arrangement mode (plan-and-execute): planner -> plan_check -> plan_hitl
 Mode = Literal["loop", "arrange"]
 PLAN_TOOL_NAME = "submit_plan"
-PLANNER_TOOL_NAMES = ("search_sounds",)  # Tools the planner may call besides submit_plan
+# Tools the planner may call besides submit_plan (lookup_style_info: structure / BPM hints)
+PLANNER_TOOL_NAMES = ("search_sounds", "lookup_style_info")
+STYLE_INFO_TOOL_NAME = "lookup_style_info"  # Its switch also adds the style rule to the prompts
+# Call id prefix of the lookup_style_info call the graph makes itself (auto style lookup)
+AUTO_STYLE_CALL_PREFIX = "auto_style_info_"
 MAX_PLAN_TOOL_ROUNDS = 8  # Search rounds per planner turn before it must submit
 MAX_PLAN_ATTEMPTS = MAX_ATTEMPTS  # Failed plans before the style template is used instead
 PLAN_ACTIONS = ("approve", "edit", "reject")
@@ -169,6 +174,10 @@ class AgentState(TypedDict):
     # Token usage and estimated cost of the session (UsageTracker.snapshot()); default {}.
     # Checkpoints from before the settings package lack it: the session starts at 0.
     usage: NotRequired[dict[str, Any]]
+    # Styles the graph already looked up with lookup_style_info in this session (auto style
+    # lookup, also after an ERROR result, so a failing lookup is not retried on every call);
+    # default [] (checkpoints from before the auto lookup)
+    styles_looked_up: NotRequired[list[str]]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -305,6 +314,7 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "kick_fixed": False,
         "opening_done": False,
         "opening_retried": False,
+        "styles_looked_up": [],
     }
 
 
@@ -348,6 +358,7 @@ def initial_arrange_state(
         "plan_messages": [HumanMessage(content=text)],
         "plan_explanation": "",
         "plan_errors": [],
+        "styles_looked_up": [],
     }
 
 
@@ -593,6 +604,30 @@ def _with_submit_args(message: AIMessage, call_id: str, code: str, explanation: 
     return message.model_copy(update={"tool_calls": calls})
 
 
+def new_user_text(state: AgentState) -> str | None:
+    """The user's message if the agent is about to answer a new user turn (first LLM call of the
+    turn: the newest message is the user's), else None. Reminders and play errors are
+    HumanMessages too, but come from the graph, not the user."""
+    messages = state.get("messages") or []
+    if not messages or not isinstance(messages[-1], HumanMessage):
+        return None
+    text = str(messages[-1].content)
+    play_error_start = prompts.PLAY_ERROR_TEMPLATE.split("{", 1)[0]
+    if text in (prompts.REMINDER, prompts.REJECT_WITHOUT_COMMENT) or text.startswith(play_error_start):
+        return None
+    return text
+
+
+def style_lookup_messages(call_id: str, style: str, result: str) -> list[AnyMessage]:
+    """The auto lookup as a tool-call pair: an AIMessage that calls lookup_style_info and its
+    ToolMessage, so the LLM (and the event list) see it like a call of its own."""
+    call = {"name": STYLE_INFO_TOOL_NAME, "args": {"style": style}, "id": call_id, "type": "tool_call"}
+    return [
+        AIMessage(content="", tool_calls=[call]),
+        ToolMessage(content=result, tool_call_id=call_id, name=STYLE_INFO_TOOL_NAME),
+    ]
+
+
 def _last_ai_message(state: AgentState) -> AIMessage | None:
     """Return the newest message if it is an AIMessage."""
     messages = state["messages"]
@@ -658,7 +693,32 @@ def build_graph(
     # Planner first: its own binding with search_sounds (if enabled) and submit_plan only
     planner_tools = [tool for tool in llm_tools if tool.name in PLANNER_TOOL_NAMES]
     planner_model = model.bind_tools([*planner_tools, submit_plan_tool])
-    planner_prompt = prompts.build_planner_prompt(tone)
+    # The style workflow rule only when the tool is really bound (switch on)
+    style_info = any(tool.name == STYLE_INFO_TOOL_NAME for tool in llm_tools)
+    planner_prompt = prompts.build_planner_prompt(tone, style_info)
+    style_tool = next((tool for tool in llm_tools if tool.name == STYLE_INFO_TOOL_NAME), None)
+
+    def auto_style_lookup(
+        state: AgentState, style: str | None, config: RunnableConfig
+    ) -> tuple[list[AnyMessage], dict[str, Any]]:
+        """Deterministic lookup_style_info (prompt rules alone did not make the LLM call it):
+        once per style and session, invoked as the tool inside the run (so it shows up in
+        LangSmith). Returns the tool-call pair to add before the LLM call and the state update
+        for styles_looked_up. Nothing when the switch is off, no style was found, the style was
+        looked up before, or the tool answered ERROR (then the turn continues normally)."""
+        looked_up = list(state.get("styles_looked_up") or [])
+        if style_tool is None or not style or style in looked_up:
+            return [], {}
+        update = {"styles_looked_up": [*looked_up, style]}
+        try:
+            result = str(style_tool.invoke({"style": style}, config))
+        except Exception as exc:  # The tool is @_safe; this is only a last guard  # noqa: BLE001
+            logger.warning("Auto style lookup for %s failed: %s", style, exc)
+            return [], update
+        if is_error(result):
+            logger.info("Auto style lookup for %s returned an error, continuing without it", style)
+            return [], update
+        return style_lookup_messages(f"{AUTO_STYLE_CALL_PREFIX}{uuid.uuid4().hex[:12]}", style, result), update
 
     def call_llm(bound: Any, messages: list[AnyMessage]) -> tuple[Any, dict[str, Any]]:
         """One LLM call under the session budget; returns the response and the state update for
@@ -675,15 +735,18 @@ def build_graph(
 
     # ------------------------------------------------------------ planner nodes (mode "arrange")
 
-    def planner(state: AgentState) -> dict[str, Any]:
-        """Ask the LLM for an arrangement plan, starting from the style template."""
+    def planner(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        """Ask the LLM for an arrangement plan, starting from the style template. Before the first
+        planner call the style of the request is looked up once (auto style lookup)."""
         request = _request(state)
+        looked_up, style_update = auto_style_lookup(state, str(request.style), config)
         # Transient like the agent's language / memory messages: sent with every call, never stored
         context = HumanMessage(content=plan_context_message(request, _template_for(request)))
         language = HumanMessage(content=plan_language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
-        messages = [SystemMessage(content=planner_prompt), *(state.get("plan_messages") or []), context, language]
+        history = [*(state.get("plan_messages") or []), *looked_up]
+        messages = [SystemMessage(content=planner_prompt), *history, context, language]
         response, counted = call_llm(planner_model, messages)
-        return {"plan_messages": [response], "status": "running", **counted}
+        return {"plan_messages": [*looked_up, response], "status": "running", **style_update, **counted}
 
     def plan_failed(state: AgentState, messages: list[AnyMessage], error: str) -> dict[str, Any]:
         """Count a failed plan; after MAX_PLAN_ATTEMPTS use the style template instead."""
@@ -805,10 +868,14 @@ def build_graph(
 
     # ------------------------------------------------------------ nodes
 
-    def agent(state: AgentState) -> dict[str, Any]:
-        """Ask the LLM for the next step, with the current code and reply language as context."""
+    def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        """Ask the LLM for the next step, with the current code and reply language as context.
+        Loop mode: before the first call of a user turn, a style named in the user's message is
+        looked up once per session (auto style lookup; arrangement: the planner does it)."""
         # The same function builds the developer view of the prompt (ui_dev)
-        system = SystemMessage(content=prompts.effective_system_prompt(explanation, tone, state.get("code", "")))
+        system = SystemMessage(content=prompts.effective_system_prompt(
+            explanation, tone, state.get("code", ""), style_info
+        ))
         # Transient and last, so it outweighs the English tool results; never stored in state.
         # A HumanMessage, because some providers only accept system text at the start.
         language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
@@ -829,8 +896,14 @@ def build_graph(
         directives = state.get("variations") or []
         if directives:
             transient.append(HumanMessage(content=variation.variation_message(directives)))
-        response, counted = call_llm(bound_model, [system, *state["messages"], *transient, language])
-        return {"messages": [response], "status": "running", **counted}
+        looked_up: list[AnyMessage] = []
+        style_update: dict[str, Any] = {}
+        if not is_arrange(state):
+            text = new_user_text(state)
+            if text is not None:
+                looked_up, style_update = auto_style_lookup(state, request_style(text), config)
+        response, counted = call_llm(bound_model, [system, *state["messages"], *looked_up, *transient, language])
+        return {"messages": [*looked_up, response], "status": "running", **style_update, **counted}
 
     def remind(state: AgentState) -> dict[str, Any]:
         """The LLM answered without a tool call: remind it to submit (counts as an attempt)."""

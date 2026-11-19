@@ -12,10 +12,12 @@ from pathlib import Path
 TRACING_OFF = {"LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING_V2": "false", "LANGSMITH_API_KEY": ""}
 os.environ.update(TRACING_OFF)
 
+import httpx
 import pytest
 from langsmith import utils as langsmith_utils
 
 from renardo_loop_agent import sc_server
+from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.db import DB_ENV_VAR
 
@@ -82,4 +84,16 @@ def neutral_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     defaults (settings.py and llm.py read them at call time). Tests that need a value set it."""
     for name, value in NEUTRAL_SETTINGS.items():
         monkeypatch.setenv(name, value)
+
+
+def _no_network(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("network is disabled in tests", request=request)
+
+
+@pytest.fixture(autouse=True)
+def no_wikipedia(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """lookup_style_info never reaches Wikipedia and never writes data/cache/ in tests: every
+    request fails like being offline (tests that need answers set their own MockTransport)."""
+    monkeypatch.setattr(wikipedia, "TRANSPORT", httpx.MockTransport(_no_network))
+    monkeypatch.setattr(wikipedia, "CACHE_DIR", tmp_path / "cache" / "wikipedia")
 

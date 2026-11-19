@@ -1321,7 +1321,9 @@ def test_developer_settings_hidden_without_dev_mode(fake: FakeAgent, monkeypatch
     assert created["model"] == "openai/gpt-4.1-mini"
     assert created["temperature"] == 0.7
     assert created["max_tokens"] == 4096
-    assert {"search_sounds", "search_docs", "validate_code", "play_code", "save_track", "stop_playback"} == created["enabled_tools"]
+    assert {
+        "search_sounds", "search_docs", "validate_code", "play_code", "save_track", "lookup_style_info", "stop_playback"
+    } == created["enabled_tools"]
     assert created["play_enabled"] is True
 
 
