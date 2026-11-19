@@ -16,7 +16,7 @@ from typing import Any
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
-from renardo_loop_agent import llm, prompts, settings
+from renardo_loop_agent import llm, observability, prompts, settings
 
 TOOL_HELP = {
     "search_sounds": "RAG search in the sound library",
@@ -67,6 +67,7 @@ def developer_settings() -> tuple[dict[str, Any], DeltaGenerator | None]:
     panel = st.expander("🛠 Developer settings (DEV_MODE)", expanded=False)
     with panel:
         st.caption("Only visible with DEV_MODE=true. Changes apply to the next session.")
+        st.caption(observability.status_line())  # LangSmith: on/off and project
         options = model_options()
         default = llm.default_chat_model()
         model = st.selectbox(

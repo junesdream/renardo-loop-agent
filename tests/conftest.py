@@ -1,11 +1,19 @@
-"""Shared test setup: memory and the user-loop index never touch the repo or the network."""
+"""Shared test setup: memory and the user-loop index never touch the repo or the network, and
+LangSmith tracing never sends data."""
 
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
+# Before the package (and LangChain) is imported: langsmith caches these variables on first read,
+# and the package loads .env, which must not switch tracing on (set variables win over .env)
+TRACING_OFF = {"LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING_V2": "false", "LANGSMITH_API_KEY": ""}
+os.environ.update(TRACING_OFF)
+
 import pytest
+from langsmith import utils as langsmith_utils
 
 from renardo_loop_agent import sc_server
 from renardo_loop_agent.memory import loops
@@ -44,3 +52,13 @@ def supercollider_running(monkeypatch: pytest.MonkeyPatch) -> None:
     test patches sc_server.server_running itself (tests/test_sc_server.py keeps a reference to
     the real function)."""
     monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: True)
+
+
+@pytest.fixture(autouse=True)
+def no_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tracing off in every test, also if a test or .env changed it; the langsmith cache is
+    cleared so the values are read again."""
+    for name, value in TRACING_OFF.items():
+        monkeypatch.setenv(name, value)
+    langsmith_utils.get_env_var.cache_clear()
+

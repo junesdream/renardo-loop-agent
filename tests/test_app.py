@@ -1505,3 +1505,9 @@ def test_budget_error_during_a_run_is_shown_not_a_crash(fake: FakeAgent, monkeyp
     assert at.session_state["status"] == "budget_exceeded"
     assert any("Cost limit reached" in e.value for e in at.error)
 
+
+
+def test_developer_settings_show_the_tracing_status(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LANGSMITH_PROJECT", raising=False)
+    at = start_app()
+    assert any(c.value == "Tracing: off · project renardo-loop-agent" for c in at.caption)

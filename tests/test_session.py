@@ -220,6 +220,68 @@ def test_run_until_interrupt_returns_none_when_ended() -> None:
     assert events == [Event("validate", "error", "bad code")]
 
 
+class TrackedStreamGraph:
+    """stream() records whether the generator ran to its end or was closed early (GeneratorExit,
+    which LangSmith reports as a failed run)."""
+
+    def __init__(self, chunks: list[dict[str, Any]]) -> None:
+        self.chunks = chunks
+        self.yielded = 0
+        self.finished = False
+        self.closed_early = False
+
+    def stream(self, graph_input: Any, config: dict[str, Any], stream_mode: str = "values") -> Iterator[dict[str, Any]]:
+        try:
+            for chunk in self.chunks:
+                self.yielded += 1
+                yield chunk
+            self.finished = True
+        except GeneratorExit:
+            self.closed_early = True
+            raise
+
+
+def tracked_session(chunks: list[dict[str, Any]]) -> tuple[Session, TrackedStreamGraph]:
+    graph = TrackedStreamGraph(chunks)
+    return Session(graph=graph, config={"configurable": {"thread_id": "t"}}), graph
+
+
+def test_stream_is_consumed_to_the_end_at_an_interrupt() -> None:
+    payload = {"type": "confirm"}
+    session, graph = tracked_session(
+        [{"reply": {"reply": "Hello"}}, {"__interrupt__": (SimpleNamespace(value=payload),)}]
+    )
+    events, result = run_until_interrupt(session, {"messages": []})
+    assert result == payload
+    assert events == [Event("reply", "reply", "Hello")]
+    assert graph.finished and not graph.closed_early  # No GeneratorExit inside the traced run
+
+
+def test_stream_is_drained_after_an_interrupt_without_new_events() -> None:
+    """Chunks after the interrupt are read (no early close) but ignored, as before."""
+    first, second = {"type": "feedback"}, {"type": "confirm"}
+    session, graph = tracked_session(
+        [
+            {"__interrupt__": (SimpleNamespace(value=first),)},
+            {"reply": {"reply": "after the interrupt"}},
+            {"__interrupt__": (SimpleNamespace(value=second),)},
+        ]
+    )
+    seen: list[Event] = []
+    events, result = run_until_interrupt(session, {"messages": []}, on_event=seen.append)
+    assert result == first
+    assert events == [] and seen == []
+    assert graph.yielded == 3 and graph.finished and not graph.closed_early
+
+
+def test_stream_is_consumed_to_the_end_without_an_interrupt() -> None:
+    session, graph = tracked_session([{"validate": {"last_error": "bad code"}}, {"feedback": {"status": "done"}}])
+    events, result = run_until_interrupt(session, None)
+    assert result is None
+    assert events == [Event("validate", "error", "bad code")]
+    assert graph.finished and not graph.closed_early
+
+
 def test_create_session_passes_explanation(captured: dict[str, Any]) -> None:
     create_session()
     assert captured["build"]["explanation"] == "short"

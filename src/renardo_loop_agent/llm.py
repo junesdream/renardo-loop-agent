@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
+from renardo_loop_agent import observability
 from renardo_loop_agent import settings as app_settings
 
 logger = logging.getLogger(__name__)
@@ -77,12 +78,14 @@ def get_chat_model(
 
 
 def get_openai_client() -> openai.OpenAI:
-    """Return an OpenAI SDK client pointed at OpenRouter."""
+    """Return an OpenAI SDK client pointed at OpenRouter (used for embeddings). With LangSmith
+    tracing on it is wrapped, so embedding calls show up in the traces too."""
     settings = get_settings()
-    return openai.OpenAI(
+    client = openai.OpenAI(
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
     )
+    return observability.wrap_openai_client(client)
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:

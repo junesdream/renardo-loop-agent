@@ -25,7 +25,14 @@ from langchain_core.messages import (
 )
 from langgraph.types import Command
 
-from renardo_loop_agent import llm, playback, prompts, settings, variation
+from renardo_loop_agent import (
+    llm,
+    observability,
+    playback,
+    prompts,
+    settings,
+    variation,
+)
 from renardo_loop_agent import tools as tools_module
 from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
 from renardo_loop_agent.code_guard import KickRule
@@ -92,6 +99,8 @@ class Session:
     model: str = ""  # Resolved chat model (for the help guide and prices)
     temperature: float = settings.DEFAULT_TEMPERATURE
     max_tokens: int | None = None  # Cap per LLM answer (None: provider default)
+    tone: str = prompts.DEFAULT_TONE  # For trace metadata
+    explanation: str = "short"  # Explanation level, for trace metadata
 
     @property
     def thread_id(self) -> str:
@@ -192,6 +201,8 @@ def create_session(
         model=resolved_model,
         temperature=temperature,
         max_tokens=max_tokens,
+        tone=tone,
+        explanation=explanation,
     )
 
 
@@ -244,7 +255,15 @@ def ask_help(session: Session, question: str) -> str:
     model = llm.get_chat_model(
         model=session.model or None, temperature=session.temperature, max_tokens=help_max_tokens(session.max_tokens)
     )
-    response = model.invoke([SystemMessage(content=prompts.HELP_PROMPT), HumanMessage(content=cleaned)])
+    trace = observability.run_config(
+        session.thread_id,
+        "help",
+        session.model,
+        tone=session.tone,
+        explanation=session.explanation,
+        run_name="renardo-help",
+    )
+    response = model.invoke([SystemMessage(content=prompts.HELP_PROMPT), HumanMessage(content=cleaned)], config=trace)
     if session.usage is not None:
         session.usage.record(response)
     return str(response.content).strip()
@@ -274,6 +293,28 @@ def start_input(text: str, play_enabled: bool = True) -> dict[str, Any]:
     return initial_state(text, play_enabled=play_enabled)
 
 
+def run_mode(session: Session, graph_input: Any) -> str:
+    """'loop' or 'arrange': from a start input, else from the saved state ('loop' if unknown)."""
+    if isinstance(graph_input, dict) and graph_input.get("mode"):
+        return str(graph_input["mode"])
+    try:
+        return str((session.graph.get_state(session.config).values or {}).get("mode") or "loop")
+    except (AttributeError, KeyError, TypeError, ValueError):  # Only trace metadata: never break a run
+        return "loop"
+
+
+def traced_config(session: Session, graph_input: Any) -> dict[str, Any]:
+    """session.config (thread_id, recursion_limit) plus LangSmith run name, tags and metadata."""
+    trace = observability.run_config(
+        session.thread_id,
+        run_mode(session, graph_input),
+        session.model or llm.default_chat_model(),
+        tone=session.tone,
+        explanation=session.explanation,
+    )
+    return observability.merge_config(session.config, trace)
+
+
 def run_until_interrupt(
     session: Session,
     graph_input: Any,
@@ -283,18 +324,29 @@ def run_until_interrupt(
 
     Returns all events and the interrupt payload (None when the graph has ended).
     `on_event` is called for each event as soon as it happens (for live output).
+
+    The stream is always consumed until it ends by itself (it ends right after an interrupt).
+    No break or return inside the loop: closing the generator early raises GeneratorExit inside
+    the traced run, and LangSmith then marks the run as failed. The first interrupt payload is
+    kept; chunks after it (none in practice) are read but ignored, as before.
     """
     events: list[Event] = []
+    payload: dict[str, Any] | None = None
+    interrupted = False
+    config = traced_config(session, graph_input)
     try:
-        for chunk in session.graph.stream(graph_input, session.config, stream_mode="updates"):
+        for chunk in session.graph.stream(graph_input, config, stream_mode="updates"):
+            if interrupted:
+                continue  # Drain to the natural end, never close the stream early
             for node, update in chunk.items():
                 if node == "__interrupt__":
-                    return events, update[0].value
+                    payload, interrupted = update[0].value, True
+                    break  # Leaves only this chunk's dict loop, not the stream
                 for event in format_events(node, update):
                     events.append(event)
                     if on_event is not None:
                         on_event(event)
-        return events, None
+        return events, payload
     finally:
         _remember(session, graph_input)
 

@@ -326,9 +326,11 @@ def test_taste_without_ratings_keeps_the_count_order() -> None:
 class HelpModel:
     def __init__(self) -> None:
         self.received: list[Any] = []
+        self.configs: list[Any] = []
 
-    def invoke(self, messages: list[Any]) -> AIMessage:
+    def invoke(self, messages: list[Any], config: Any = None) -> AIMessage:
         self.received.append(messages)
+        self.configs.append(config)
         return with_usage(AIMessage(content="  Click Save in the sidebar.  "), 300, 20)
 
 

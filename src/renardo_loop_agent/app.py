@@ -11,6 +11,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+# First: the package __init__ loads .env before LangChain / LangGraph are imported (LangSmith
+# reads LANGSMITH_TRACING once). Streamlit runs this file as a script, not as a package module.
+import renardo_loop_agent  # noqa: F401  # isort: skip
 import streamlit as st
 from langgraph.errors import GraphRecursionError
 
