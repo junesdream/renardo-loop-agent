@@ -27,9 +27,8 @@ _threads = itertools.count()
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real .env: every test sets the variables it needs."""
-    for name in ("DEV_MODE", "MAX_SESSION_COST_USD", "CHAT_MODEL"):
-        monkeypatch.delenv(name, raising=False)
+    """No real .env: every test sets the variables it needs. DEV_MODE, MAX_SESSION_COST_USD and
+    CHAT_MODEL are already neutral (conftest.py: set to "", so load_dotenv cannot restore them)."""
     monkeypatch.setattr(settings, "load_dotenv", lambda *args, **kwargs: False)
     monkeypatch.setattr(llm, "load_dotenv", lambda *args, **kwargs: False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")

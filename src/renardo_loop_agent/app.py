@@ -22,6 +22,7 @@ from renardo_loop_agent import (
     ui_arrangement,
     ui_dev,
     ui_help,
+    ui_login,
     ui_rating,
     ui_recording,
     ui_usage,
@@ -69,6 +70,13 @@ def init_state() -> None:
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+
+
+def user() -> str:
+    """The logged-in user (main() shows the login screen until there is one)."""
+    user_id = ui_login.current_user()
+    assert user_id is not None, "the app runs only after login"
+    return user_id
 
 
 def add_message(role: str, text: str, code: str | None = None) -> None:
@@ -135,8 +143,9 @@ def build_session(settings: dict[str, Any], thread_id: str | None = None) -> boo
             explanation=settings["explanation"],
             tone=settings["tone"],
             thread_id=thread_id,
+            user_id=user(),
         )
-    except LLMConfigError as exc:
+    except (LLMConfigError, agent.SessionAccessError) as exc:
         st.session_state.session = None
         st.session_state.config_error = str(exc)
         return False
@@ -204,7 +213,7 @@ def sessions_list(settings: dict[str, Any]) -> None:
     except the open session."""
     st.header("Sessions")
     current = current_thread_id()
-    entries = [s for s in agent.list_sessions() if s.title or s.thread_id == current]
+    entries = [s for s in agent.list_sessions(user_id=user()) if s.title or s.thread_id == current]
     if not entries:
         st.caption("No saved sessions yet.")
         return
@@ -239,7 +248,7 @@ def delete_confirmation(thread_id: str, is_current: bool, settings: dict[str, An
             stop_before_switch()
             st.session_state.messages = []
             build_session(settings)
-        notify(agent.delete_session(thread_id))
+        notify(agent.delete_session(thread_id, user_id=user()))
         st.rerun()
     if columns[1].button("Cancel", key=f"delete_cancel_{thread_id}"):
         st.session_state.confirm_delete = None
@@ -249,7 +258,7 @@ def delete_confirmation(thread_id: str, is_current: bool, settings: dict[str, An
 def taste_section() -> None:
     """What the agent learned from kept loops, and Clear memory (with confirmation)."""
     st.header("Your taste")
-    profile = agent.taste_profile()
+    profile = agent.taste_profile(user_id=user())
     if profile.empty:
         st.caption("Keep loops you like and the agent learns your taste.")
     else:
@@ -270,7 +279,7 @@ def taste_section() -> None:
     columns = st.columns(2)
     if columns[0].button("Yes, clear", key="clear_memory_yes", type="primary"):
         st.session_state.confirm_clear = False
-        notify(agent.clear_memory())
+        notify(agent.clear_memory(user_id=user()))
         st.rerun()
     if columns[1].button("Cancel", key="clear_memory_cancel"):
         st.session_state.confirm_clear = False
@@ -376,6 +385,7 @@ def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
     """User functions only (mode, persona, help, sessions, taste, usage, playback, track); the
     developer settings come in as `dev` (ui_dev). Returns the settings for the next session."""
     with st.sidebar:
+        ui_login.logout_section(stop_before_switch)
         if st.session_state.pending_mode is not None:  # Set before the radio exists in this run
             st.session_state.mode = st.session_state.pending_mode
             st.session_state.pending_mode = None
@@ -543,6 +553,9 @@ def main() -> None:
     if st.session_state.notice:
         st.toast(st.session_state.notice)
         st.session_state.notice = None
+    if ui_login.current_user() is None:  # Nothing of the app (memory, sessions) before login
+        ui_login.login_screen()
+        return
 
     st.title("Renardo Loop Agent")
     dev, dev_panel = ui_dev.developer_settings()  # Separate expander, only with DEV_MODE=true

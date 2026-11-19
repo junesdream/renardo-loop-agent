@@ -122,7 +122,9 @@ def nothing_playing() -> Iterator[None]:
 def no_long_term_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests submit the same code several times and count the messages the LLM gets;
     long-term memory (repeat check, memory context) is tested in test_memory_context.py."""
-    monkeypatch.setattr(memory_context, "default_memory", lambda: memory_context.LongTermMemory(enabled=False))
+    monkeypatch.setattr(
+        memory_context, "default_memory", lambda *args, **kwargs: memory_context.LongTermMemory(enabled=False)
+    )
 
 
 @pytest.fixture(autouse=True)

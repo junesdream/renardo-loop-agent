@@ -20,9 +20,11 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from renardo_loop_agent import autoplay, recording
+from renardo_loop_agent.auth import AuthError, validate_username
 from renardo_loop_agent.export import save_arrangement
 from renardo_loop_agent.graph import ARRANGEMENT_DONE, SECTION_FAILED, initial_state
 from renardo_loop_agent.llm import LLMConfigError
+from renardo_loop_agent.memory.db import DEFAULT_USER
 from renardo_loop_agent.prompts import EXPLANATION_LEVELS
 from renardo_loop_agent.session import (
     RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
@@ -45,6 +47,14 @@ from renardo_loop_agent.session import (
 )
 from renardo_loop_agent.sound_library import STYLES
 from renardo_loop_agent.usage import BudgetExceededError
+
+
+def user_name(value: str) -> str:
+    """argparse type for --user: the auth.py rules (3-32 characters, a-z 0-9 _ -), lowercased."""
+    try:
+        return validate_username(value)
+    except AuthError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -70,6 +80,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--bpm", type=int, help="tempo for --arrange (default: the style's tempo)")
     parser.add_argument("--seed", type=int, help="seed for the random choices (reproducible runs)")
+    parser.add_argument(
+        "--user",
+        type=user_name,
+        default=DEFAULT_USER,
+        metavar="NAME",
+        help=f"whose memory and sessions to use (default: {DEFAULT_USER}, the data from before login)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="show log messages")
     args = parser.parse_args(argv)
     if args.bpm is not None and args.arrange is None:
@@ -414,7 +431,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.seed is not None:
         set_seed(args.seed)
     try:
-        session = create_session(play_enabled=args.play, explanation=args.explanation)
+        session = create_session(play_enabled=args.play, explanation=args.explanation, user_id=args.user)
     except LLMConfigError as exc:
         print(exc, file=sys.stderr)
         return 1

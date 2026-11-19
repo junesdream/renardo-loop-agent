@@ -52,6 +52,7 @@ class FakeAgent:
         self.deleted: list[str] = []  # delete_session calls
         self.values: dict[str, Any] = {}  # Graph state values (arrangement_values)
         self.played_sections: list[int] = []  # play_section calls
+        self.users: list[str] = []  # user_id of every per-user call (sessions, taste, memory)
 
     def create_session(self, **kwargs: Any) -> Any:
         if self.config_error:
@@ -61,18 +62,22 @@ class FakeAgent:
         thread_id = kwargs.get("thread_id") or "fake"
         return SimpleNamespace(graph=None, config={"configurable": {"thread_id": thread_id}})
 
-    def list_sessions(self, limit: int = 30) -> list[SessionInfo]:
+    def list_sessions(self, limit: int = 30, user_id: str = "default") -> list[SessionInfo]:
+        self.users.append(user_id)
         return list(self.sessions)
 
-    def taste_profile(self) -> TasteProfile:
+    def taste_profile(self, user_id: str = "default") -> TasteProfile:
+        self.users.append(user_id)
         return self.taste
 
-    def clear_memory(self) -> str:
+    def clear_memory(self, user_id: str = "default") -> str:
+        self.users.append(user_id)
         self.cleared += 1
         self.taste = TasteProfile()
         return "OK: memory cleared (2 kept loops, 5 recent proposals)."
 
-    def delete_session(self, thread_id: str) -> str:
+    def delete_session(self, thread_id: str, user_id: str = "default") -> str:
+        self.users.append(user_id)
         self.deleted.append(thread_id)
         self.log.append(f"delete {thread_id}")
         self.sessions = [s for s in self.sessions if s.thread_id != thread_id]
@@ -148,8 +153,14 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
     return agent
 
 
-def start_app() -> AppTest:
+TEST_USER = "tester"
+
+
+def start_app(user_id: str | None = TEST_USER) -> AppTest:
+    """The app, logged in as `user_id` (None: the login screen)."""
     at = AppTest.from_file(APP, default_timeout=TIMEOUT)
+    if user_id is not None:
+        at.session_state["user_id"] = user_id
     at.run()
     assert not at.exception
     return at
@@ -1511,3 +1522,81 @@ def test_developer_settings_show_the_tracing_status(fake: FakeAgent, monkeypatch
     monkeypatch.delenv("LANGSMITH_PROJECT", raising=False)
     at = start_app()
     assert any(c.value == "Tracing: off · project renardo-loop-agent" for c in at.caption)
+
+
+# ---------------------------------------------------------------- users: login, logout, per-user calls
+
+
+def test_login_is_required_before_the_app(fake: FakeAgent) -> None:
+    at = start_app(user_id=None)
+    assert at.button(key="login_button") is not None
+    assert at.button(key="signup_button") is not None
+    assert not at.chat_input  # No app before login
+    assert not [b for b in at.button if b.key == "new_session"]
+    assert fake.created == [] and fake.users == []  # No session, no memory read
+
+
+def test_sign_up_logs_in_and_logout_returns_to_the_login(fake: FakeAgent) -> None:
+    at = start_app(user_id=None)
+    at.text_input(key="signup_name").input("Alice")
+    at.text_input(key="signup_password").input("correct horse battery")
+    at.text_input(key="signup_password2").input("correct horse battery")
+    at.button(key="signup_button").click().run()
+    assert not at.exception
+    assert at.session_state["user_id"] == "alice"
+    assert any(c.value == "Logged in as **alice**" for c in at.sidebar.caption)
+    assert at.button(key="new_session") is not None
+
+    at.button(key="logout").click().run()
+    assert not at.exception
+    assert "user_id" not in at.session_state
+    assert at.button(key="login_button") is not None
+    assert not at.chat_input
+
+
+def test_login_with_an_existing_account(fake: FakeAgent) -> None:
+    from renardo_loop_agent import auth
+
+    auth.register("bob", "correct horse battery")
+    at = start_app(user_id=None)
+    at.text_input(key="login_name").input("bob")
+    at.text_input(key="login_password").input("correct horse battery")
+    at.button(key="login_button").click().run()
+    assert at.session_state["user_id"] == "bob"
+
+
+def test_wrong_password_shows_an_error(fake: FakeAgent) -> None:
+    from renardo_loop_agent import auth
+
+    auth.register("bob", "correct horse battery")
+    at = start_app(user_id=None)
+    at.text_input(key="login_name").input("bob")
+    at.text_input(key="login_password").input("wrong password")
+    at.button(key="login_button").click().run()
+    assert "user_id" not in at.session_state or at.session_state["user_id"] is None
+    assert any("wrong password" in e.value for e in at.error)
+
+
+def test_sign_up_errors_are_shown(fake: FakeAgent) -> None:
+    at = start_app(user_id=None)
+    at.text_input(key="signup_name").input("x")
+    at.text_input(key="signup_password").input("correct horse battery")
+    at.text_input(key="signup_password2").input("correct horse battery")
+    at.button(key="signup_button").click().run()
+    assert any("3-32 characters" in e.value for e in at.error)
+    at.text_input(key="signup_name").input("alice")
+    at.text_input(key="signup_password2").input("something else entirely")
+    at.button(key="signup_button").click().run()
+    assert any("do not match" in e.value for e in at.error)
+
+
+def test_all_per_user_calls_use_the_logged_in_user(fake: FakeAgent) -> None:
+    fake.sessions = [SessionInfo("t1", "Old loop", "2026-11-17T09:00:00+00:00", "2026-11-17T09:00:00+00:00")]
+    at = start_app(user_id="carol")
+    at.button(key="new_session").click().run()
+    assert fake.created[-1]["user_id"] == "carol"
+    at.button(key="clear_memory").click().run()
+    at.button(key="clear_memory_yes").click().run()
+    at.button(key="delete_session_t1").click().run()
+    at.button(key="delete_yes_t1").click().run()
+    assert fake.users and set(fake.users) == {"carol"}  # Sessions, taste, Clear memory, delete

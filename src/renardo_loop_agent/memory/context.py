@@ -7,6 +7,9 @@ LongTermMemory bundles everything the graph needs:
 - context_messages(): transient texts sent with each LLM call: the last recent loops, and the
   user's taste with examples of kept loops (taste.py)
 
+Everything is per user (user_id from the logged-in session, default "default"): one user never
+sees another user's kept loops, taste, recent proposals or openings.
+
 Every read fails safe: if the store cannot be read, the problem is logged and the agent goes on
 without memory context. Writes fail safe too (Keep and validation never break).
 """
@@ -21,6 +24,7 @@ from langchain_core.messages import AnyMessage
 
 from renardo_loop_agent import prompts
 from renardo_loop_agent.memory import loops, openings, recent
+from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.memory.taste import TasteProfile, compute_taste, describe
 
 logger = logging.getLogger(__name__)
@@ -85,33 +89,35 @@ def taste_text(profile: TasteProfile) -> str | None:
     return text
 
 
-def load_taste(db_path: str | Path | None = None) -> TasteProfile:
-    """Taste profile from the kept loops; an empty profile if the store cannot be read."""
+def load_taste(db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER) -> TasteProfile:
+    """Taste profile from the kept loops of `user_id`; an empty profile if the store cannot be read."""
     try:
-        return compute_taste(loops.kept_loops_newest_first(db_path))
+        return compute_taste(loops.kept_loops_newest_first(db_path, user_id=user_id))
     except Exception:  # Fail safe: no profile instead of a broken page or agent
         logger.warning("Could not read kept loops for the taste profile", exc_info=True)
         return TasteProfile()
 
 
 class LongTermMemory:
-    """Memory hooks of the graph; enabled=False turns everything into no-ops (e.g. for tests)."""
+    """Memory hooks of the graph for one user; enabled=False turns everything into no-ops (e.g.
+    for tests)."""
 
-    def __init__(self, db_path: str | Path | None = None, enabled: bool = True) -> None:
+    def __init__(self, db_path: str | Path | None = None, enabled: bool = True, user_id: str = DEFAULT_USER) -> None:
         self.db_path = db_path
         self.enabled = enabled
+        self.user_id = check_user_id(user_id)
 
     def remember_kept(self, state: dict[str, Any], thread_id: str) -> None:
         """Keep: store the loop (never raises)."""
         if self.enabled:
-            loops.remember_kept_loop(state, thread_id, db_path=self.db_path)
+            loops.remember_kept_loop(state, thread_id, db_path=self.db_path, user_id=self.user_id)
 
     def record_proposal(self, code: str, messages: list[AnyMessage]) -> None:
         """A submission passed validation: add it to the recent proposals (never raises)."""
         if not self.enabled:
             return
         try:
-            recent.add(code, loops.loop_style(messages), db_path=self.db_path)
+            recent.add(code, loops.loop_style(messages), db_path=self.db_path, user_id=self.user_id)
         except Exception:
             logger.warning("Could not record the proposal in long-term memory", exc_info=True)
 
@@ -120,7 +126,7 @@ class LongTermMemory:
         if not self.enabled:
             return False
         try:
-            return recent.is_recent(code, db_path=self.db_path)
+            return recent.is_recent(code, db_path=self.db_path, user_id=self.user_id)
         except Exception:
             logger.warning("Could not read recent proposals, skipping the repeat check", exc_info=True)
             return False
@@ -130,7 +136,9 @@ class LongTermMemory:
         if not self.enabled:
             return []
         try:
-            return openings.list_openings(style, openings.OPENINGS_IN_CONTEXT, db_path=self.db_path)
+            return openings.list_openings(
+                style, openings.OPENINGS_IN_CONTEXT, db_path=self.db_path, user_id=self.user_id
+            )
         except Exception:
             logger.warning("Could not read recent openings", exc_info=True)
             return []
@@ -140,7 +148,7 @@ class LongTermMemory:
         if not self.enabled:
             return
         try:
-            openings.add(code, style, db_path=self.db_path)
+            openings.add(code, style, db_path=self.db_path, user_id=self.user_id)
         except Exception:
             logger.warning("Could not record the opening in long-term memory", exc_info=True)
 
@@ -150,22 +158,26 @@ class LongTermMemory:
             return []
         texts: list[str] = []
         try:
-            recent_message = recent_text(recent.list_recent(RECENT_IN_CONTEXT, db_path=self.db_path))
+            recent_message = recent_text(
+                recent.list_recent(RECENT_IN_CONTEXT, db_path=self.db_path, user_id=self.user_id)
+            )
         except Exception:
             logger.warning("Could not read recent proposals for the context", exc_info=True)
             recent_message = None
         if recent_message:
             texts.append(recent_message)
-        taste_message = taste_text(load_taste(self.db_path))
+        taste_message = taste_text(load_taste(self.db_path, user_id=self.user_id))
         if taste_message:
             texts.append(taste_message)
         return texts
 
 
-def rate_kept_loop(thread_id: str, code: str, rating: int, db_path: str | Path | None = None) -> bool:
-    """Stars for a kept loop; False if the loop is not kept or the store fails (logged)."""
+def rate_kept_loop(
+    thread_id: str, code: str, rating: int, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
+) -> bool:
+    """Stars for a kept loop of `user_id`; False if they did not keep it or the store fails (logged)."""
     try:
-        return loops.set_rating(thread_id, code, rating, db_path=db_path)
+        return loops.set_rating(thread_id, code, rating, db_path=db_path, user_id=user_id)
     except ValueError:
         raise  # A wrong rating is a programming error, not a storage problem
     except Exception:
@@ -173,20 +185,26 @@ def rate_kept_loop(thread_id: str, code: str, rating: int, db_path: str | Path |
         return False
 
 
-def default_memory() -> LongTermMemory:
+def default_memory(user_id: str = DEFAULT_USER) -> LongTermMemory:
     """The memory build_graph() uses unless one is passed (tests replace this function)."""
-    return LongTermMemory()
+    return LongTermMemory(user_id=user_id)
 
 
-def clear_memory(db_path: str | Path | None = None, chroma_path: Path | None = None) -> tuple[int, int]:
-    """Delete kept loops (store + 'user_loops' Chroma collection), recent proposals and recent
-    openings. Sessions and their checkpoints stay. Returns (kept loops deleted, recent proposals
-    deleted); openings are counted in the log only.
+def clear_memory(
+    db_path: str | Path | None = None, chroma_path: Path | None = None, *, user_id: str = DEFAULT_USER
+) -> tuple[int, int]:
+    """Delete the kept loops (store + 'user_loops' entries), recent proposals and openings of
+    `user_id`; other users and all sessions with their checkpoints stay. Returns (kept loops
+    deleted, recent proposals deleted); openings are counted in the log only.
     """
-    kept = loops.clear_kept_loops(db_path=db_path, chroma_path=chroma_path)
-    proposals = recent.clear(db_path=db_path)
-    opened = openings.clear(db_path=db_path)
+    kept = loops.clear_kept_loops(db_path=db_path, chroma_path=chroma_path, user_id=user_id)
+    proposals = recent.clear(db_path=db_path, user_id=user_id)
+    opened = openings.clear(db_path=db_path, user_id=user_id)
     logger.info(
-        "Cleared long-term memory: %d kept loops, %d recent proposals, %d openings", kept, proposals, opened
+        "Cleared long-term memory of %s: %d kept loops, %d recent proposals, %d openings",
+        user_id,
+        kept,
+        proposals,
+        opened,
     )
     return kept, proposals

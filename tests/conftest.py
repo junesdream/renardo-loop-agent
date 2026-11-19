@@ -54,6 +54,12 @@ def supercollider_running(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: True)
 
 
+# App settings a developer's .env may set (e.g. MAX_SESSION_COST_USD=2.00). Set to "" (= unset:
+# the code defaults apply) instead of deleted: several modules call load_dotenv() at call time,
+# which would put the .env value back into a deleted variable, but never overrides a set one.
+NEUTRAL_SETTINGS = {"MAX_SESSION_COST_USD": "", "DEV_MODE": "", "CHAT_MODEL": ""}
+
+
 @pytest.fixture(autouse=True)
 def no_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tracing off in every test, also if a test or .env changed it; the langsmith cache is
@@ -61,4 +67,12 @@ def no_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in TRACING_OFF.items():
         monkeypatch.setenv(name, value)
     langsmith_utils.get_env_var.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def neutral_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never depend on the developer's .env: budget, DEV_MODE and CHAT_MODEL are the code
+    defaults (settings.py and llm.py read them at call time). Tests that need a value set it."""
+    for name, value in NEUTRAL_SETTINGS.items():
+        monkeypatch.setenv(name, value)
 

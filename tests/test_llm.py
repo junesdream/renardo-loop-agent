@@ -36,9 +36,10 @@ class FakeEmbeddings:
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remove LLM env vars and stop the real .env file from being loaded."""
+    """Neutralize LLM env vars ("" = unset; deleting them would let another module's
+    load_dotenv() restore the .env values) and stop the real .env file from being loaded."""
     for name in ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(name, "")
     monkeypatch.setattr(llm, "load_dotenv", lambda *args, **kwargs: False)
 
 

@@ -8,6 +8,7 @@ it at tmp_path; the default is data/memory/checkpoints.sqlite (git-ignored).
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -20,6 +21,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DB_ENV_VAR = "RENARDO_MEMORY_DB"
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "memory" / "checkpoints.sqlite"
 BUSY_TIMEOUT_S = 10.0  # Wait for the other connection (checkpointer vs. index) instead of failing
+
+# Long-term memory is per user: namespaces ("user", <user_id>, <kind>). Data from before login
+# existed belongs to DEFAULT_USER (its namespaces were already ("user", "default", ...)).
+# user_id always comes from the logged-in session (auth.py / CLI --user), never from the LLM.
+DEFAULT_USER = "default"
+USER_ID_PATTERN = re.compile(r"[a-z0-9_-]{3,32}")
 
 _lock = threading.Lock()
 _checkpointers: dict[Path, SqliteSaver] = {}
@@ -36,6 +43,19 @@ def db_path(path: str | Path | None = None) -> Path:
         return DEFAULT_DB_PATH
     path = Path(configured).expanduser()
     return path if path.is_absolute() else PROJECT_ROOT / path  # Relative to the project, not the cwd
+
+
+def check_user_id(user_id: str) -> str:
+    """The user_id if it is a valid name (auth.py rules), else ValueError: a namespace or SQL
+    filter is never built from an unchecked value."""
+    if not isinstance(user_id, str) or not USER_ID_PATTERN.fullmatch(user_id):
+        raise ValueError(f"Invalid user id {user_id!r}")
+    return user_id
+
+
+def user_namespace(user_id: str, kind: str) -> tuple[str, str, str]:
+    """("user", <user_id>, <kind>), e.g. ("user", "alice", "loops")."""
+    return ("user", check_user_id(user_id), kind)
 
 
 def open_connection(path: str | Path | None = None, autocommit: bool = False) -> sqlite3.Connection:

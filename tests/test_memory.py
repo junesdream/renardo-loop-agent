@@ -328,7 +328,7 @@ def test_delete_keeps_kept_loops(scripted: ScriptedModel) -> None:
 def test_delete_failure_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     import sqlite3
 
-    def broken(thread_id: str, db_path: Any = None) -> bool:
+    def broken(thread_id: str, db_path: Any = None, user_id: str = "default") -> bool:
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(session_mod.session_index, "delete_session", broken)

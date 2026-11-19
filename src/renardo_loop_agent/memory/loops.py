@@ -1,10 +1,11 @@
 """Long-term memory of kept loops: the agent learns what this user liked (decision 11, option C).
 
-On Keep, the graph calls remember_kept_loop(). The loop is stored twice:
-- LangGraph SqliteStore (same SQLite file as the checkpoints), namespace ("user", "default",
-  "loops"): the full record (code, prompt, explanation, style, instruments, thread, time).
+On Keep, the graph calls remember_kept_loop(). The loop is stored twice, per user:
+- LangGraph SqliteStore (same SQLite file as the checkpoints), namespace ("user", <user_id>,
+  "loops"): the full record (code, prompt, explanation, style, instruments, thread, time, user).
 - Chroma collection "user_loops" (same Chroma DB as the sound library): an embedding of
-  prompt + explanation + style, so search_sounds finds the loop again (source "user").
+  prompt + explanation + style with user_id in the metadata, so search_sounds finds the loop
+  again (source "user"), only for this user.
 
 Only validated code reaches Keep (the graph sets state["code"] only after validation), and the
 code guard runs again here, so nothing unsafe is stored. Saving never breaks Keep: errors are
@@ -35,12 +36,20 @@ from renardo_loop_agent.rag.indexer import (
     EmbedFn,
     get_client,
 )
-from renardo_loop_agent.rag.search import SOURCE_USER, USER_LOOP_INSTRUMENT
+from renardo_loop_agent.rag.search import (
+    SOURCE_USER,
+    USER_ID_KEY,
+    USER_LOOP_INSTRUMENT,
+    assign_default_user,
+    user_loops_where,
+)
 from renardo_loop_agent.sound_library import normalize_style
 
 logger = logging.getLogger(__name__)
 
-NAMESPACE = ("user", "default", "loops")
+KIND = "loops"
+NAMESPACE = db.user_namespace(db.DEFAULT_USER, KIND)  # The default user's (data from before login)
+DEFAULT_USER = db.DEFAULT_USER
 UNKNOWN_STYLE = "unknown"
 SEARCH_TOOL = "search_sounds"
 RATING_MIN, RATING_MAX = 1, 5  # Stars on a kept loop (st.feedback "stars"); missing = unrated
@@ -168,7 +177,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
-def build_kept_loop(state: dict[str, Any], thread_id: str) -> dict[str, Any]:
+def build_kept_loop(state: dict[str, Any], thread_id: str, user_id: str = DEFAULT_USER) -> dict[str, Any]:
     """The value stored for a kept loop."""
     messages = state.get("messages") or []
     prompt, latest = loop_prompts(messages)
@@ -181,6 +190,7 @@ def build_kept_loop(state: dict[str, Any], thread_id: str) -> dict[str, Any]:
         "style": loop_style(messages),
         "instruments": loop_instruments(code),
         "thread_id": thread_id,
+        "user_id": db.check_user_id(user_id),
         "created_at": _now(),
     }
 
@@ -213,6 +223,7 @@ def user_loop_metadata(key: str, loop: dict[str, Any]) -> dict[str, str]:
         "code": loop["code"],
         "source": SOURCE_USER,
         "thread_id": loop["thread_id"],
+        USER_ID_KEY: loop.get("user_id") or DEFAULT_USER,
         "created_at": loop["created_at"],
     }
 
@@ -244,8 +255,10 @@ def save_kept_loop(
     db_path: str | Path | None = None,
     chroma_path: Path | None = None,
     embed_fn: EmbedFn | None = None,
+    *,
+    user_id: str = DEFAULT_USER,
 ) -> str | None:
-    """Store a kept loop in the SqliteStore and the Chroma index; returns its key.
+    """Store a kept loop of `user_id` in the SqliteStore and the Chroma index; returns its key.
 
     Returns None (nothing stored) for empty or unsafe code. Raises on storage errors.
     """
@@ -258,69 +271,83 @@ def save_kept_loop(
         logger.warning("Kept code failed the code guard, not stored: %s", guard.to_feedback())
         return None
 
-    loop = build_kept_loop(state, thread_id)
+    loop = build_kept_loop(state, thread_id, user_id)
     key = loop_key(thread_id, code)
+    namespace = db.user_namespace(user_id, KIND)
     store = db.get_store(db_path)
-    previous = store.get(NAMESPACE, key)
+    previous = store.get(namespace, key)
     if previous is not None and previous.value.get("rating") is not None:
         loop["rating"] = previous.value["rating"]  # Keeping the same loop again keeps its stars
-    store.put(NAMESPACE, key, loop, index=False)
+    store.put(namespace, key, loop, index=False)
     index_user_loop(key, loop, chroma_path=chroma_path, embed_fn=embed_fn)
     logger.info("Remembered kept loop %s (style %s, %s)", key, loop["style"], ", ".join(loop["instruments"]))
     return key
 
 
 def remember_kept_loop(
-    state: dict[str, Any], thread_id: str, db_path: str | Path | None = None
+    state: dict[str, Any], thread_id: str, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
 ) -> str | None:
     """save_kept_loop() for the graph: any failure is logged and Keep goes on."""
     try:
-        return save_kept_loop(state, thread_id, db_path=db_path)
+        return save_kept_loop(state, thread_id, db_path=db_path, user_id=user_id)
     except Exception:  # Memory is optional: Keep must work even if SQLite, Chroma or embeddings fail
         logger.exception("Could not remember the kept loop of thread %s", thread_id)
         return None
 
 
-def set_rating(thread_id: str, code: str, rating: int, db_path: str | Path | None = None) -> bool:
-    """Store 1-5 stars with the kept loop (same key as on Keep). False if the loop is not kept.
-    Raises ValueError for a rating outside 1-5 and on storage errors."""
+def set_rating(
+    thread_id: str, code: str, rating: int, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
+) -> bool:
+    """Store 1-5 stars with the kept loop of `user_id` (same key as on Keep). False if this user
+    has not kept the loop. Raises ValueError for a rating outside 1-5 and on storage errors."""
     if not RATING_MIN <= int(rating) <= RATING_MAX:
         raise ValueError(f"Rating must be {RATING_MIN}-{RATING_MAX}, got {rating!r}")
     store = db.get_store(db_path)
+    namespace = db.user_namespace(user_id, KIND)
     key = loop_key(thread_id, code)
-    item = store.get(NAMESPACE, key)
+    item = store.get(namespace, key)
     if item is None:
         return False
-    store.put(NAMESPACE, key, {**item.value, "rating": int(rating)}, index=False)
+    store.put(namespace, key, {**item.value, "rating": int(rating)}, index=False)
     logger.info("Rated kept loop %s with %d stars", key, int(rating))
     return True
 
 
-def list_kept_loops(db_path: str | Path | None = None, limit: int = 1000) -> list[Item]:
-    """Kept loops from the SqliteStore."""
-    return list(db.get_store(db_path).search(NAMESPACE, limit=limit))
+def list_kept_loops(
+    db_path: str | Path | None = None, limit: int = 1000, *, user_id: str = DEFAULT_USER
+) -> list[Item]:
+    """Kept loops of `user_id` from the SqliteStore."""
+    return list(db.get_store(db_path).search(db.user_namespace(user_id, KIND), limit=limit))
 
 
-def kept_loops_newest_first(db_path: str | Path | None = None) -> list[dict[str, Any]]:
-    """Values of all kept loops, most recently kept first."""
+def kept_loops_newest_first(db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER) -> list[dict[str, Any]]:
+    """Values of the kept loops of `user_id`, most recently kept first."""
     items = sorted(
-        list_kept_loops(db_path),
+        list_kept_loops(db_path, user_id=user_id),
         key=lambda item: (str(item.value.get("created_at", "")), item.updated_at),
         reverse=True,
     )
     return [item.value for item in items]
 
 
-def clear_kept_loops(db_path: str | Path | None = None, chroma_path: Path | None = None) -> int:
-    """Delete all kept loops from the store and the 'user_loops' Chroma collection; returns how many."""
+def clear_kept_loops(
+    db_path: str | Path | None = None, chroma_path: Path | None = None, *, user_id: str = DEFAULT_USER
+) -> int:
+    """Delete the kept loops of `user_id` from the store and the 'user_loops' Chroma collection
+    (other users keep theirs); returns how many."""
     store = db.get_store(db_path)
-    items = list_kept_loops(db_path)
+    namespace = db.user_namespace(user_id, KIND)
+    items = list_kept_loops(db_path, user_id=user_id)
     for item in items:
-        store.delete(NAMESPACE, item.key)
+        store.delete(namespace, item.key)
     path = Path(chroma_path) if chroma_path is not None else DEFAULT_CHROMA_PATH
     if path.exists():  # Never create a Chroma DB just to delete from it
         try:
-            get_client(path).delete_collection(USER_LOOPS_COLLECTION)
+            collection = get_client(path).get_collection(USER_LOOPS_COLLECTION, embedding_function=None)
         except (NotFoundError, ValueError):
-            pass  # Nothing was kept yet
+            return len(items)  # Nothing was kept yet
+        assign_default_user(collection)  # Entries from before login belong to the default user
+        collection.delete(where=user_loops_where(user_id))
+        if collection.count() == 0:  # Nobody has kept loops any more: no empty collection left over
+            get_client(path).delete_collection(USER_LOOPS_COLLECTION)
     return len(items)

@@ -11,6 +11,7 @@ from chromadb.errors import NotFoundError
 from pydantic import BaseModel
 
 from renardo_loop_agent import llm
+from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.rag.indexer import (
     DEFAULT_CHROMA_PATH,
     DOCS_COLLECTION,
@@ -26,6 +27,7 @@ MIN_K = 1
 SOURCE_LIBRARY = "library"  # Curated, auditioned snippets (data/sound_library.jsonl)
 SOURCE_USER = "user"  # Loops the user kept (memory/loops.py)
 USER_LOOP_INSTRUMENT = "full_loop"  # A kept loop has several layers: only found without a narrower filter
+USER_ID_KEY = "user_id"  # Metadata of every user_loops entry; every query filters by it
 MAX_K = 20
 INDEX_MISSING_MESSAGE = "RAG index not found. Run: uv run python -m renardo_loop_agent.rag.indexer"
 
@@ -64,12 +66,13 @@ def search_sounds(
     instrument: str | None = None,
     chroma_path: Path | None = None,
     embed_fn: EmbedFn = llm.embed_texts,
+    user_id: str = DEFAULT_USER,
 ) -> list[SoundHit]:
     """Return the k sound snippets closest to the query, optionally filtered.
 
-    Merges the sound library with the loops the user kept ('user_loops', source "user"),
-    ordered by distance. User loops are full loops, so they only appear without an instrument
-    filter or with instrument="full_loop".
+    Merges the sound library with the loops `user_id` kept ('user_loops', source "user"; never
+    another user's), ordered by distance. User loops are full loops, so they only appear without
+    an instrument filter or with instrument="full_loop".
     """
     conditions: list[dict[str, Any]] = []
     if style:
@@ -86,7 +89,7 @@ def search_sounds(
     rows = _query(SOUNDS_COLLECTION, query, k, where, chroma_path, embed_once)
     hits = [_sound_hit(row, SOURCE_LIBRARY) for row in rows]
     if instrument in (None, USER_LOOP_INSTRUMENT):
-        hits += _user_loop_hits(query, k, style, chroma_path, embed_once)
+        hits += _user_loop_hits(query, k, style, chroma_path, embed_once, user_id)
         hits.sort(key=lambda hit: hit.distance)
     return hits[:k]
 
@@ -107,12 +110,37 @@ def _sound_hit(row: tuple[str, str, dict[str, Any], float], source: str) -> Soun
     )
 
 
+def assign_default_user(collection: Collection) -> int:
+    """Entries from before login have no user_id: they become DEFAULT_USER's (no data loss).
+    Returns how many were updated (0 once migrated)."""
+    data = collection.get(include=["metadatas"])
+    old = [
+        (row_id, dict(meta or {}))
+        for row_id, meta in zip(data["ids"], data.get("metadatas") or [], strict=False)
+        if not (meta or {}).get(USER_ID_KEY)
+    ]
+    if old:
+        collection.update(
+            ids=[row_id for row_id, _ in old],
+            metadatas=[{**meta, USER_ID_KEY: DEFAULT_USER} for _, meta in old],  # type: ignore[misc]
+        )
+        logger.info("Assigned %d user loops from before login to user %r", len(old), DEFAULT_USER)
+    return len(old)
+
+
+def user_loops_where(user_id: str, style: str | None = None) -> dict[str, Any]:
+    """The Chroma filter of a user_loops query: always the user, plus the style if given."""
+    owner = {USER_ID_KEY: check_user_id(user_id)}
+    return {"$and": [owner, {"style": style}]} if style else owner
+
+
 def _user_loop_hits(
-    query: str, k: int, style: str | None, chroma_path: Path | None, embed_fn: EmbedFn
+    query: str, k: int, style: str | None, chroma_path: Path | None, embed_fn: EmbedFn, user_id: str
 ) -> list[SoundHit]:
-    """Kept user loops for the query; none if the user has not kept any loop yet."""
+    """Loops `user_id` kept for the query; none if they have not kept any loop yet."""
     try:
-        rows = _query(USER_LOOPS_COLLECTION, query, k, {"style": style} if style else None, chroma_path, embed_fn)
+        assign_default_user(_open_collection(USER_LOOPS_COLLECTION, chroma_path))
+        rows = _query(USER_LOOPS_COLLECTION, query, k, user_loops_where(user_id, style), chroma_path, embed_fn)
     except RAGIndexError:
         return []  # Collection is created on the first Keep
     return [_sound_hit(row, SOURCE_USER) for row in rows]

@@ -96,9 +96,37 @@ def test_search_sounds_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> 
     ]
     assert " " not in out.split('"description"')[0]  # compact separators
     # The tool always fetches SOUND_CANDIDATES hits and samples among them
+    # user_id: from the run config (no login in a direct call: the default user), never from the LLM
     assert calls == [
-        {"query": "acid bass", "k": tools.SOUND_CANDIDATES, "style": "acid", "instrument": "bass"}
+        {
+            "query": "acid bass",
+            "k": tools.SOUND_CANDIDATES,
+            "style": "acid",
+            "instrument": "bass",
+            "user_id": "default",
+        }
     ]
+
+
+def test_llm_tool_schemas_have_no_user_id_state_or_config() -> None:
+    """What the LLM sees: user_id, the injected state and the run config are not arguments, so an
+    LLM can never choose whose kept loops are searched."""
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    for name in ("search_sounds", "search_docs", "validate_code"):
+        properties = convert_to_openai_tool(TOOL_REGISTRY[name])["function"]["parameters"]["properties"]
+        assert not {"user_id", "state", "config"} & set(properties), name
+
+
+def test_user_id_from_llm_arguments_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(tools.rag_search, "search_sounds", lambda q, **kw: seen.append(kw["user_id"]) or [])
+    TOOL_REGISTRY["search_sounds"].invoke({"query": "kick", "user_id": "mallory"})
+    TOOL_REGISTRY["search_sounds"].invoke(
+        {"query": "kick", "user_id": "mallory", "config": {"configurable": {"user_id": "mallory"}}},
+        config={"configurable": {"user_id": "alice"}},
+    )
+    assert seen == ["default", "alice"]  # Only the run config set by the session counts
 
 
 def make_hits(n: int) -> list[SoundHit]:

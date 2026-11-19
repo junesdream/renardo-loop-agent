@@ -63,6 +63,7 @@ from renardo_loop_agent.language import (
 )
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import loops
+from renardo_loop_agent.memory.db import DEFAULT_USER
 from renardo_loop_agent.memory.openings import request_style, too_similar
 from renardo_loop_agent.sound_library import Style
 from renardo_loop_agent.tools import (
@@ -634,6 +635,7 @@ def build_graph(
     memory: memory_context.LongTermMemory | None = None,
     tone: prompts.Tone = prompts.DEFAULT_TONE,
     usage: UsageTracker | None = None,
+    user_id: str = DEFAULT_USER,
 ) -> CompiledStateGraph:
     """Build and compile the agent graph (interrupts need a checkpointer; default in-memory).
 
@@ -643,8 +645,10 @@ def build_graph(
     The planner (mode "arrange") gets its own binding: search_sounds (if enabled) and submit_plan.
     tone: persona tone for agent and planner. usage: the session's UsageTracker; every LLM call
     checks the budget first (BudgetExceededError, no call) and records its tokens afterwards.
+    user_id: the logged-in user; the default memory reads and writes only this user's data
+    (search_sounds gets the user from the run config, see session.py).
     """
-    mem = memory if memory is not None else memory_context.default_memory()
+    mem = memory if memory is not None else memory_context.default_memory(user_id)
     remember = keep_loop if keep_loop is not None else mem.remember_kept
     prompts.effective_system_prompt(explanation, tone)  # Fails early on an unknown level / tone
     model = chat_model if chat_model is not None else llm.get_chat_model()

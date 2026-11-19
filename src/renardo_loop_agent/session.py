@@ -55,6 +55,7 @@ from renardo_loop_agent.graph import (
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import db as memory_db
 from renardo_loop_agent.memory import sessions as session_index
+from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.prompts import ExplanationLevel, Tone
@@ -68,6 +69,11 @@ ARGS_CHARS = 120
 RESULT_CHARS = 200
 HELP_QUESTION_CHARS = 500  # Longer help questions are cut
 SAVE_TRACK_OFF = "ERROR: saving is switched off (tool save_track) for this session."
+SESSION_NOT_FOUND = "ERROR: session not found."
+
+
+class SessionAccessError(PermissionError):
+    """The session belongs to another user."""
 DONE_WORDS = {"done"}
 ERROR_NODES = {"validate", "play", "remind", "plan_check", "plan_retry"}
 TOOL_RESULT_NODES = {"tools", "plan_tools"}
@@ -101,6 +107,7 @@ class Session:
     max_tokens: int | None = None  # Cap per LLM answer (None: provider default)
     tone: str = prompts.DEFAULT_TONE  # For trace metadata
     explanation: str = "short"  # Explanation level, for trace metadata
+    user_id: str = DEFAULT_USER  # The logged-in user; also in config["configurable"]
 
     @property
     def thread_id(self) -> str:
@@ -161,19 +168,26 @@ def create_session(
     max_tokens: int | None = None,
     tone: Tone = prompts.DEFAULT_TONE,
     budget_usd: float | None = None,
+    user_id: str = DEFAULT_USER,
 ) -> Session:
     """Build a graph on the persistent SQLite checkpointer.
 
     Without thread_id a new session (and its index entry) is created; with thread_id the
     existing conversation is reopened and keeps its saved token usage. max_tokens caps each LLM
-    answer; budget_usd defaults to MAX_SESSION_COST_USD. Raises llm.LLMConfigError when the API
-    key is missing.
+    answer; budget_usd defaults to MAX_SESSION_COST_USD. user_id is the logged-in user: the
+    session, its memory and its searches belong to them. Raises llm.LLMConfigError when the API
+    key is missing and SessionAccessError for another user's thread_id.
     """
     if not play_enabled:
         base = set(TOOL_REGISTRY) if enabled_tools is None else set(enabled_tools)
         enabled_tools = base - {"play_code"}
     resolved_model = model or llm.default_chat_model()
     chat_model = llm.get_chat_model(model=model, temperature=temperature, max_tokens=max_tokens)
+    user_id = check_user_id(user_id)
+    if thread_id is not None:
+        owner = session_index.get(thread_id, db_path=db_path)
+        if owner is not None and owner.user_id != user_id:  # Never open another user's session
+            raise SessionAccessError(f"Session {thread_id} belongs to another user.")
     saved_usage = session_values(thread_id, db_path).get("usage") if thread_id is not None else None
     tracker = UsageTracker(
         resolved_model,
@@ -187,11 +201,14 @@ def create_session(
         explanation=explanation,
         tone=tone,
         usage=tracker,
+        user_id=user_id,
     )
     if thread_id is None:
         thread_id = str(uuid.uuid4())
-        session_index.create(thread_id, db_path=db_path)
-    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
+        session_index.create(thread_id, db_path=db_path, user_id=user_id)
+    # user_id in configurable: tools (search_sounds) read the user from the run config, never
+    # from LLM arguments
+    config = {"configurable": {"thread_id": thread_id, "user_id": user_id}, "recursion_limit": RECURSION_LIMIT}
     return Session(
         graph=graph,
         config=config,
@@ -203,6 +220,7 @@ def create_session(
         max_tokens=max_tokens,
         tone=tone,
         explanation=explanation,
+        user_id=user_id,
     )
 
 
@@ -262,6 +280,7 @@ def ask_help(session: Session, question: str) -> str:
         tone=session.tone,
         explanation=session.explanation,
         run_name="renardo-help",
+        user_id=session.user_id,
     )
     response = model.invoke([SystemMessage(content=prompts.HELP_PROMPT), HumanMessage(content=cleaned)], config=trace)
     if session.usage is not None:
@@ -273,7 +292,7 @@ def rate_loop(session: Any, code: str, stars: int) -> str:
     """Store 1-5 stars with a kept loop of this session; 'OK: ...' or 'ERROR: ...'."""
     thread_id = str(session.config["configurable"]["thread_id"])
     try:
-        stored = memory_context.rate_kept_loop(thread_id, code, stars)
+        stored = memory_context.rate_kept_loop(thread_id, code, stars, user_id=getattr(session, "user_id", DEFAULT_USER))
     except ValueError as exc:
         return f"ERROR: {exc}"
     if not stored:
@@ -311,6 +330,7 @@ def traced_config(session: Session, graph_input: Any) -> dict[str, Any]:
         session.model or llm.default_chat_model(),
         tone=session.tone,
         explanation=session.explanation,
+        user_id=session.user_id,
     )
     return observability.merge_config(session.config, trace)
 
@@ -368,32 +388,35 @@ def _remember(session: Session, graph_input: Any) -> None:
     The index is only a list for the UI: a DB problem is logged, never raised.
     """
     try:
-        session_index.touch(session.thread_id, title=_first_user_text(graph_input), db_path=session.db_path)
+        session_index.touch(
+            session.thread_id, title=_first_user_text(graph_input), db_path=session.db_path, user_id=session.user_id
+        )
     except sqlite3.Error:
         logger.warning("Could not update the session index for %s", session.thread_id, exc_info=True)
 
 
-def taste_profile() -> TasteProfile:
-    """What the user likes, counted from kept loops; empty if nothing is kept or readable."""
-    return memory_context.load_taste()
+def taste_profile(user_id: str = DEFAULT_USER) -> TasteProfile:
+    """What the user likes, counted from their kept loops; empty if nothing is kept or readable."""
+    return memory_context.load_taste(user_id=user_id)
 
 
-def clear_memory() -> str:
-    """Delete kept loops, recent proposals and the user_loops index; sessions stay.
+def clear_memory(user_id: str = DEFAULT_USER) -> str:
+    """Delete the kept loops, recent proposals, openings and user_loops entries of `user_id`;
+    sessions and other users' memory stay.
 
     Returns 'OK: ...' or 'ERROR: ...' for the UI.
     """
     try:
-        kept, proposals = memory_context.clear_memory()
+        kept, proposals = memory_context.clear_memory(user_id=user_id)
     except Exception as exc:  # UI action: report instead of crashing the page
         logger.exception("Clearing the long-term memory failed")
         return f"ERROR: could not clear memory: {exc}"
     return f"OK: memory cleared ({kept} kept loops, {proposals} recent proposals)."
 
 
-def list_sessions(limit: int = session_index.DEFAULT_LIMIT) -> list[SessionInfo]:
-    """Saved sessions, most recently used first."""
-    return session_index.list_sessions(limit=limit)
+def list_sessions(limit: int = session_index.DEFAULT_LIMIT, user_id: str = DEFAULT_USER) -> list[SessionInfo]:
+    """Saved sessions of `user_id`, most recently used first."""
+    return session_index.list_sessions(limit=limit, user_id=user_id)
 
 
 LABEL_TITLE_CHARS = 40
@@ -454,17 +477,18 @@ def session_label(info: SessionInfo, values: dict[str, Any] | None = None) -> st
     return " · ".join(parts)
 
 
-def delete_session(thread_id: str) -> str:
-    """Delete a saved session (checkpoints + index entry); kept loops and taste stay.
+def delete_session(thread_id: str, user_id: str = DEFAULT_USER) -> str:
+    """Delete a saved session of `user_id` (checkpoints + index entry); kept loops and taste stay.
+    Another user's session is not deleted (SESSION_NOT_FOUND).
 
     Returns 'OK: ...' or 'ERROR: ...' for the UI.
     """
     try:
-        session_index.delete_session(thread_id)
+        deleted = session_index.delete_session(thread_id, user_id=user_id)
     except sqlite3.Error as exc:
         logger.exception("Deleting session %s failed", thread_id)
         return f"ERROR: could not delete session: {exc}"
-    return "OK: session deleted."
+    return "OK: session deleted." if deleted else SESSION_NOT_FOUND
 
 
 # HumanMessages the graph adds itself; they are not part of the visible chat

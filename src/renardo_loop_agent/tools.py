@@ -13,12 +13,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from renardo_loop_agent import sc_server
 from renardo_loop_agent.code_guard import KickRule, check_code
+from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
 from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
@@ -167,6 +169,13 @@ def kick_rule_from_state(state: Any) -> KickRule:
         return "four_on_floor"
     rule = sections[index].get("kick_rule", "four_on_floor")
     return rule if rule in ("four_on_floor", "free", "none") else "four_on_floor"
+
+
+def user_from_config(config: RunnableConfig | None) -> str:
+    """The logged-in user of the run: config["configurable"]["user_id"], set by the session from
+    the login (never an LLM argument: the LLM only fills the args schema). DEFAULT_USER if missing."""
+    configurable = (config or {}).get("configurable") or {}
+    return check_user_id(str(configurable.get("user_id") or DEFAULT_USER))
 
 
 def _valid_style(value: object) -> str | None:
@@ -419,13 +428,15 @@ def search_sounds_tool(
     instrument: str | None = None,
     k: int = SOUND_SAMPLE_SIZE,
     state: dict[str, Any] | None = None,
+    config: RunnableConfig = None,  # type: ignore[assignment]  # Injected by LangChain, not in the schema
 ) -> str:
     """Search the sound library and return a random sample of the top hits as compact JSON.
 
-    `state` is only used by SearchSoundsArgs (plan style in arrangement mode)."""
+    `state` is only used by SearchSoundsArgs (plan style in arrangement mode). `config` carries
+    the logged-in user: kept loops of other users are never searched."""
     # k still goes to the search so an out-of-range value is rejected there
     candidates = rag_search.search_sounds(
-        query, k=max(k, SOUND_CANDIDATES), style=style, instrument=instrument
+        query, k=max(k, SOUND_CANDIDATES), style=style, instrument=instrument, user_id=user_from_config(config)
     )
     hits = _sample_hits(candidates, min(k, SOUND_SAMPLE_SIZE))
     if not hits and (style or instrument):

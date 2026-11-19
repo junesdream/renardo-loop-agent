@@ -1,7 +1,7 @@
 """Recent openings: the first proposal of every loop session and of section 1 of every
 arrangement (Decision 36, variety C).
 
-Stored in the SqliteStore under ("user", "default", "openings"), next to the recent proposals.
+Stored in the SqliteStore under ("user", <user_id>, "openings"), next to the recent proposals.
 The next opening gets the last ones of the same style as context ("sound clearly different"),
 and a proposal that is almost the same as one of them gets exactly one retry.
 """
@@ -21,7 +21,8 @@ from renardo_loop_agent.memory import db
 from renardo_loop_agent.memory.recent import normalize_code
 from renardo_loop_agent.sound_library import STYLE_ALIASES, STYLES
 
-NAMESPACE = ("user", "default", "openings")
+KIND = "openings"
+NAMESPACE = db.user_namespace(db.DEFAULT_USER, KIND)  # The default user's (data from before login)
 MAX_OPENINGS = 30  # Kept overall; the context uses the last OPENINGS_IN_CONTEXT of one style
 OPENINGS_IN_CONTEXT = 3
 SIMILARITY_LIMIT = 0.9  # Above this, an opening counts as too similar to a recent one
@@ -55,22 +56,31 @@ def request_style(text: str) -> str | None:
     return None
 
 
-def add(code: str, style: str | None, db_path: str | Path | None = None) -> None:
-    """Store an opening and drop everything beyond the newest MAX_OPENINGS."""
+def add(
+    code: str, style: str | None, db_path: str | Path | None = None, *, user_id: str = db.DEFAULT_USER
+) -> None:
+    """Store an opening of `user_id` and drop everything beyond their newest MAX_OPENINGS."""
     store = db.get_store(db_path)
+    namespace = db.user_namespace(user_id, KIND)
     value: dict[str, Any] = {"code": code, "style": style or UNKNOWN_STYLE, "created_at": _now()}
-    store.put(NAMESPACE, _new_key(), value, index=False)
-    keys = sorted((item.key for item in store.search(NAMESPACE, limit=_SEARCH_LIMIT)), reverse=True)
+    store.put(namespace, _new_key(), value, index=False)
+    keys = sorted((item.key for item in store.search(namespace, limit=_SEARCH_LIMIT)), reverse=True)
     for key in keys[MAX_OPENINGS:]:
-        store.delete(NAMESPACE, key)
+        store.delete(namespace, key)
 
 
 def list_openings(
-    style: str | None = None, limit: int = OPENINGS_IN_CONTEXT, db_path: str | Path | None = None
+    style: str | None = None,
+    limit: int = OPENINGS_IN_CONTEXT,
+    db_path: str | Path | None = None,
+    *,
+    user_id: str = db.DEFAULT_USER,
 ) -> list[dict[str, Any]]:
-    """The newest openings of `style` (all styles if None), newest first."""
+    """The newest openings of `user_id` in `style` (all styles if None), newest first."""
     items = sorted(
-        db.get_store(db_path).search(NAMESPACE, limit=_SEARCH_LIMIT), key=lambda item: item.key, reverse=True
+        db.get_store(db_path).search(db.user_namespace(user_id, KIND), limit=_SEARCH_LIMIT),
+        key=lambda item: item.key,
+        reverse=True,
     )
     values = [item.value for item in items if style is None or item.value.get("style") == style]
     return values[:limit]
@@ -81,10 +91,11 @@ def too_similar(code: str, openings: list[dict[str, Any]]) -> bool:
     return any(opening_similarity(code, str(o.get("code", ""))) > SIMILARITY_LIMIT for o in openings)
 
 
-def clear(db_path: str | Path | None = None) -> int:
-    """Delete all openings; returns how many."""
+def clear(db_path: str | Path | None = None, *, user_id: str = db.DEFAULT_USER) -> int:
+    """Delete the openings of `user_id` (other users keep theirs); returns how many."""
     store = db.get_store(db_path)
-    items = store.search(NAMESPACE, limit=_SEARCH_LIMIT)
+    namespace = db.user_namespace(user_id, KIND)
+    items = store.search(namespace, limit=_SEARCH_LIMIT)
     for item in items:
-        store.delete(NAMESPACE, item.key)
+        store.delete(namespace, item.key)
     return len(items)
