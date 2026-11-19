@@ -360,3 +360,45 @@ All decisions made by me, 2026-11-10.
 - `from renardo.runtime import *` waits up to 120 s for SuperCollider and then continues, so the list can be made without SuperCollider running.
 - Limitations: still a blocklist, not a sandbox. `loop("file.wav")` can read any audio file into a SuperCollider buffer (allowed, because it is a music function). `Clock.schedule` and `lambda` are still allowed. Attribute names like `send`, `load` or `code` are now blocked on every object, even where they would be harmless.
 - Result: all 117 kept snippets pass, with and without the real Renardo names (checked with a Python script; pytest not run in this step).
+
+## Step 29: Arrangement (Plan-and-Execute)
+
+**What**
+- Second agent type next to ReAct: Plan-and-Execute for whole tracks. New nodes `planner`, `plan_tools`, `plan_retry`, `plan_check` and `plan_hitl` (approve / edit / reject). After 3 failed plans (`MAX_PLAN_ATTEMPTS`) the style template is used instead.
+- One graph with `mode` = `loop` or `arrange` (no subgraph). `arrangement.py` holds the plan models, timing and `check_plan`. `data/arrangement_templates.json` has 11 styles, scaled in 8-bar phrases.
+- `kick_rule` per section (`four_on_floor`, `free`, `none`) comes only from the approved plan in the state (tools read it with `InjectedState`), never from LLM arguments. The code guard got a `kick_rule` option.
+- Section loop: the agent writes one section after the other (`next_section`, `section_failed` with retry). The app adds the stop lines for layers that end, not the LLM.
+- Export: JSON and a commented `.py` with the timing of each section. Auto-play (`autoplay.py`) plays the finished sections at their start times.
+- Recording (`recording.py`): AIFF -> WAV with `afconvert` -> MP3 with `lameenc` (M4A with `afconvert` if `lameenc` is missing). Every section passes the guard again before auto-play or recording. The session list shows labels with mode and state (e.g. `🎼 hypnotic · 3 min · section 3/6`).
+
+**Why**
+- Plan-and-Execute covers the "agent types" criterion with a second, different pattern next to ReAct.
+- A flag from LLM arguments (e.g. `kick_rule="none"`) could bypass the kick check of the guard. The state is set by the app after the user approved the plan.
+- Techno thinks in 8/16/32-bar phrases. Templates and timing use the same unit.
+- An error in one section must not end the whole track.
+
+**Alternative**
+- Subgraph for arrange mode: rejected, resume and restore of a session would be harder.
+- Only prompt rules for kick continuity: failed in the CLI tests (the kick changed between sections).
+- Renardo's `USE_DEFAULT_SERVER` option for recording: would reconfigure Renardo.
+- Recording with a hand-coded `DiskOut` SynthDef over OSC: more SuperCollider code to maintain.
+- Fixed wait times after stopping a recording: too short on a slow machine, wasted time on a fast one.
+
+**Learned**
+- Fixes from the real tests (CLI tests 1-3b, browser test):
+  - Only the last traceback line goes back to the LLM.
+  - Method names in `every` / `after` are checked by the guard.
+  - Play during an arrangement is only a preview.
+  - The plan style is used in `search_sounds`.
+  - Kick continuity: a deterministic auto-repair of the kick line instead of trusting the prompt.
+  - `section_failed` + retry; `section_comments` is a list (all comments kept); a user comment beats the plan.
+  - `loop()` is blocked; the SuperCollider server is checked before Play; the plan's layers are checked.
+  - Variety: variation directives from the first proposal on, 66 new kick/hi-hat snippets (auditioned), recent openings with similarity > 0.9 get exactly one retry.
+- Recording fixes:
+  - `record` without `node` puts the record synth on `Server.default` (port 57110, not running), so the file stayed at 88 bytes. Fixed with `node: RootNode(server)`.
+  - `stopRecording` closes the file asynchronously; the frame count is only in the AIFF header after the close. The stop script now runs `server.sync` and then writes a marker file; Python waits for it (10 s), then for a stable file size. The WAV is checked for frames > 0, otherwise a clear error.
+- Prompt rules alone are not enough; deterministic checks in validate are (again, see Steps 19 and 26).
+- Unit tests with mocks do not find environment problems (wrong server, async file close). Only real tests do.
+- Run `Renardo.start;` only once per SuperCollider session.
+- sc3-plugins are missing: `crush`, `dist` and `piano` do not load.
+- ruff F811 (redefined name) found a test that never ran because a second test had the same name.
