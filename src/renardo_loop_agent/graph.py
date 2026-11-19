@@ -72,6 +72,7 @@ from renardo_loop_agent.tools import (
     kick_rule_from_state,
     validation_error_text,
 )
+from renardo_loop_agent.usage import UsageTracker
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,9 @@ class AgentState(TypedDict):
     # is too similar to a recent one was used.
     opening_done: NotRequired[bool]
     opening_retried: NotRequired[bool]
+    # Token usage and estimated cost of the session (UsageTracker.snapshot()); default {}.
+    # Checkpoints from before the settings package lack it: the session starts at 0.
+    usage: NotRequired[dict[str, Any]]
 
 
 # No fixed length here: build_system_prompt() sets it per explanation level
@@ -628,6 +632,8 @@ def build_graph(
     explanation: prompts.ExplanationLevel = "short",
     keep_loop: Callable[[dict[str, Any], str], Any] | None = None,
     memory: memory_context.LongTermMemory | None = None,
+    tone: prompts.Tone = prompts.DEFAULT_TONE,
+    usage: UsageTracker | None = None,
 ) -> CompiledStateGraph:
     """Build and compile the agent graph (interrupts need a checkpointer; default in-memory).
 
@@ -635,10 +641,12 @@ def build_graph(
     and recent proposals, rejects exact repeats and adds recent loops / taste as LLM context.
     keep_loop(state, thread_id) replaces only the Keep hook (default: memory.remember_kept).
     The planner (mode "arrange") gets its own binding: search_sounds (if enabled) and submit_plan.
+    tone: persona tone for agent and planner. usage: the session's UsageTracker; every LLM call
+    checks the budget first (BudgetExceededError, no call) and records its tokens afterwards.
     """
     mem = memory if memory is not None else memory_context.default_memory()
     remember = keep_loop if keep_loop is not None else mem.remember_kept
-    system_prompt = prompts.build_system_prompt(explanation)  # Fails early on an unknown level
+    prompts.effective_system_prompt(explanation, tone)  # Fails early on an unknown level / tone
     model = chat_model if chat_model is not None else llm.get_chat_model()
     llm_tools: list[BaseTool] = [
         tool for tool in get_tools(enabled_tools) if tool.name in LLM_TOOL_NAMES
@@ -646,7 +654,19 @@ def build_graph(
     # Planner first: its own binding with search_sounds (if enabled) and submit_plan only
     planner_tools = [tool for tool in llm_tools if tool.name in PLANNER_TOOL_NAMES]
     planner_model = model.bind_tools([*planner_tools, submit_plan_tool])
-    planner_prompt = prompts.build_planner_prompt()
+    planner_prompt = prompts.build_planner_prompt(tone)
+
+    def call_llm(bound: Any, messages: list[AnyMessage]) -> tuple[Any, dict[str, Any]]:
+        """One LLM call under the session budget; returns the response and the state update for
+        "usage" ({} without a tracker). Raises BudgetExceededError before the call if the budget
+        is used up, so the node does not run and nothing is sent."""
+        if usage is not None:
+            usage.check()
+        response = bound.invoke(messages)
+        if usage is None:
+            return response, {}
+        usage.record(response)
+        return response, {"usage": usage.snapshot()}
     bound_model = model.bind_tools([*llm_tools, submit_code_tool, reply_only_tool])
 
     # ------------------------------------------------------------ planner nodes (mode "arrange")
@@ -658,8 +678,8 @@ def build_graph(
         context = HumanMessage(content=plan_context_message(request, _template_for(request)))
         language = HumanMessage(content=plan_language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
         messages = [SystemMessage(content=planner_prompt), *(state.get("plan_messages") or []), context, language]
-        response = planner_model.invoke(messages)
-        return {"plan_messages": [response], "status": "running"}
+        response, counted = call_llm(planner_model, messages)
+        return {"plan_messages": [response], "status": "running", **counted}
 
     def plan_failed(state: AgentState, messages: list[AnyMessage], error: str) -> dict[str, Any]:
         """Count a failed plan; after MAX_PLAN_ATTEMPTS use the style template instead."""
@@ -783,9 +803,8 @@ def build_graph(
 
     def agent(state: AgentState) -> dict[str, Any]:
         """Ask the LLM for the next step, with the current code and reply language as context."""
-        system = SystemMessage(
-            content=f"{system_prompt}\n{prompts.current_code_context(state.get('code', ''))}"
-        )
+        # The same function builds the developer view of the prompt (ui_dev)
+        system = SystemMessage(content=prompts.effective_system_prompt(explanation, tone, state.get("code", "")))
         # Transient and last, so it outweighs the English tool results; never stored in state.
         # A HumanMessage, because some providers only accept system text at the start.
         language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
@@ -806,8 +825,8 @@ def build_graph(
         directives = state.get("variations") or []
         if directives:
             transient.append(HumanMessage(content=variation.variation_message(directives)))
-        response = bound_model.invoke([system, *state["messages"], *transient, language])
-        return {"messages": [response], "status": "running"}
+        response, counted = call_llm(bound_model, [system, *state["messages"], *transient, language])
+        return {"messages": [response], "status": "running", **counted}
 
     def remind(state: AgentState) -> dict[str, Any]:
         """The LLM answered without a tool call: remind it to submit (counts as an attempt)."""

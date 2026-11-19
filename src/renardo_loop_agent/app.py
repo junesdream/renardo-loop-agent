@@ -14,16 +14,24 @@ from typing import Any
 import streamlit as st
 from langgraph.errors import GraphRecursionError
 
-from renardo_loop_agent import llm, ui_arrangement, ui_recording
 from renardo_loop_agent import session as agent
+from renardo_loop_agent import (
+    ui_arrangement,
+    ui_dev,
+    ui_help,
+    ui_rating,
+    ui_recording,
+    ui_usage,
+)
 from renardo_loop_agent.llm import LLMConfigError
-from renardo_loop_agent.prompts import EXPLANATION_LEVELS
+from renardo_loop_agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
 from renardo_loop_agent.tools import sanitize_track_name
+from renardo_loop_agent.usage import BudgetExceededError
 
 logger = logging.getLogger(__name__)
 
-LLM_TOOLS = ("search_sounds", "search_docs", "validate_code")
 FINISHED = {"done", "failed"}
+BUDGET_STATUS = "budget_exceeded"  # The session's cost limit stopped the agent; no auto new session
 DECISION_LABELS = {"play": "▶ Play", "copy": "Copy", "keep": "Keep", "reject": "Reject"}
 MODES = ("Loop", "Arrangement")
 
@@ -111,13 +119,18 @@ def build_session(settings: dict[str, Any], thread_id: str | None = None) -> boo
 
     False (and an error message) on config errors.
     """
+    tools = set(settings["tools"])
+    if settings["play_enabled"]:
+        tools.add("stop_playback")  # Follows play_code (not a switch of its own)
     try:
         st.session_state.session = agent.create_session(
             play_enabled=settings["play_enabled"],
             model=settings["model"] or None,
             temperature=settings["temperature"],
-            enabled_tools=set(settings["tools"]) | {"play_code"},  # play_code is dropped without play
+            max_tokens=settings["max_tokens"],
+            enabled_tools=tools,
             explanation=settings["explanation"],
+            tone=settings["tone"],
             thread_id=thread_id,
         )
     except LLMConfigError as exc:
@@ -132,6 +145,19 @@ def build_session(settings: dict[str, Any], thread_id: str | None = None) -> boo
     st.session_state.preview = None
     st.session_state.playing = False
     return True
+
+
+def ensure_session(settings: dict[str, Any]) -> Any:
+    """The open session, or a new one (e.g. for the help guide); None on a config error."""
+    if st.session_state.session is None:
+        build_session(settings)
+    return st.session_state.session
+
+
+def budget_reached() -> bool:
+    """True once the open session used up its cost limit (MAX_SESSION_COST_USD)."""
+    session = st.session_state.session
+    return session is not None and agent.budget_exceeded(session)
 
 
 def stop_before_switch() -> None:
@@ -272,6 +298,8 @@ def run_agent(graph_input: Any) -> None:
             events, payload = agent.run_until_interrupt(session, graph_input, on_event=render_event)
         except GraphRecursionError:
             events, error = [], "too many steps without a result"
+        except BudgetExceededError as exc:  # Raised before the LLM call: nothing was sent
+            events, error = [], str(exc)
         except Exception as exc:  # UI boundary: log and show any error instead of crashing the page
             logger.exception("Agent run failed")
             events, error = [], f"{type(exc).__name__}: {exc}"
@@ -288,7 +316,9 @@ def run_agent(graph_input: Any) -> None:
 
     st.session_state.payload = payload
     st.session_state.card_id += 1
-    if error is not None:
+    if error is not None and budget_reached():
+        st.session_state.status, st.session_state.last_error = BUDGET_STATUS, error
+    elif error is not None:
         st.session_state.status, st.session_state.last_error = "failed", error
     elif payload is None:
         final = agent.final_state(session)
@@ -302,6 +332,9 @@ def run_agent(graph_input: Any) -> None:
 
 def send_prompt(text: str, settings: dict[str, Any]) -> None:
     """Chat input: start a session turn or answer the feedback interrupt."""
+    if budget_reached():  # The input is disabled too; the graph refuses the LLM call anyway
+        st.session_state.status = BUDGET_STATUS
+        st.rerun()
     payload = st.session_state.payload
     if payload is not None and payload.get("type") == "feedback":
         try:
@@ -326,6 +359,8 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
     if payload.get("next_idea"):
         proposal += f"\n\n*Next idea: {payload['next_idea']}*"
     add_message("assistant", proposal.strip(), code=payload.get("code", ""))
+    if decision == "keep":  # Kept loops get stars (stored with the loop in the long-term memory)
+        st.session_state.messages[-1].update(rate_code=payload.get("code", ""), rate_id=st.session_state.card_id)
     label = DECISION_LABELS[decision] + (f": {comment.strip()}" if comment.strip() else "")
     add_message("user", label)
     run_agent(agent.confirm_resume(decision, comment))
@@ -334,31 +369,30 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
 # ---------------------------------------------------------------- sidebar
 
 
-def sidebar() -> dict[str, Any]:
-    """Settings, tools and actions; returns the chosen settings."""
+def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
+    """User functions only (mode, persona, help, sessions, taste, usage, playback, track); the
+    developer settings come in as `dev` (ui_dev). Returns the settings for the next session."""
     with st.sidebar:
         if st.session_state.pending_mode is not None:  # Set before the radio exists in this run
             st.session_state.mode = st.session_state.pending_mode
             st.session_state.pending_mode = None
         mode = st.radio("Mode", MODES, horizontal=True, key="mode")
-        st.header("Settings")
-        model = st.text_input("Model", value=llm.default_chat_model(), key="model")
-        temperature = st.slider("Temperature", 0.0, 1.0, 0.7, step=0.1, key="temperature")
+        st.header("Persona")
+        tone = st.radio("Tone", TONES, index=TONES.index(DEFAULT_TONE), horizontal=True, key="tone")
         explanation = st.radio(
             "Explanation", EXPLANATION_LEVELS, index=0, horizontal=True, key="explanation"
         )
 
-        st.header("Tools")
-        tools = [name for name in LLM_TOOLS if st.checkbox(name, value=True, key=f"tool_{name}")]
-        play_enabled = st.toggle("Play sound", value=True, key="play_enabled")
-
         settings = {
-            "model": model.strip(),
-            "temperature": round(float(temperature), 1),
+            "model": str(dev["model"]).strip(),
+            "temperature": dev["temperature"],
+            "max_tokens": dev["max_tokens"],
             "explanation": explanation,
-            "tools": tuple(tools),
-            "play_enabled": play_enabled,
+            "tone": tone,
+            "tools": tuple(dev["tools"]),
+            "play_enabled": "play_code" in dev["tools"],  # play_code off = copy mode
         }
+        ui_help.help_popover(lambda: ensure_session(settings))
 
         if mode != st.session_state.mode_active:
             # Mode switch: silence the music and start a new session; the old one stays in the list
@@ -375,6 +409,7 @@ def sidebar() -> dict[str, Any]:
 
         sessions_list(settings)
         taste_section()
+        ui_usage.usage_section(st.session_state.session)
 
         st.header("Playback")
         code = current_code()
@@ -400,8 +435,16 @@ def sidebar() -> dict[str, Any]:
 
         st.header("Track")
         name = st.text_input("Track name", value="loop", key="track_name")
-        if st.button("Save", key="save", disabled=not code, width="stretch"):
-            result = agent.save_code(code, name)
+        save_tools = applied["tools"] if applied is not None else settings["tools"]
+        save_allowed = "save_track" in save_tools
+        if st.button(
+            "Save",
+            key="save",
+            disabled=not code or not save_allowed,
+            width="stretch",
+            help=None if save_allowed else "Saving is switched off (tool save_track)",
+        ):
+            result = agent.save_code(code, name, session=st.session_state.session)
             if result.startswith("OK"):
                 st.toast(result)
             else:
@@ -497,9 +540,13 @@ def main() -> None:
     if st.session_state.notice:
         st.toast(st.session_state.notice)
         st.session_state.notice = None
-    settings = sidebar()
 
     st.title("Renardo Loop Agent")
+    dev, dev_panel = ui_dev.developer_settings()  # Separate expander, only with DEV_MODE=true
+    settings = sidebar(dev)
+    # The prompt the open session's agent really gets (same builder as the agent node)
+    applied = st.session_state.applied_settings if st.session_state.session is not None else None
+    ui_dev.prompt_view(dev_panel, settings, applied, current_code())
     if st.session_state.mode_active == MODES[0]:
         st.caption("Describe a techno loop; the agent writes Renardo code, you preview, keep or reject it.")
 
@@ -507,6 +554,8 @@ def main() -> None:
         st.error(f"Cannot start the agent: {st.session_state.config_error}")
     if st.session_state.play_error:
         st.error(st.session_state.play_error)
+    if budget_reached():
+        st.error(agent.budget_message(st.session_state.session))
 
     if st.session_state.mode_active == MODES[1]:
         helpers = ui_arrangement.AppHelpers(
@@ -521,6 +570,8 @@ def main() -> None:
                 st.markdown(message["text"])
             if message.get("code"):
                 st.code(message["code"], language="python", wrap_lines=True)
+            if message.get("rate_code"):
+                ui_rating.stars(message)
 
     payload = st.session_state.payload
     confirm_pending = payload is not None and payload.get("type") == "confirm"
@@ -535,8 +586,14 @@ def main() -> None:
     elif st.session_state.status == "failed":
         st.error(f"The agent stopped: {st.session_state.last_error or 'unknown error'}")
 
-    placeholder = "Decide on the proposal first" if confirm_pending else "Describe a loop or give feedback"
-    prompt = st.chat_input(placeholder, disabled=confirm_pending, key="chat")
+    blocked = budget_reached()
+    if blocked:
+        placeholder = "Cost limit reached: start a new session"
+    elif confirm_pending:
+        placeholder = "Decide on the proposal first"
+    else:
+        placeholder = "Describe a loop or give feedback"
+    prompt = st.chat_input(placeholder, disabled=confirm_pending or blocked, key="chat")
     if prompt:
         send_prompt(prompt, settings)
 

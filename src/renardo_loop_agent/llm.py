@@ -10,10 +10,12 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
+from renardo_loop_agent import settings as app_settings
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_CHAT_MODEL = "openai/gpt-4.1-mini"
+DEFAULT_CHAT_MODEL = app_settings.DEFAULT_MODEL  # The model list and prices live in settings.py
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 EMBED_BATCH_SIZE = 100
 
@@ -60,13 +62,16 @@ def get_chat_model(
     temperature: float = 0.7,
     max_tokens: int | None = None,
 ) -> ChatOpenAI:
-    """Return a LangChain chat model; `model` overrides CHAT_MODEL."""
+    """Return a LangChain chat model; `model` overrides CHAT_MODEL. max_tokens caps each answer
+    (None: the provider's default). temperature is not sent to models that reject it
+    (settings.ModelChoice.supports_temperature)."""
     settings = get_settings()
+    name = model or settings.chat_model
     return ChatOpenAI(
-        model=model or settings.chat_model,
+        model=name,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
-        temperature=temperature,
+        temperature=app_settings.temperature_for(name, temperature),
         max_tokens=max_tokens,
     )
 

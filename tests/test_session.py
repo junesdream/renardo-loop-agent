@@ -134,9 +134,10 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Replace the LLM and build_graph with fakes that record their arguments."""
     calls: dict[str, Any] = {}
 
-    def fake_chat_model(model: str | None = None, temperature: float = 0.7) -> str:
+    def fake_chat_model(model: str | None = None, temperature: float = 0.7, max_tokens: int | None = None) -> str:
         calls["model"] = model
         calls["temperature"] = temperature
+        calls["max_tokens"] = max_tokens
         return "fake-model"
 
     def fake_build_graph(**kwargs: Any) -> str:

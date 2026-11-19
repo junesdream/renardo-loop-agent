@@ -162,6 +162,17 @@ class LongTermMemory:
         return texts
 
 
+def rate_kept_loop(thread_id: str, code: str, rating: int, db_path: str | Path | None = None) -> bool:
+    """Stars for a kept loop; False if the loop is not kept or the store fails (logged)."""
+    try:
+        return loops.set_rating(thread_id, code, rating, db_path=db_path)
+    except ValueError:
+        raise  # A wrong rating is a programming error, not a storage problem
+    except Exception:
+        logger.warning("Could not store the rating of a kept loop", exc_info=True)
+        return False
+
+
 def default_memory() -> LongTermMemory:
     """The memory build_graph() uses unless one is passed (tests replace this function)."""
     return LongTermMemory()

@@ -44,6 +44,7 @@ from renardo_loop_agent.session import (
     stop_playback,
 )
 from renardo_loop_agent.sound_library import STYLES
+from renardo_loop_agent.usage import BudgetExceededError
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -438,6 +439,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if state.get("status") == "done" else 1
     except GraphRecursionError:
         print("\nStatus: failed — too many steps without a result", file=sys.stderr)
+        return 1
+    except BudgetExceededError as exc:  # MAX_SESSION_COST_USD reached: no further LLM calls
+        stop_playback()
+        print(f"\n{exc}", file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
         print("\nStopping …")

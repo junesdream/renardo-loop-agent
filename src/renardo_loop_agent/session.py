@@ -16,10 +16,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langgraph.types import Command
 
-from renardo_loop_agent import llm, playback, prompts, variation
+from renardo_loop_agent import llm, playback, prompts, settings, variation
 from renardo_loop_agent import tools as tools_module
 from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
 from renardo_loop_agent.code_guard import KickRule
@@ -44,14 +50,17 @@ from renardo_loop_agent.memory import db as memory_db
 from renardo_loop_agent.memory import sessions as session_index
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
-from renardo_loop_agent.prompts import ExplanationLevel
+from renardo_loop_agent.prompts import ExplanationLevel, Tone
 from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
 from renardo_loop_agent.tools import is_code_error as _is_code_error
 from renardo_loop_agent.tools import is_error as _is_error
+from renardo_loop_agent.usage import UsageTracker
 
 RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
 ARGS_CHARS = 120
 RESULT_CHARS = 200
+HELP_QUESTION_CHARS = 500  # Longer help questions are cut
+SAVE_TRACK_OFF = "ERROR: saving is switched off (tool save_track) for this session."
 DONE_WORDS = {"done"}
 ERROR_NODES = {"validate", "play", "remind", "plan_check", "plan_retry"}
 TOOL_RESULT_NODES = {"tools", "plan_tools"}
@@ -78,6 +87,11 @@ class Session:
     graph: Any
     config: dict[str, Any]
     db_path: Path | None = None  # Memory DB (None: RENARDO_MEMORY_DB or the default)
+    usage: UsageTracker | None = None  # Tokens, cost and budget of this session
+    enabled_tools: frozenset[str] | None = None  # None = all tools
+    model: str = ""  # Resolved chat model (for the help guide and prices)
+    temperature: float = settings.DEFAULT_TEMPERATURE
+    max_tokens: int | None = None  # Cap per LLM answer (None: provider default)
 
     @property
     def thread_id(self) -> str:
@@ -135,27 +149,117 @@ def create_session(
     explanation: ExplanationLevel = "short",
     thread_id: str | None = None,
     db_path: str | Path | None = None,
+    max_tokens: int | None = None,
+    tone: Tone = prompts.DEFAULT_TONE,
+    budget_usd: float | None = None,
 ) -> Session:
     """Build a graph on the persistent SQLite checkpointer.
 
     Without thread_id a new session (and its index entry) is created; with thread_id the
-    existing conversation is reopened. Raises llm.LLMConfigError when the API key is missing.
+    existing conversation is reopened and keeps its saved token usage. max_tokens caps each LLM
+    answer; budget_usd defaults to MAX_SESSION_COST_USD. Raises llm.LLMConfigError when the API
+    key is missing.
     """
     if not play_enabled:
         base = set(TOOL_REGISTRY) if enabled_tools is None else set(enabled_tools)
         enabled_tools = base - {"play_code"}
-    chat_model = llm.get_chat_model(model=model, temperature=temperature)
+    resolved_model = model or llm.default_chat_model()
+    chat_model = llm.get_chat_model(model=model, temperature=temperature, max_tokens=max_tokens)
+    saved_usage = session_values(thread_id, db_path).get("usage") if thread_id is not None else None
+    tracker = UsageTracker(
+        resolved_model,
+        settings.max_session_cost_usd() if budget_usd is None else budget_usd,
+        saved=saved_usage if isinstance(saved_usage, dict) else None,
+    )
     graph = build_graph(
         enabled_tools=enabled_tools,
         chat_model=chat_model,
         checkpointer=memory_db.get_checkpointer(db_path),
         explanation=explanation,
+        tone=tone,
+        usage=tracker,
     )
     if thread_id is None:
         thread_id = str(uuid.uuid4())
         session_index.create(thread_id, db_path=db_path)
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
-    return Session(graph=graph, config=config, db_path=Path(db_path) if db_path is not None else None)
+    return Session(
+        graph=graph,
+        config=config,
+        db_path=Path(db_path) if db_path is not None else None,
+        usage=tracker,
+        enabled_tools=frozenset(enabled_tools) if enabled_tools is not None else None,
+        model=resolved_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+
+
+# ---------------------------------------------------------------- usage, help, rating
+
+
+def session_usage(session: Any) -> dict[str, Any] | None:
+    """Tokens and estimated cost of the session plus its budget; None without a tracker."""
+    tracker = getattr(session, "usage", None)
+    if not isinstance(tracker, UsageTracker):
+        return None
+    return {**tracker.snapshot(), "budget_usd": tracker.budget_usd, "exceeded": tracker.exceeded, "model": tracker.model}
+
+
+def budget_exceeded(session: Any) -> bool:
+    """True once the session's estimated cost reached its budget."""
+    tracker = getattr(session, "usage", None)
+    return isinstance(tracker, UsageTracker) and tracker.exceeded
+
+
+def budget_message(session: Any) -> str:
+    """The 'Cost limit reached ...' text of the session ('' without a tracker)."""
+    tracker = getattr(session, "usage", None)
+    return tracker.message() if isinstance(tracker, UsageTracker) else ""
+
+
+def tool_enabled(session: Any, name: str) -> bool:
+    """True if the tool switch `name` is on for this session (all tools without a list)."""
+    tools = getattr(session, "enabled_tools", None)
+    return tools is None or name in tools
+
+
+def help_max_tokens(max_tokens: int | None) -> int:
+    """Help answers are short: the session's max tokens, at most HELP_MAX_TOKENS."""
+    return settings.HELP_MAX_TOKENS if max_tokens is None else min(max_tokens, settings.HELP_MAX_TOKENS)
+
+
+def ask_help(session: Session, question: str) -> str:
+    """Answer a question about using the app (HELP_PROMPT, no tools, short answer).
+
+    Counts toward the session's tokens and budget. Raises ValueError for an empty question,
+    BudgetExceededError when the budget is used up (no LLM call) and llm.LLMConfigError without
+    an API key.
+    """
+    cleaned = " ".join(question.split())[:HELP_QUESTION_CHARS]
+    if not cleaned:
+        raise ValueError("The question must not be empty")
+    if session.usage is not None:
+        session.usage.check()
+    model = llm.get_chat_model(
+        model=session.model or None, temperature=session.temperature, max_tokens=help_max_tokens(session.max_tokens)
+    )
+    response = model.invoke([SystemMessage(content=prompts.HELP_PROMPT), HumanMessage(content=cleaned)])
+    if session.usage is not None:
+        session.usage.record(response)
+    return str(response.content).strip()
+
+
+def rate_loop(session: Any, code: str, stars: int) -> str:
+    """Store 1-5 stars with a kept loop of this session; 'OK: ...' or 'ERROR: ...'."""
+    thread_id = str(session.config["configurable"]["thread_id"])
+    try:
+        stored = memory_context.rate_kept_loop(thread_id, code, stars)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
+    if not stored:
+        return "ERROR: could not store the rating (the loop is not in your kept loops)."
+    return f"OK: rated {stars} star{'s' if stars != 1 else ''}."
 
 
 def set_seed(seed: int | None) -> None:
@@ -642,8 +746,11 @@ def stop_playback() -> str:
     return playback.stop()
 
 
-def save_code(code: str, name: str) -> str:
-    """Save code with the save_track tool (outputs/<name>.py); returns 'OK: ...' or 'ERROR: ...'."""
+def save_code(code: str, name: str, session: Any = None) -> str:
+    """Save code with the save_track tool (outputs/<name>.py); returns 'OK: ...' or 'ERROR: ...'.
+    With a session whose save_track switch is off, nothing is saved."""
+    if session is not None and not tool_enabled(session, "save_track"):
+        return SAVE_TRACK_OFF
     return str(TOOL_REGISTRY["save_track"].invoke({"code": code, "name": name}))
 
 

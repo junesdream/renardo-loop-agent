@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 NAMESPACE = ("user", "default", "loops")
 UNKNOWN_STYLE = "unknown"
 SEARCH_TOOL = "search_sounds"
+RATING_MIN, RATING_MAX = 1, 5  # Stars on a kept loop (st.feedback "stars"); missing = unrated
 
 # Drum characters of play() (renardo setting samples.SYMBOLS_DESCRIPTION), grouped by instrument
 DRUM_INSTRUMENTS: dict[str, str] = {
@@ -259,7 +260,11 @@ def save_kept_loop(
 
     loop = build_kept_loop(state, thread_id)
     key = loop_key(thread_id, code)
-    db.get_store(db_path).put(NAMESPACE, key, loop, index=False)
+    store = db.get_store(db_path)
+    previous = store.get(NAMESPACE, key)
+    if previous is not None and previous.value.get("rating") is not None:
+        loop["rating"] = previous.value["rating"]  # Keeping the same loop again keeps its stars
+    store.put(NAMESPACE, key, loop, index=False)
     index_user_loop(key, loop, chroma_path=chroma_path, embed_fn=embed_fn)
     logger.info("Remembered kept loop %s (style %s, %s)", key, loop["style"], ", ".join(loop["instruments"]))
     return key
@@ -274,6 +279,21 @@ def remember_kept_loop(
     except Exception:  # Memory is optional: Keep must work even if SQLite, Chroma or embeddings fail
         logger.exception("Could not remember the kept loop of thread %s", thread_id)
         return None
+
+
+def set_rating(thread_id: str, code: str, rating: int, db_path: str | Path | None = None) -> bool:
+    """Store 1-5 stars with the kept loop (same key as on Keep). False if the loop is not kept.
+    Raises ValueError for a rating outside 1-5 and on storage errors."""
+    if not RATING_MIN <= int(rating) <= RATING_MAX:
+        raise ValueError(f"Rating must be {RATING_MIN}-{RATING_MAX}, got {rating!r}")
+    store = db.get_store(db_path)
+    key = loop_key(thread_id, code)
+    item = store.get(NAMESPACE, key)
+    if item is None:
+        return False
+    store.put(NAMESPACE, key, {**item.value, "rating": int(rating)}, index=False)
+    logger.info("Rated kept loop %s with %d stars", key, int(rating))
+    return True
 
 
 def list_kept_loops(db_path: str | Path | None = None, limit: int = 1000) -> list[Item]:

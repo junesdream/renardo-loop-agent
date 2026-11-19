@@ -142,7 +142,9 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "play_section",
     ):
         monkeypatch.setattr(session_mod, name, getattr(agent, name))
-    monkeypatch.setattr(session_mod, "save_code", lambda code, name: f"OK: saved to outputs/{name}.py")
+    monkeypatch.setattr(session_mod, "save_code", lambda code, name, session=None: f"OK: saved to outputs/{name}.py")
+    monkeypatch.setenv("DEV_MODE", "true")  # Most tests use the developer settings (model, tools)
+    monkeypatch.setenv("CHAT_MODEL", "openai/gpt-4.1-mini")  # Independent of a local .env
     return agent
 
 
@@ -202,13 +204,14 @@ def card_button(at: AppTest, name: str) -> Any:
 def test_sidebar_settings_tools_and_buttons(fake: FakeAgent) -> None:
     at = start_app()
 
-    assert at.text_input(key="model").value
+    assert at.selectbox(key="model").value == "openai/gpt-4.1-mini"
     assert at.slider(key="temperature").value == 0.7
+    assert at.slider(key="max_tokens").value == 4096
     assert at.radio(key="explanation").value == "short"
     assert list(at.radio(key="explanation").options) == ["short", "detailed"]
-    for name in ("search_sounds", "search_docs", "validate_code"):
+    assert at.radio(key="tone").value == "friendly"
+    for name in ("search_sounds", "search_docs", "validate_code", "play_code", "save_track"):
         assert at.checkbox(key=f"tool_{name}").value is True
-    assert at.toggle(key="play_enabled").value is True
 
     for key in ("new_session", "stop", "save"):
         assert at.button(key=key) is not None
@@ -219,7 +222,7 @@ def test_sidebar_settings_tools_and_buttons(fake: FakeAgent) -> None:
 def test_new_session_uses_sidebar_settings(fake: FakeAgent) -> None:
     at = start_app()
     at.checkbox(key="tool_search_docs").uncheck()
-    at.toggle(key="play_enabled").set_value(False)
+    at.checkbox(key="tool_play_code").uncheck()
     at.radio(key="explanation").set_value("detailed")
     at.button(key="new_session").click().run()
 
@@ -519,7 +522,7 @@ def test_play_again_hidden_without_code(fake: FakeAgent) -> None:
 
 def test_play_again_hidden_when_play_is_off(fake: FakeAgent) -> None:
     at = start_app()
-    at.toggle(key="play_enabled").set_value(False)
+    at.checkbox(key="tool_play_code").uncheck()
     at.button(key="new_session").click().run()
     fake.queue({**CONFIRM, "play_enabled": False}, status="awaiting_confirmation", code=CODE)
     send(at, "Make a kick")
@@ -1276,3 +1279,229 @@ def test_loop_record_button_records_the_playing_loop(
     assert not at.exception
     assert seconds == [30.0]
     assert {"Download WAV", "Download MP3"} <= {d.proto.label for d in at.get("download_button")}
+
+
+# ---------------------------------------------------------------- settings package: developer settings
+
+
+def tracked_session(monkeypatch: pytest.MonkeyPatch, fake: FakeAgent, saved: dict[str, Any], budget: float = 0.5) -> None:
+    """create_session returns a session with a real UsageTracker (tokens and cost in the sidebar)."""
+    from renardo_loop_agent.usage import UsageTracker
+
+    def create(**kwargs: Any) -> Any:
+        fake.created.append(kwargs)
+        tracker = UsageTracker("openai/gpt-4.1-mini", budget, saved=saved)
+        return SimpleNamespace(graph=None, config={"configurable": {"thread_id": "fake"}}, usage=tracker)
+
+    monkeypatch.setattr(session_mod, "create_session", create)
+
+
+def test_developer_settings_hidden_without_dev_mode(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEV_MODE", "false")
+    at = start_app()
+    assert not [s for s in at.selectbox if s.key == "model"]
+    assert not [s for s in at.slider if s.key in ("temperature", "max_tokens")]
+    assert not [c for c in at.checkbox if c.key and c.key.startswith("tool_")]
+    assert at.radio(key="tone").value == "friendly"  # User functions stay in the sidebar
+    assert at.radio(key="explanation").value == "short"
+
+    at.button(key="new_session").click().run()
+    created = fake.created[-1]
+    assert created["model"] == "openai/gpt-4.1-mini"
+    assert created["temperature"] == 0.7
+    assert created["max_tokens"] == 4096
+    assert {"search_sounds", "search_docs", "validate_code", "play_code", "save_track", "stop_playback"} == created["enabled_tools"]
+    assert created["play_enabled"] is True
+
+
+def test_developer_settings_are_not_in_the_user_sidebar(fake: FakeAgent) -> None:
+    at = start_app()
+    sidebar_keys = {w.key for w in [*at.sidebar.selectbox, *at.sidebar.slider, *at.sidebar.checkbox] if w.key}
+    assert not sidebar_keys & {"model", "temperature", "max_tokens"}
+    assert not [key for key in sidebar_keys if key.startswith("tool_")]
+    assert at.selectbox(key="model") is not None  # In the main-area expander instead
+
+
+def test_model_dropdown_offers_the_model_choices_with_prices(fake: FakeAgent) -> None:
+    from renardo_loop_agent import settings, ui_dev
+
+    at = start_app()
+    labels = list(at.selectbox(key="model").options)  # Formatted labels
+    assert labels == [ui_dev.model_label(model) for model in settings.MODEL_CHOICES]
+    assert labels[0].startswith("GPT-4.1 mini (default) · $0.40 / $1.60")
+
+
+def test_model_from_env_outside_the_choices_is_offered_too(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHAT_MODEL", "someone/custom-model")
+    at = start_app()
+    assert at.selectbox(key="model").value == "someone/custom-model"
+    assert "price unknown" in at.selectbox(key="model").options[-1]
+
+
+def test_chosen_model_and_max_tokens_reach_the_session(fake: FakeAgent) -> None:
+    at = start_app()
+    at.selectbox(key="model").set_value("openai/gpt-4.1")
+    at.slider(key="max_tokens").set_value(1024)
+    at.slider(key="temperature").set_value(0.3)
+    at.button(key="new_session").click().run()
+    created = fake.created[-1]
+    assert created["model"] == "openai/gpt-4.1"
+    assert created["max_tokens"] == 1024
+    assert created["temperature"] == 0.3
+
+
+def test_developer_settings_show_the_system_prompt_read_only(fake: FakeAgent) -> None:
+    from renardo_loop_agent import prompts
+
+    at = start_app()
+    at.radio(key="tone").set_value("concise").run()
+    view = at.text_area(key="system_prompt_view")
+    assert view.proto.disabled  # Read-only
+    assert view.value == prompts.effective_system_prompt("short", "concise", "")  # No session yet: next settings
+    assert at.text_area(key="planner_prompt_view").value == prompts.build_planner_prompt("concise")
+    assert not at.code  # No st.code: the code card stays the first code block
+
+
+def test_prompt_view_shows_what_the_open_sessions_agent_gets(fake: FakeAgent) -> None:
+    """Same builder as the agent node, with the settings the session was built with and its code."""
+    from renardo_loop_agent import prompts
+
+    fake.state["code"] = CODE
+    at = start_app()
+    at.radio(key="tone").set_value("formal")
+    at.radio(key="explanation").set_value("detailed")
+    at.button(key="new_session").click().run()
+    expected = prompts.effective_system_prompt("detailed", "formal", CODE)
+    assert at.text_area(key="system_prompt_view").value == expected
+
+    at.radio(key="tone").set_value("concise").run()  # Not applied until the next session
+    assert at.text_area(key="system_prompt_view").value == expected
+    at.button(key="new_session").click().run()
+    assert at.text_area(key="system_prompt_view").value == prompts.effective_system_prompt("detailed", "concise", CODE)
+
+
+def test_tone_choice_reaches_the_session(fake: FakeAgent) -> None:
+    at = start_app()
+    assert list(at.radio(key="tone").options) == ["formal", "friendly", "concise"]
+    at.radio(key="tone").set_value("formal")
+    at.button(key="new_session").click().run()
+    assert fake.created[-1]["tone"] == "formal"
+
+
+def test_save_track_switch_off_disables_save(fake: FakeAgent) -> None:
+    fake.state["code"] = CODE
+    at = start_app()
+    at.button(key="new_session").click().run()
+    assert not at.button(key="save").disabled  # Code and save_track on
+
+    at.checkbox(key="tool_save_track").uncheck()
+    at.button(key="new_session").click().run()
+    assert "save_track" not in fake.created[-1]["enabled_tools"]
+    assert at.button(key="save").disabled
+
+
+def test_play_code_switch_off_means_copy_mode(fake: FakeAgent) -> None:
+    at = start_app()
+    at.checkbox(key="tool_play_code").uncheck()
+    at.button(key="new_session").click().run()
+    created = fake.created[-1]
+    assert created["play_enabled"] is False
+    assert not {"play_code", "stop_playback"} & created["enabled_tools"]
+
+
+# ---------------------------------------------------------------- settings package: help, rating, usage
+
+
+def test_help_shows_quickstart_and_asks_the_guide(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent import prompts
+
+    asked: list[str] = []
+    monkeypatch.setattr(session_mod, "ask_help", lambda session, q: asked.append(q) or "Click Save in the sidebar.")
+    at = start_app()
+    assert any(m.value == prompts.QUICKSTART for m in at.markdown)
+    assert at.button(key="help_ask").disabled  # No question yet
+
+    at.text_input(key="help_question").input("How do I save a loop?").run()
+    at.button(key="help_ask").click().run()
+    assert not at.exception
+    assert asked == ["How do I save a loop?"]
+    assert any(i.value == "Click Save in the sidebar." for i in at.info)
+    assert fake.created  # A session was built for the guide (its tokens count there)
+
+
+def test_help_shows_the_budget_error(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    def over_budget(session: Any, question: str) -> str:
+        from renardo_loop_agent.usage import BudgetExceededError
+
+        raise BudgetExceededError("Cost limit reached: test")
+
+    monkeypatch.setattr(session_mod, "ask_help", over_budget)
+    at = start_app()
+    at.text_input(key="help_question").input("Hi?").run()
+    at.button(key="help_ask").click().run()
+    assert any("Cost limit reached" in e.value for e in at.error)
+
+
+def test_kept_loop_gets_stars_and_the_rating_is_stored(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    rated: list[tuple[str, int]] = []
+    monkeypatch.setattr(session_mod, "rate_loop", lambda session, code, stars: rated.append((code, stars)) or "OK: rated.")
+    at = at_code_card(fake)
+    assert not at.feedback  # No stars before Keep
+    card_button(at, "play").click().run()
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+
+    assert len(at.feedback) == 1
+    at.feedback[0].set_value(3).run()  # Index 3 = 4 stars
+    assert not at.exception
+    assert rated == [(CODE, 4)]
+
+
+def test_rejected_proposal_gets_no_stars(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    card_button(at, "reject").click().run()
+    assert not at.feedback
+
+
+def test_sidebar_shows_tokens_and_estimated_cost(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracked_session(monkeypatch, fake, {"input_tokens": 1200, "output_tokens": 300, "cost_usd": 0.00096, "calls": 2})
+    at = start_app()
+    at.button(key="new_session").click().run()
+    text = sidebar_text(at)
+    assert "Tokens: **1,200** in · **300** out" in text
+    assert "Estimated cost: **$0.0010** of $0.50" in text
+    assert any(h.value == "Usage" for h in at.sidebar.header)
+
+
+def test_budget_reached_blocks_the_chat_with_a_clear_message(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracked_session(monkeypatch, fake, {"input_tokens": 10, "output_tokens": 10, "cost_usd": 0.6, "calls": 3})
+    at = start_app()
+    at.button(key="new_session").click().run()
+    assert any("Cost limit reached" in e.value for e in at.error)
+    assert at.chat_input[0].proto.disabled
+    assert "Cost limit reached" in at.chat_input[0].proto.placeholder
+
+
+def test_budget_error_during_a_run_is_shown_not_a_crash(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    from renardo_loop_agent.usage import UsageTracker
+
+    tracker = UsageTracker("openai/gpt-4.1-mini", 0.01)
+
+    def create(**kwargs: Any) -> Any:
+        return SimpleNamespace(graph=None, config={"configurable": {"thread_id": "fake"}}, usage=tracker)
+
+    def run(session: Any, graph_input: Any, on_event: Any = None) -> Any:
+        tracker.cost_usd = 0.02  # The budget runs out during the run; the graph raises before the LLM call
+        from renardo_loop_agent.usage import BudgetExceededError
+
+        raise BudgetExceededError(tracker.message())
+
+    monkeypatch.setattr(session_mod, "create_session", create)
+    monkeypatch.setattr(session_mod, "run_until_interrupt", run)
+    at = start_app()
+    send(at, "Make a kick")
+    assert not at.exception
+    assert at.session_state["status"] == "budget_exceeded"
+    assert any("Cost limit reached" in e.value for e in at.error)
+
