@@ -1338,7 +1338,8 @@ def test_model_dropdown_offers_the_model_choices_with_prices(fake: FakeAgent) ->
 
     at = start_app()
     labels = list(at.selectbox(key="model").options)  # Formatted labels
-    assert labels == [ui_dev.model_label(model) for model in settings.MODEL_CHOICES]
+    assert labels == [ui_dev.model_label(model) for model in settings.app_model_choices()]
+    assert not any("judge" in label for label in labels)  # The evaluation's judge is not offered
     assert labels[0].startswith("GPT-4.1 mini (default) · $0.40 / $1.60")
 
 
@@ -1600,3 +1601,40 @@ def test_all_per_user_calls_use_the_logged_in_user(fake: FakeAgent) -> None:
     at.button(key="delete_session_t1").click().run()
     at.button(key="delete_yes_t1").click().run()
     assert fake.users and set(fake.users) == {"carol"}  # Sessions, taste, Clear memory, delete
+
+
+# ---------------------------------------------------------------- blocked models: clear UI messages
+
+
+def test_blocked_model_error_is_clear_in_the_chat(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    from helpers import provider_error
+
+    def blocked(session: Any, graph_input: Any, on_event: Any = None) -> Any:
+        raise provider_error(404, "Model blocked by guardrail")
+
+    def create(**kwargs: Any) -> Any:
+        fake.created.append(kwargs)
+        return SimpleNamespace(graph=None, config={"configurable": {"thread_id": "fake"}}, model="google/gemini-2.5-flash")
+
+    monkeypatch.setattr(session_mod, "create_session", create)
+    monkeypatch.setattr(session_mod, "run_until_interrupt", blocked)
+    at = start_app()
+    send(at, "Make a kick")
+    assert not at.exception
+    errors = " ".join(e.value for e in at.error)
+    assert "The model `google/gemini-2.5-flash` is blocked by the provider for this API key" in errors
+    assert "NotFoundError" not in errors and "Traceback" not in errors
+
+
+def test_blocked_model_error_is_clear_in_the_help_guide(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    from helpers import provider_error
+
+    def blocked(session: Any, question: str) -> str:
+        raise provider_error(404, "Model blocked by guardrail")
+
+    monkeypatch.setattr(session_mod, "ask_help", blocked)
+    at = start_app()
+    at.text_input(key="help_question").input("How do I save?").run()
+    at.button(key="help_ask").click().run()
+    errors = " ".join(e.value for e in at.error)
+    assert "is blocked by the provider for this API key" in errors and "NotFoundError" not in errors

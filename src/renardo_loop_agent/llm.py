@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 import openai
 from dotenv import load_dotenv
@@ -19,6 +20,12 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_CHAT_MODEL = app_settings.DEFAULT_MODEL  # The model list and prices live in settings.py
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 EMBED_BATCH_SIZE = 100
+
+
+# OpenRouter answers 404 (or 403) when a model is blocked for this key: guardrails, the account's
+# data policy ("No endpoints found matching your data policy") or provider restrictions
+BLOCKED_PATTERN = re.compile(r"guardrail|blocked|data policy|not allowed|forbidden|moderation", re.IGNORECASE)
+PROVIDER_TEXT_CHARS = 200
 
 
 class LLMConfigError(RuntimeError):
@@ -112,3 +119,42 @@ def _env_or_default(name: str, default: str) -> str:
     """Return the env var value, or the default if it is unset or empty."""
     value = os.getenv(name, "").strip()
     return value or default
+
+
+def _provider_text(exc: BaseException) -> str:
+    text = " ".join(str(getattr(exc, "message", "") or exc).split())
+    return text if len(text) <= PROVIDER_TEXT_CHARS else text[: PROVIDER_TEXT_CHARS - 1] + "…"
+
+
+def is_model_blocked(exc: BaseException) -> bool:
+    """True if the provider refuses the model for this API key (not a temporary error)."""
+    if not isinstance(exc, openai.APIStatusError):
+        return False
+    return exc.status_code == 403 or (exc.status_code == 404 and bool(BLOCKED_PATTERN.search(_provider_text(exc))))
+
+
+def provider_error_message(exc: BaseException, model: str | None = None) -> str | None:
+    """A clear message for an error of the model provider (OpenRouter), or None if `exc` is not
+    one (the caller then shows its own text). Never a traceback."""
+    subject = f"The model `{model}`" if model else "The selected model"  # Starts a sentence
+    name = f"`{model}`" if model else "the selected model"  # Inside a sentence
+    if isinstance(exc, openai.APIConnectionError):  # Includes timeouts
+        return "Cannot reach the model provider (network or timeout). Check the connection and try again."
+    if not isinstance(exc, openai.APIStatusError):
+        return None
+    status, text = exc.status_code, _provider_text(exc)
+    if is_model_blocked(exc):
+        return (
+            f"{subject} is blocked by the provider for this API key ({status}: {text}). Choose another "
+            "model, or allow it in your OpenRouter settings (guardrails / data policy)."
+        )
+    if status == 404:
+        return f"{subject} was not found at the provider (404: {text}). Check the model ID."
+    if status == 401:
+        return "The provider rejected the API key (401). Check OPENROUTER_API_KEY in .env."
+    if status == 402:
+        return f"The provider account has no credits left for {name} (402). Top up your OpenRouter credits."
+    if status == 429:
+        return f"The provider is rate-limiting {name} (429). Wait a moment and try again."
+    return f"The model provider returned an error for {name} ({status}: {text})."
+

@@ -30,3 +30,5 @@ outputs/
 
 # macOS
 .DS_Store
+# DeepEval working folder (evaluation)
+.deepeval/

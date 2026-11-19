@@ -13,7 +13,7 @@ import streamlit as st
 
 from renardo_loop_agent import prompts
 from renardo_loop_agent import session as agent
-from renardo_loop_agent.llm import LLMConfigError
+from renardo_loop_agent.llm import LLMConfigError, provider_error_message
 from renardo_loop_agent.usage import BudgetExceededError
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,8 @@ def ask(question: str, get_session: Callable[[], Any]) -> None:
         st.session_state.help_error = str(exc)
     except Exception as exc:  # UI boundary: show, never crash the page
         logger.exception("Help question failed")
-        st.session_state.help_error = f"{type(exc).__name__}: {exc}"
+        message = provider_error_message(exc, getattr(session, "model", None))
+        st.session_state.help_error = message or f"{type(exc).__name__}: {exc}"
 
 
 def help_popover(get_session: Callable[[], Any]) -> None:

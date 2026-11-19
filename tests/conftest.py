@@ -57,7 +57,14 @@ def supercollider_running(monkeypatch: pytest.MonkeyPatch) -> None:
 # App settings a developer's .env may set (e.g. MAX_SESSION_COST_USD=2.00). Set to "" (= unset:
 # the code defaults apply) instead of deleted: several modules call load_dotenv() at call time,
 # which would put the .env value back into a deleted variable, but never overrides a set one.
-NEUTRAL_SETTINGS = {"MAX_SESSION_COST_USD": "", "DEV_MODE": "", "CHAT_MODEL": ""}
+NEUTRAL_SETTINGS = {
+    "MAX_SESSION_COST_USD": "",
+    "DEV_MODE": "",
+    "CHAT_MODEL": "",
+    "EVAL_MAX_COST_USD": "",
+    "JUDGE_MODEL": "",
+    "DEEPEVAL_TELEMETRY_OPT_OUT": "1",  # Never telemetry from tests
+}
 
 
 @pytest.fixture(autouse=True)

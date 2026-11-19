@@ -56,3 +56,15 @@ class ScriptedModel(BaseChatModel):
         if not self.responses:
             raise AssertionError("ScriptedModel ran out of responses")
         return ChatResult(generations=[ChatGeneration(message=self.responses.pop(0))])
+
+
+def provider_error(status: int, text: str) -> Exception:
+    """An OpenRouter error as the openai SDK raises it (e.g. 404 "Model blocked by guardrail")."""
+    import httpx2
+    import openai
+
+    request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    response = httpx2.Response(status, request=request, json={"error": {"message": text}})
+    classes = {401: openai.AuthenticationError, 403: openai.PermissionDeniedError, 404: openai.NotFoundError, 429: openai.RateLimitError}
+    cls = classes.get(status, openai.APIStatusError)
+    return cls(f"Error code: {status} - {text}", response=response, body={"message": text})

@@ -121,3 +121,53 @@ def test_embed_texts_batches_of_100(fake_embeddings: FakeEmbeddings) -> None:
 def test_embed_texts_empty_input(fake_embeddings: FakeEmbeddings) -> None:
     assert embed_texts([]) == []
     assert fake_embeddings.calls == []
+
+
+# ---------------------------------------------------------------- provider errors (blocked models)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Model blocked by guardrail", "No endpoints found matching your data policy (Free model training)"],
+)
+def test_blocked_model_gets_a_clear_message(text: str) -> None:
+    from helpers import provider_error
+
+    exc = provider_error(404, text)
+    assert llm.is_model_blocked(exc)
+    message = llm.provider_error_message(exc, "google/gemini-2.5-pro")
+    assert message is not None
+    assert message.startswith("The model `google/gemini-2.5-pro` is blocked by the provider for this API key")
+    assert "Choose another model" in message and text[:20] in message
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "expected"),
+    [
+        (404, "No such model", "was not found at the provider"),
+        (401, "Invalid key", "rejected the API key"),
+        (402, "Insufficient credits", "no credits left"),
+        (403, "Forbidden", "is blocked by the provider"),
+        (429, "Rate limit", "rate-limiting"),
+        (500, "Internal error", "returned an error"),
+    ],
+)
+def test_provider_errors_get_clear_messages(status: int, text: str, expected: str) -> None:
+    from helpers import provider_error
+
+    message = llm.provider_error_message(provider_error(status, text), "a/model")
+    assert message is not None and expected in message
+    assert llm.is_model_blocked(provider_error(status, text)) is (status == 403)
+
+
+def test_non_provider_errors_get_no_provider_message() -> None:
+    import httpx2
+    import openai
+
+    assert llm.provider_error_message(ValueError("x")) is None
+    assert not llm.is_model_blocked(ValueError("x"))
+    request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    connection = llm.provider_error_message(openai.APIConnectionError(request=request))
+    assert connection is not None and "Cannot reach the model provider" in connection
+    assert "the selected model" in str(llm.provider_error_message(openai.APIStatusError(
+        "boom", response=httpx2.Response(500, request=request), body=None)))

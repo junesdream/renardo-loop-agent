@@ -27,7 +27,7 @@ from renardo_loop_agent import (
     ui_recording,
     ui_usage,
 )
-from renardo_loop_agent.llm import LLMConfigError
+from renardo_loop_agent.llm import LLMConfigError, provider_error_message
 from renardo_loop_agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
 from renardo_loop_agent.tools import sanitize_track_name
 from renardo_loop_agent.usage import BudgetExceededError
@@ -314,7 +314,9 @@ def run_agent(graph_input: Any) -> None:
             events, error = [], str(exc)
         except Exception as exc:  # UI boundary: log and show any error instead of crashing the page
             logger.exception("Agent run failed")
-            events, error = [], f"{type(exc).__name__}: {exc}"
+            # e.g. a model the provider blocks for this key: say so, never a raw exception
+            model = getattr(session, "model", None)
+            events, error = [], provider_error_message(exc, model) or f"{type(exc).__name__}: {exc}"
         box.update(
             label="Agent failed" if error else "Agent finished",
             state="error" if error else "complete",

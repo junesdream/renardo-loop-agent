@@ -23,6 +23,8 @@ class ModelChoice:
     output_usd_per_m: float  # USD per 1M output tokens
     # Claude Sonnet 5.5 rejects non-default sampling values: temperature is then not sent
     supports_temperature: bool = True
+    # Only priced (e.g. the evaluation's judge), never offered as the agent's model in the app
+    judge_only: bool = False
 
 
 DEFAULT_MODEL = "openai/gpt-4.1-mini"
@@ -31,7 +33,16 @@ MODEL_CHOICES: dict[str, ModelChoice] = {
     "openai/gpt-4.1": ModelChoice("GPT-4.1", 2.00, 8.00),
     "anthropic/claude-sonnet-5.5": ModelChoice("Claude Sonnet 5.5", 2.00, 10.00, supports_temperature=False),
     "google/gemini-2.5-flash": ModelChoice("Gemini 2.5 Flash", 0.30, 2.50),
+    # Priced for the evaluation (JUDGE_MODEL=google/gemini-2.5-pro); not in the app's model dropdown
+    "google/gemini-2.5-pro": ModelChoice("Gemini 2.5 Pro (judge)", 1.25, 10.00, judge_only=True),
 }
+# Default judge of the evaluation (JUDGE_MODEL overrides it): the Claude Sonnet of the table, from
+# another model family than the default agent model (less self-preference bias). OpenRouter can
+# block whole provider families for a key (google/* was blocked); the evaluation checks first.
+DEFAULT_JUDGE_MODEL = "anthropic/claude-sonnet-5.5"
+if DEFAULT_JUDGE_MODEL not in MODEL_CHOICES:  # The judge's cost must come from the price table
+    raise RuntimeError(f"DEFAULT_JUDGE_MODEL {DEFAULT_JUDGE_MODEL!r} is not in MODEL_CHOICES")
+
 # A model that is not in the table (e.g. CHAT_MODEL set to something else) is priced with the
 # highest known input and output prices, so the budget never under-counts. Pricing only: an
 # unknown model gets the temperature like any other (supports_temperature True).
@@ -54,6 +65,11 @@ TRUE_VALUES = {"1", "true", "yes", "on"}
 
 # The five tool switches of the developer settings. stop_playback follows play_code.
 TOOL_SWITCHES = ("search_sounds", "search_docs", "validate_code", "play_code", "save_track")
+
+
+def app_model_choices() -> dict[str, ModelChoice]:
+    """The models the app offers for the agent (MODEL_CHOICES without judge-only ones)."""
+    return {model: choice for model, choice in MODEL_CHOICES.items() if not choice.judge_only}
 
 
 def model_choice(model: str) -> ModelChoice:

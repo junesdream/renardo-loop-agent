@@ -28,8 +28,9 @@ TOOL_HELP = {
 
 
 def model_options() -> list[str]:
-    """MODEL_CHOICES, plus CHAT_MODEL from .env if it is not one of them."""
-    options = list(settings.MODEL_CHOICES)
+    """The app's model choices (no judge-only models), plus CHAT_MODEL from .env if it is not
+    one of them."""
+    options = list(settings.app_model_choices())
     configured = llm.default_chat_model()
     if configured not in options:
         options.append(configured)

@@ -67,6 +67,17 @@ def test_model_choices_have_default_openai_anthropic_and_google() -> None:
         assert choice.input_usd_per_m > 0 and choice.output_usd_per_m > 0
 
 
+def test_judge_model_is_priced_but_not_offered_in_the_app() -> None:
+    judge = settings.MODEL_CHOICES["google/gemini-2.5-pro"]
+    assert (judge.input_usd_per_m, judge.output_usd_per_m, judge.judge_only) == (1.25, 10.00, True)
+    assert "google/gemini-2.5-pro" not in settings.app_model_choices()
+    assert settings.DEFAULT_MODEL in settings.app_model_choices()
+    assert not any(choice.judge_only for choice in settings.app_model_choices().values())
+    # 1M input + 100k output tokens: $1.25 + $1.00
+    assert settings.estimate_cost("google/gemini-2.5-pro", 1_000_000, 100_000) == pytest.approx(2.25)
+    assert settings.is_known_model("google/gemini-2.5-pro")
+
+
 def test_llm_default_model_comes_from_settings() -> None:
     assert llm.DEFAULT_CHAT_MODEL == settings.DEFAULT_MODEL
     assert llm.default_chat_model() == settings.DEFAULT_MODEL
