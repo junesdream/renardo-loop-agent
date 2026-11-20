@@ -570,3 +570,28 @@ All decisions made by me, 2026-11-10.
 - Player-by-player comparison must ignore spacing and quote style (AST dump), or reformatting counts as a change.
 - Target detection uses English instrument words (German only where the word is the same: Bass, Kick, Hi-Hats); a comment in another language may get no restriction (documented in the README).
 - The evaluation report is from before the policy; the follow-up case has to be run again to measure the effect.
+
+## Step 37: Unsupported genre check and model availability
+
+**What**
+- New module `genres.py`: `UNSUPPORTED_GENRES` (21 clearly non-techno genres: polka, jazz, rock, metal, punk, reggae, country, hip hop / hip-hop, rap, classical, blues, salsa, samba, bossa nova, k-pop, opera, folk, gospel, drum and bass, dnb). Ambiguous words (house, ambient, dub, electro, minimal, acid, industrial, pop) are not on the list.
+- `unsupported_genre(text)`: case-insensitive whole-word match ("rocking bass" is not "rock"; multi-word genres allow any spacing). It returns a genre only if the text names no supported style (the style Literal and its aliases, via `request_style`) and not the word "techno"; "techno with jazz chords" is a techno request.
+- Graph, loop mode: in the `agent` node, before the auto style lookup and before any LLM call, the first request of a session (no code yet, opening not done) is checked. On a hit the graph writes its own `reply_only` call (call id prefix `unsupported_genre_`) with a fixed English message: the genre is not supported yet, the supported styles from the style Literal, and the hint to describe a techno loop or ask for "a techno loop inspired by <genre>". It goes through the normal `reply` node: no LLM call, no attempt, no proposal, the session waits for the next request. Later comments ("add a rock drum fill") and a first message with existing code are never checked. Arrangement mode is not affected (style from the dropdown). CLI and Streamlit both run the graph, so they behave the same.
+- Tests in `tests/test_unsupported_genre.py`: detection (polka, case, techno with jazz chords, hypnotic kick and hi-hat, rocking bass, multi-word genres), the message lists every style, a graph run with a model that fails if called, the session continuing after the message, and no check on follow-up comments.
+- Model availability verified live on 20.11.2026 (LangSmith): GPT-4.1 mini, Claude Sonnet 5.5 and Gemini 2.5 Flash work with the course key; GPT-4.1 is blocked by the provider guardrail of this key, and the app shows its clear error message. README, evaluation report (update note, numbers unchanged) and this file corrected: Gemini is not blocked in general; only Gemini 2.5 Pro returned 404 on 19.11. and was not retested.
+
+**Why**
+- Evaluation finding (Step 33, case `unknown_style_polka`, "Make a polka-step techno loop with a kick and hi-hats."): both models silently built standard techno, and gpt-4.1-mini's explanation claimed things the code did not do (explanation 0.30). Saying clearly what the agent cannot do is better than a loop the user did not ask for.
+- Scope, honestly: the evaluation prompt itself contains "techno", so it counts as "techno inspired by polka" and is **not** caught by the check (on purpose: the fixed message itself suggests asking for exactly that). The check catches requests for the genre itself ("Make a polka loop"). The agent's behaviour on the evaluation prompt is unchanged.
+- Same lesson as Steps 19, 26, 29, 35 and 36: when a behaviour must happen, the code does it.
+- The earlier README sentence "the course key blocks `google/*` models" was a generalisation from one judge model; the live test showed Gemini 2.5 Flash works and GPT-4.1 does not.
+
+**Alternative**
+- A prompt rule only ("if the user asks for a non-techno genre, say so"): rejected, prompt rules were ignored before (style lookup in Step 35, modification policy in Step 36).
+- Letting the LLM classify the genre: costs a call on every first request and is not deterministic.
+- Checking every message: would block comments like "add a rock drum fill" on a techno loop.
+
+**Learned**
+- Provider guardrails are key-specific: verify model availability live (one small request, LangSmith trace), not from memory or from one failing model of the same provider.
+- A keyword list needs the opposite check too: a supported style or "techno" in the same request means the user wants techno with an influence, not another genre.
+- "groove" is a supported style: "a drum and bass groove" is not triggered, which is correct but easy to forget when writing test inputs.

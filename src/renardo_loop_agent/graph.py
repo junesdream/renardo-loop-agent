@@ -33,7 +33,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent import llm, modification, playback, prompts, variation
+from renardo_loop_agent import genres, llm, modification, playback, prompts, variation
 from renardo_loop_agent.arrangement import (
     BAR_STEP,
     BAR_TOLERANCE,
@@ -96,6 +96,8 @@ PLANNER_TOOL_NAMES = ("search_sounds", "lookup_style_info")
 STYLE_INFO_TOOL_NAME = "lookup_style_info"  # Its switch also adds the style rule to the prompts
 # Call id prefix of the lookup_style_info call the graph makes itself (auto style lookup)
 AUTO_STYLE_CALL_PREFIX = "auto_style_info_"
+# Call id prefix of the reply_only call the graph makes itself for an unsupported genre
+UNSUPPORTED_GENRE_CALL_PREFIX = "unsupported_genre_"
 MAX_PLAN_TOOL_ROUNDS = 8  # Search rounds per planner turn before it must submit
 MAX_PLAN_ATTEMPTS = MAX_ATTEMPTS  # Failed plans before the style template is used instead
 PLAN_ACTIONS = ("approve", "edit", "reject")
@@ -642,6 +644,24 @@ def style_lookup_messages(call_id: str, style: str, result: str) -> list[AnyMess
     ]
 
 
+def is_first_request(state: AgentState) -> bool:
+    """Loop mode: True while no loop exists in this session yet (no code, no accepted opening).
+    A first message that comes with existing code is a comment on that loop, not a first request."""
+    return not is_arrange(state) and not state.get("code") and not state.get("opening_done", True)
+
+
+def unsupported_genre_reply(text: str) -> AIMessage | None:
+    """The graph's own reply_only call for a request in an unsupported genre (genres.py), or None.
+    Routed like an LLM reply_only: no code proposal, no attempt, the session stays open."""
+    genre = genres.unsupported_genre(text)
+    if genre is None:
+        return None
+    call_id = f"{UNSUPPORTED_GENRE_CALL_PREFIX}{uuid.uuid4().hex[:12]}"
+    message = genres.unsupported_genre_message(genre)
+    call = {"name": REPLY_TOOL_NAME, "args": {"message": message}, "id": call_id, "type": "tool_call"}
+    return AIMessage(content="", tool_calls=[call])
+
+
 def restriction_after_reject(state: AgentState, comment: str) -> dict[str, Any]:
     """Loop mode, Reject: the restriction of the feedback turn stays for the new proposal (same
     loop as base), widened by the layers the reject comment names; a comment that asks for a
@@ -896,7 +916,14 @@ def build_graph(
     def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         """Ask the LLM for the next step, with the current code and reply language as context.
         Loop mode: before the first call of a user turn, a style named in the user's message is
-        looked up once per session (auto style lookup; arrangement: the planner does it)."""
+        looked up once per session (auto style lookup; arrangement: the planner does it).
+        Before that, a first request in an unsupported genre gets a fixed reply without any LLM
+        call (unsupported genre check)."""
+        if is_first_request(state):
+            text = new_user_text(state)
+            fixed = unsupported_genre_reply(text) if text is not None else None
+            if fixed is not None:
+                return {"messages": [fixed], "status": "running"}
         # The same function builds the developer view of the prompt (ui_dev)
         system = SystemMessage(content=prompts.effective_system_prompt(
             explanation, tone, state.get("code", ""), style_info

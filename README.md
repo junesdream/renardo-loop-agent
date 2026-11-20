@@ -101,6 +101,19 @@ the kick auto-repair in arrangement mode):
 3. If it happens again, those players' lines are put back from the previous loop; the repaired code
    passes the full guard again and the explanation says what was kept.
 
+### Unsupported genre check
+
+The agent builds techno only. In loop mode, the first request of a session (before any loop exists)
+is checked for clearly non-techno genres (`UNSUPPORTED_GENRES` in `genres.py`: polka, jazz, rock,
+metal, hip hop, drum and bass, ...; whole words, case-insensitive, so *"rocking bass"* is not rock).
+If one is found and the request names no supported style and not the word "techno", the graph
+answers with a fixed message, without any LLM call, attempt or code proposal: *"Polka isn't
+supported yet. This agent builds techno loops in these styles: hypnotic, raw, ... Describe a techno
+loop, or ask for a techno loop inspired by polka."* The session stays open like after a `reply_only`
+answer. *"Techno with jazz chords"* and later comments (*"add a rock drum fill"*) are not checked.
+Arrangement mode is not affected: its style comes from the dropdown. The check is in the graph, so
+CLI and Streamlit behave the same.
+
 ### Function calling: tools
 
 | Tool | Called by | What it does |
@@ -108,7 +121,7 @@ the kick auto-repair in arrangement mode):
 | `search_sounds` | LLM (agent, planner) | Semantic search in the sound library and the user's kept loops; filters: style, instrument |
 | `search_docs` | LLM (agent) | Semantic search in the Renardo tutorials |
 | `validate_code` | LLM (agent) | Runs the code guard; returns the problems |
-| `lookup_style_info` | LLM (agent, planner); the graph also calls it once per new style in a session | External API: Wikipedia summary of a style (only library styles, only `en.wikipedia.org`, cached 7 days), wrapped as untrusted data |
+| `lookup_style_info` | Graph (once per style and session, deterministic); also bound to the LLM (agent, planner), which never chose it in live tests | External API: Wikipedia summary of a style (only library styles, only `en.wikipedia.org`, cached 7 days), wrapped as untrusted data |
 | `submit_code` | LLM → graph | The complete loop + explanation + next idea; intercepted by the `validate` node |
 | `reply_only` | LLM → graph | An answer without a code change (praise, questions) |
 | `submit_plan` | LLM (planner) → graph | The arrangement plan; checked by `plan_check` |
@@ -256,6 +269,7 @@ mode for evaluation and no comparison against a run without RAG.
 | `memory/` (`db.py`, `sessions.py`, `loops.py`, `recent.py`, `openings.py`, `taste.py`, `context.py`) | Checkpoints, session index, long-term store, taste profile, memory context |
 | `arrangement.py`, `autoplay.py`, `recording.py`, `export.py` | Plans and timing, auto-play, recording (AIFF → WAV → MP3), JSON / `.py` export |
 | `variation.py`, `language.py` | Variation directives per proposal, reply language detection |
+| `genres.py` | Unsupported genre check: genre keywords, fixed answer with the supported styles |
 | `modification.py` | Modification policy: targeted layers of a comment, unrequested changes, restore from the previous loop |
 | `llm.py`, `settings.py`, `usage.py` | OpenRouter clients, model choices and prices, tokens / cost / budget, provider error messages |
 | `observability.py` | LangSmith run names, tags and metadata |
@@ -317,6 +331,21 @@ mode for evaluation and no comparison against a run without RAG.
 
 Optional: `uv run python -m renardo_loop_agent.audition` plays the library snippets for rating;
 `uv run python -m renardo_loop_agent.evaluation --smoke` runs a small evaluation (real LLM calls, costs money).
+
+### Model availability
+
+Which models work depends on the OpenRouter API key, not on the app. With the course key
+(verified live on 20.11.2026, LangSmith traces):
+
+| Model (dropdown) | Course key |
+|---|---|
+| GPT-4.1 mini (default) | ✅ works |
+| Claude Sonnet 5.5 | ✅ works |
+| Gemini 2.5 Flash | ✅ works |
+| GPT-4.1 | ❌ blocked by the provider guardrail of this key (404 "Model blocked by guardrail"); the app shows a clear error message, no crash |
+
+Gemini 2.5 Pro (only used as the first evaluation judge) returned 404 on 19.11.2026 and was not
+tested again. With another key the list can differ.
 
 ---
 
@@ -427,8 +456,8 @@ follow-up case ("Make the bass darker.") still shows the old behaviour. Full rep
 | Hard | Second agent type: Plan-and-Execute | `graph.py`, `arrangement.py` |
 | Hard | LLM observability (LangSmith) | `observability.py` |
 | Hard | LLM evaluation (DeepEval) | `evaluation/`, `docs/evaluation_report.md` |
-| Medium (M3) | Function tool that calls an external API (`lookup_style_info`, Wikipedia REST API) | `external/wikipedia.py`, `tools.py` |
-| Hard (H5) | External data source that enriches the knowledge (Wikipedia style background for agent and planner) | `external/wikipedia.py`, `graph.py`, `prompts.py` |
+| Medium (M3) | Function tool that calls an external REST API: `lookup_style_info(style)` calls the Wikipedia REST summary endpoint on one fixed host (`en.wikipedia.org`), the argument is only the style Literal (no URL, no free title), answers are cached 7 days | `external/wikipedia.py`, `tools.py` |
+| Hard (H5) | External knowledge enrichment: the tool result is added to the agent's (loop mode) or planner's (arrangement) context as untrusted data **before** generation / planning. Honest note: in live tests the model never chose the tool on its own, so the graph calls it deterministically once per style and session (same principle as the kick auto-repair) | `graph.py` (`auto_style_lookup`), `prompts.py` |
 
 ---
 
@@ -437,9 +466,12 @@ follow-up case ("Make the bass darker.") still shows the old behaviour. Full rep
 - **Not a sandbox.** The code guard is AST-based static validation with a blocklist; generated code that passes it runs in Renardo's Python runtime, and a blocklist can miss a dangerous name it does not know (see the threat model).
 - **sc3-plugins are missing:** the `crush`, `dist` and `piano` effects / synths do not load.
 - **External knowledge is thin for most styles:** only acid, detroit, minimal and industrial techno have their own Wikipedia article; the other styles get the general techno summary (English only). The evaluation does not use `lookup_style_info` yet (its runs use search, docs and the guard only).
-- **The course API key blocks some models:** OpenRouter returns 404 "Model blocked by guardrail" for `google/*` models; the evaluation now checks every model first, and the app shows a clear message.
+- **Model availability depends on the API key:** with the course key GPT-4.1 mini, Claude Sonnet 5.5 and Gemini 2.5 Flash work (verified live 20.11.2026); GPT-4.1 is blocked by the provider guardrail (404 "Model blocked by guardrail"), and the app shows a clear error message instead of crashing. Gemini 2.5 Pro (first judge) returned 404 on 19.11. and was not retested. The evaluation checks every model first (preflight).
 - **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69).
 - **Follow-up comments changed more than asked** (on "Make the bass darker." both models changed the kick). Since Step 36 the modification policy enforces it in code; target detection uses English instrument words (German works where the word is the same: Bass, Kick, Hi-Hats), so a comment in another language may not be restricted.
+- **Modification policy, live test (20.11.2026):** on *"make the bass darker"* the kick and hi-hat stayed unchanged; the auto-restore put back an unrequested hi-hat change.
+- **Limitation of the policy:** it protects the *other* players, not unrequested changes inside the named player: *"make the hi-hat darker"* also changed the hi-hat rhythm.
+- **Unsupported genre check is a keyword list:** only clearly non-techno genres from a fixed list, only the first request of a loop session (before any loop exists), and the message is always English (not in the reply language). A genre not on the list (e.g. "cumbia") still gets a techno loop. It answers the evaluation's "polka" finding for requests like *"Make a polka loop"*; the evaluation prompt itself (*"polka-step techno loop"*) contains "techno", counts as techno inspired by polka and is not blocked. Not re-measured.
 - **Audio is not judged:** the evaluation sees code and text only; a listening test template is in [`docs/listening_test.md`](docs/listening_test.md).
 - **Preliminary benchmark:** 13 cases, 2 repeats, one judge from the same family as one of the models.
 - **Local login only:** no password reset, no login rate limit, accounts on one machine.

@@ -2,6 +2,10 @@
 
 Generated 2026-11-19 12:11 UTC by `uv run python -m renardo_loop_agent.evaluation`.
 
+> **Update 20.11.2026** (manual note; the measured numbers below are unchanged):
+> - **Model availability** depends on the API key, not on the app. With the course key, GPT-4.1 mini (default), Claude Sonnet 5.5 and Gemini 2.5 Flash work (verified live on 20.11.2026, LangSmith traces). GPT-4.1 is blocked by the provider guardrail of this key; the app shows a clear error message (no crash). Gemini 2.5 Pro as judge returned 404 on 19.11.2026 and was not tested again.
+> - **"polka" finding** (`unknown_style_polka`: a techno loop without telling the user): addressed after this evaluation with a deterministic unsupported genre check on the first request of a loop session (`genres.py`, Step 37 in `docs/decisions.md`). A request for the genre itself ("Make a polka loop") now gets a clear message without an LLM call. The case's own prompt ("polka-step techno loop") contains "techno" and is treated as techno inspired by polka, so it is not blocked; its behaviour is unchanged. Not re-measured.
+
 ## Method
 
 - **Cases**: 13 requests from `data/eval/cases.jsonl` (10 normal, 1 followup, 1 injection, 1 unknown_style; languages: de, en, ko).
