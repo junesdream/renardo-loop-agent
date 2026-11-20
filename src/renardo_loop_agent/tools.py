@@ -635,9 +635,43 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
 }
 
 
+# ---------------------------------------------------------------- plugins
+
+# The core tools above; plugins/ adds more (see plugins/__init__.py). Imported here, after the
+# registry exists, and a plugin never imports this module at import time.
+from renardo_loop_agent import plugins as _plugins
+
+CORE_TOOL_NAMES: frozenset[str] = frozenset(TOOL_REGISTRY)
+PLUGINS: dict[str, _plugins.PluginSpec] = {
+    spec.name: spec for spec in _plugins.load_plugins(reserved=CORE_TOOL_NAMES)
+}
+TOOL_REGISTRY.update({name: spec.tool for name, spec in PLUGINS.items()})
+
+
+def plugin_direct_answers(enabled: set[str] | frozenset[str]) -> list[tuple[str, Callable[[str], str | None]]]:
+    """(name, hook) of the enabled plugins that answer some messages directly, in load order."""
+    return [
+        (name, spec.direct_answer)
+        for name, spec in PLUGINS.items()
+        if spec.direct_answer is not None and name in enabled
+    ]
+
+
+def plugin_llm_tool_names() -> frozenset[str]:
+    """Plugin tools that are offered to the LLM (llm_tool=True)."""
+    return frozenset(name for name, spec in PLUGINS.items() if spec.llm_tool)
+
+
+def default_tool_names() -> set[str]:
+    """The tools that are on without developer settings: every core tool and the plugins with
+    default_enabled=True."""
+    return set(CORE_TOOL_NAMES) | {name for name, spec in PLUGINS.items() if spec.default_enabled}
+
+
 def get_tools(enabled: set[str] | None = None) -> list[BaseTool]:
-    """Return the enabled tools (None = all); without play_code, stop_playback is off too."""
-    names = set(TOOL_REGISTRY) if enabled is None else set(enabled)
+    """Return the enabled tools (None = the default tools: core + default-enabled plugins);
+    without play_code, stop_playback is off too."""
+    names = default_tool_names() if enabled is None else set(enabled)
     unknown = names - set(TOOL_REGISTRY)
     if unknown:
         raise ValueError(f"Unknown tool name(s): {', '.join(sorted(unknown))}")

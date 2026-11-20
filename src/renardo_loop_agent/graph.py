@@ -72,6 +72,8 @@ from renardo_loop_agent.tools import (
     is_code_error,
     is_error,
     kick_rule_from_state,
+    plugin_direct_answers,
+    plugin_llm_tool_names,
     validation_error_text,
 )
 from renardo_loop_agent.usage import UsageTracker
@@ -98,6 +100,9 @@ STYLE_INFO_TOOL_NAME = "lookup_style_info"  # Its switch also adds the style rul
 AUTO_STYLE_CALL_PREFIX = "auto_style_info_"
 # Call id prefix of the reply_only call the graph makes itself for an unsupported genre
 UNSUPPORTED_GENRE_CALL_PREFIX = "unsupported_genre_"
+# Call id prefix of the reply_only call for a plugin's direct answer (plugins: direct_answer)
+PLUGIN_ANSWER_CALL_PREFIX = "plugin_answer_"
+MAX_DIRECT_ANSWER_CHARS = 2000
 MAX_PLAN_TOOL_ROUNDS = 8  # Search rounds per planner turn before it must submit
 MAX_PLAN_ATTEMPTS = MAX_ATTEMPTS  # Failed plans before the style template is used instead
 PLAN_ACTIONS = ("approve", "edit", "reject")
@@ -650,16 +655,41 @@ def is_first_request(state: AgentState) -> bool:
     return not is_arrange(state) and not state.get("code") and not state.get("opening_done", True)
 
 
+def graph_reply(prefix: str, message: str) -> AIMessage:
+    """A reply_only call the graph makes itself (no LLM): routed like the LLM's reply_only, so no
+    code proposal, no attempt, code and HITL state unchanged, the session waits for the next input."""
+    call_id = f"{prefix}{uuid.uuid4().hex[:12]}"
+    call = {"name": REPLY_TOOL_NAME, "args": {"message": message}, "id": call_id, "type": "tool_call"}
+    return AIMessage(content="", tool_calls=[call])
+
+
 def unsupported_genre_reply(text: str) -> AIMessage | None:
-    """The graph's own reply_only call for a request in an unsupported genre (genres.py), or None.
-    Routed like an LLM reply_only: no code proposal, no attempt, the session stays open."""
+    """The graph's own reply_only call for a request in an unsupported genre (genres.py), or None."""
     genre = genres.unsupported_genre(text)
     if genre is None:
         return None
-    call_id = f"{UNSUPPORTED_GENRE_CALL_PREFIX}{uuid.uuid4().hex[:12]}"
-    message = genres.unsupported_genre_message(genre)
-    call = {"name": REPLY_TOOL_NAME, "args": {"message": message}, "id": call_id, "type": "tool_call"}
-    return AIMessage(content="", tool_calls=[call])
+    return graph_reply(UNSUPPORTED_GENRE_CALL_PREFIX, genres.unsupported_genre_message(genre))
+
+
+def plugin_direct_reply(
+    text: str, hooks: Sequence[tuple[str, Callable[[str], str | None]]]
+) -> AIMessage | None:
+    """The first direct answer of an enabled plugin (plugins: direct_answer) as a graph reply, or
+    None. A hook that raises or returns something else than text is logged and skipped."""
+    for name, hook in hooks:
+        try:
+            answer = hook(text)
+        except Exception:  # Plugin code must never break a turn
+            logger.exception("direct_answer of plugin %s failed; the agent answers instead", name)
+            continue
+        if answer is None:
+            continue
+        if not isinstance(answer, str) or not answer.strip():
+            logger.error("direct_answer of plugin %s returned %r, not text; ignored", name, type(answer).__name__)
+            continue
+        logger.info("Plugin %s answered directly", name)
+        return graph_reply(PLUGIN_ANSWER_CALL_PREFIX, answer.strip()[:MAX_DIRECT_ANSWER_CHARS])
+    return None
 
 
 def restriction_after_reject(state: AgentState, comment: str) -> dict[str, Any]:
@@ -733,7 +763,9 @@ def build_graph(
     prompts.effective_system_prompt(explanation, tone)  # Fails early on an unknown level / tone
     model = chat_model if chat_model is not None else llm.get_chat_model()
     llm_tools: list[BaseTool] = [
-        tool for tool in get_tools(enabled_tools) if tool.name in LLM_TOOL_NAMES
+        tool
+        for tool in get_tools(enabled_tools)
+        if tool.name in LLM_TOOL_NAMES or tool.name in plugin_llm_tool_names()  # Plugins: llm_tool=True
     ]
     # Planner first: its own binding with search_sounds (if enabled) and submit_plan only
     planner_tools = [tool for tool in llm_tools if tool.name in PLANNER_TOOL_NAMES]
@@ -742,6 +774,8 @@ def build_graph(
     style_info = any(tool.name == STYLE_INFO_TOOL_NAME for tool in llm_tools)
     planner_prompt = prompts.build_planner_prompt(tone, style_info)
     style_tool = next((tool for tool in llm_tools if tool.name == STYLE_INFO_TOOL_NAME), None)
+    # Direct answers of the ENABLED plugins (a switched-off plugin is never asked)
+    direct_hooks = plugin_direct_answers({tool.name for tool in get_tools(enabled_tools)})
 
     def auto_style_lookup(
         state: AgentState, style: str | None, config: RunnableConfig
@@ -917,11 +951,15 @@ def build_graph(
         """Ask the LLM for the next step, with the current code and reply language as context.
         Loop mode: before the first call of a user turn, a style named in the user's message is
         looked up once per session (auto style lookup; arrangement: the planner does it).
-        Before that, a first request in an unsupported genre gets a fixed reply without any LLM
-        call (unsupported genre check)."""
-        if is_first_request(state):
+        Before that, without any LLM call: a direct answer of an enabled plugin (every user turn),
+        else for the first request an unsupported genre gets a fixed reply."""
+        if not is_arrange(state):
             text = new_user_text(state)
-            fixed = unsupported_genre_reply(text) if text is not None else None
+            # Plugins first (every user turn), so "notes in the blues scale" is a scale question,
+            # not an unsupported genre; then the genre check (first request only)
+            fixed = plugin_direct_reply(text, direct_hooks) if text is not None else None
+            if fixed is None and text is not None and is_first_request(state):
+                fixed = unsupported_genre_reply(text)
             if fixed is not None:
                 return {"messages": [fixed], "status": "running"}
         # The same function builds the developer view of the prompt (ui_dev)

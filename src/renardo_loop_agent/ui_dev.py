@@ -2,7 +2,10 @@
 
 Shown only with DEV_MODE=true (env / .env), in a separate expander in the main area, never in the
 user sidebar. Without DEV_MODE the defaults are used: CHAT_MODEL (or the default model),
-temperature 0.7, DEFAULT_MAX_TOKENS and all tools on.
+temperature 0.7, DEFAULT_MAX_TOKENS, all core tools on and the plugins with default_enabled.
+
+Plugin tools (plugins/) get their own switches below the core ones, marked "(plugin)"; they work
+like the core switches (the setting holds the enabled tool names).
 
 The prompt view shows prompts.effective_system_prompt(), the function the agent node uses, with
 the settings of the open session (or, before the first session, the settings of the next one).
@@ -16,7 +19,7 @@ from typing import Any
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
-from renardo_loop_agent import llm, observability, prompts, settings
+from renardo_loop_agent import llm, observability, prompts, settings, tools
 
 TOOL_HELP = {
     "search_sounds": "RAG search in the sound library",
@@ -46,13 +49,26 @@ def model_label(model: str) -> str:
     return f"{choice.label} · ${choice.input_usd_per_m:.2f} / ${choice.output_usd_per_m:.2f} per 1M tokens"
 
 
+PLUGIN_MARK = " (plugin)"
+
+
+def plugin_switches() -> tuple[str, ...]:
+    """The plugin tool names, in load order (switches after the core ones)."""
+    return tuple(tools.PLUGINS)
+
+
+def default_tools() -> tuple[str, ...]:
+    """The core switches and the plugins that are on by default."""
+    return settings.TOOL_SWITCHES + tuple(name for name in plugin_switches() if tools.PLUGINS[name].default_enabled)
+
+
 def default_settings() -> dict[str, Any]:
     """What a user without DEV_MODE gets."""
     return {
         "model": llm.default_chat_model(),
         "temperature": settings.DEFAULT_TEMPERATURE,
         "max_tokens": settings.DEFAULT_MAX_TOKENS,
-        "tools": settings.TOOL_SWITCHES,
+        "tools": default_tools(),
     }
 
 
@@ -83,16 +99,26 @@ def developer_settings() -> tuple[dict[str, Any], DeltaGenerator | None]:
             "Max tokens per answer", low, high, settings.DEFAULT_MAX_TOKENS, step=settings.MAX_TOKENS_STEP, key="max_tokens"
         )
         st.markdown("**Tools**")
-        tools = tuple(
+        enabled = [
             name
             for name in settings.TOOL_SWITCHES
             if st.checkbox(name, value=True, key=f"tool_{name}", help=TOOL_HELP[name])
-        )
+        ]
+        for name in plugin_switches():
+            spec = tools.PLUGINS[name]
+            usage = "offered to the LLM" if spec.llm_tool else "app-only"
+            if st.checkbox(
+                f"{name}{PLUGIN_MARK}",
+                value=spec.default_enabled,
+                key=f"tool_{name}",
+                help=f"{spec.description} ({usage})",
+            ):
+                enabled.append(name)
     dev = {
         "model": model,
         "temperature": round(float(temperature), 1),
         "max_tokens": int(max_tokens),
-        "tools": tools,
+        "tools": tuple(enabled),
     }
     return dev, panel
 

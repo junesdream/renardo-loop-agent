@@ -645,3 +645,29 @@ All decisions made by me, 2026-11-10.
 - A native dialog from a web app only works because the app runs locally: the dialog opens on the server machine. For a deployed app the download would be the only option.
 - Temporary means a clear lifecycle: created per process, replaced per session, removed at exit, and every delete limited to that one folder, so a cleanup bug can never reach the user's saved files.
 - Values for AppleScript go in as argv, never into the script text, for the same reason as SQL parameters.
+
+## Step 40: Plugin system for tools
+
+**What**
+- New package `src/renardo_loop_agent/plugins/`. A plugin is one module with `register() -> PluginSpec` (Pydantic): `name` (`^[a-z][a-z0-9_]{2,31}$`, equal to the tool's name), `description` (help text in the developer settings), the LangChain `tool`, `llm_tool` (offered to the LLM or app-only) and `default_enabled`.
+- Loader (`plugins/__init__.py`): `pkgutil.iter_modules` over this package's own folder only (modules starting with `_` are skipped), `importlib.import_module`, spec validation. An import error, a missing or failing `register()`, an invalid spec, or a name of a core tool, a graph tool (`submit_code`, `reply_only`, `submit_plan`) or an earlier plugin skips that plugin with a log message; the app always starts. Module names outside the package are refused before any import.
+- `tools.py` merges the valid plugins into `TOOL_REGISTRY` after the 7 core entries (`CORE_TOOL_NAMES`, `PLUGINS`). `get_tools(None)` returns the core tools and the plugins with `default_enabled`; the graph offers plugins with `llm_tool=True` to the agent (not to the planner). The core tools and the graph work unchanged.
+- Developer settings: every plugin gets its own switch "<name> (plugin)" below the core switches, with its description as help; toggling works like the core switches (the enabled names go to `create_session`).
+- Example plugin `scale_notes(scale, root="C")`: notes and scale degrees (semitones only labelled "from the root") of a scale from Renardo's own `Scale` list (`renardo.lib.Scale`, offline); unknown scale → "ERROR: Unknown scale … Valid scales: …". The system prompt lists no tools explicitly, so it was not changed: the tool description tells the LLM when to use it.
+- Tests (`tests/test_plugins.py`): discovery finds `scale_notes`; invalid name, tool name ≠ plugin name, import error, failing / missing `register()`, name clashes and module names outside the package are skipped and logged; the plugin is in the registry, in `get_tools` and bound to the LLM; switching it off removes it; app-only and off-by-default plugins; `scale_notes` with valid and invalid input. UI test: the "(plugin)" switch and its effect on the new session.
+
+**Why**
+- Optional task M6 asks for a plugin system that adds or removes functionality; before, a new tool meant editing `TOOL_REGISTRY`, `TOOL_SWITCHES` and the developer settings.
+- One module per tool keeps a new tool small and reviewable, and the loader's checks keep a broken plugin from taking the app down.
+
+**Alternative**
+- Python entry points (`importlib.metadata.entry_points`): rejected, any installed package could add a tool to the agent, i.e. code from outside this project would run in the app with the LLM's tool access.
+- A plugins path in the settings / `.env`: rejected for the same reason, it would load code from any folder (and a path from settings is one more input to validate).
+- Plugin upload in the UI: code execution from user input, out of the question.
+
+**Learned**
+- "Plugin" here means extensibility for developers, not a sandbox: a plugin runs with the same rights as the app, so the only safe source is the package itself, under version control.
+- Import order matters: `tools.py` loads the plugins at its end, after the registry exists, and a plugin must not import `tools.py` at import time; the example plugin uses its own `ERROR: ` prefix.
+- Exact-set tests on the tool list (graph binding, `get_tools()`) had to learn the new tool: a useful reminder that a new plugin changes what the LLM sees.
+- Live test: *"which notes are in the dorian scale?"* as the first message built a loop; the LLM never called `scale_notes` (LangSmith), the same as `lookup_style_info` in Step 35. A tool the model may call is not a feature the user gets. Fix: an optional hook `PluginSpec.direct_answer(message) -> str | None`. In loop mode the graph asks every enabled plugin with a hook before the LLM (every user turn, before the unsupported-genre check, so "notes in the blues scale" is a scale question); the first text is sent as a graph `reply_only` (no LLM call, no attempt, code and HITL state unchanged). A switched-off plugin is not asked; an exception in a hook is logged and the agent answers. `scale_notes` answers only clear questions ("notes in the <scale> scale", "<scale> scale notes", "what is the <scale> scale", optional root "D dorian" / "in D"; lower-case "a" counts as the article) and returns `None` for requests to build something ("make a dorian bassline").
+- Traces of `scale_notes` with the inputs C / H / nope / Eb in LangSmith came from a manual check outside pytest (`uv run python -c ...` loads `.env` with tracing on), not from the tests: `conftest.py` switches tracing off before any import and in every test, and `test_pytest_runs_with_tracing_off` checks it. Manual checks need `LANGSMITH_TRACING=false` too.

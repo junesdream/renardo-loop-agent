@@ -427,6 +427,7 @@ def test_get_tools_all() -> None:
         "play_code",
         "stop_playback",
         "save_track",
+        "scale_notes",  # Plugin (plugins/scale_notes.py), merged after the core tools
     ]
 
 

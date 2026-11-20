@@ -60,7 +60,7 @@ from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.prompts import ExplanationLevel, Tone
-from renardo_loop_agent.tools import TOOL_REGISTRY, runner_provider
+from renardo_loop_agent.tools import TOOL_REGISTRY, default_tool_names, runner_provider
 from renardo_loop_agent.tools import is_code_error as _is_code_error
 from renardo_loop_agent.tools import is_error as _is_error
 from renardo_loop_agent.usage import UsageTracker
@@ -183,7 +183,7 @@ def create_session(
     key is missing and SessionAccessError for another user's thread_id.
     """
     if not play_enabled:
-        base = set(TOOL_REGISTRY) if enabled_tools is None else set(enabled_tools)
+        base = default_tool_names() if enabled_tools is None else set(enabled_tools)
         enabled_tools = base - {"play_code"}
     resolved_model = model or llm.default_chat_model()
     chat_model = llm.get_chat_model(model=model, temperature=temperature, max_tokens=max_tokens)

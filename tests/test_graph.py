@@ -179,6 +179,7 @@ def test_play_code_is_never_bound() -> None:
         "search_docs",
         "validate_code",
         "lookup_style_info",
+        "scale_notes",  # Example plugin (llm_tool, default_enabled)
         "submit_code",
         "reply_only",
     }
@@ -852,8 +853,10 @@ def test_planner_binding_has_search_style_info_and_submit_plan() -> None:
     build_graph(chat_model=model)
     assert model.bindings[0] == ["search_sounds", "lookup_style_info", "submit_plan"]
     assert "submit_plan" not in model.bindings[-1]  # The loop agent never gets submit_plan
+    # The loop agent also gets LLM plugin tools (scale_notes); the planner does not
     assert set(model.bindings[-1]) == {
-        "search_sounds", "search_docs", "validate_code", "lookup_style_info", "submit_code", "reply_only"
+        "search_sounds", "search_docs", "validate_code", "lookup_style_info", "submit_code", "reply_only",
+        "scale_notes",
     }
 
 

@@ -131,6 +131,35 @@ CLI and Streamlit behave the same.
 | `play_code` | graph / app, never the LLM | Plays checked code in the Renardo runtime |
 | `stop_playback` | app | Silences all players |
 | `save_track` | app | Saves a loop to `outputs/` (never overwrites) |
+| `scale_notes` (plugin) | LLM (agent); graph via `direct_answer` | Notes of a Renardo scale from a root note and how to use its degrees in a player, offline (example plugin) |
+
+### Plugins: how to add a tool
+
+Every module in `src/renardo_loop_agent/plugins/` is a plugin. At start the loader finds the modules
+of this package (`pkgutil`), imports them and validates `register()`. A valid plugin is merged into
+the tool registry and gets a switch "(plugin)" in the developer settings; an invalid one (import
+error, bad name, name of a core tool) is skipped and logged, the app still starts. Plugins are local
+package code with the same trust as the app: the loader never imports from outside the package.
+Optional `direct_answer(message) -> str | None`: in loop mode the graph asks every enabled plugin
+before the LLM; a text is the reply (no LLM call, no attempt, the loop stays), `None` passes the
+message on. `scale_notes` uses it for questions like *"which notes are in the dorian scale?"*.
+
+```python
+# src/renardo_loop_agent/plugins/my_tool.py
+from langchain_core.tools import StructuredTool
+from renardo_loop_agent.plugins import PluginSpec
+
+
+def my_tool(text: str) -> str:
+    """Plain text for the LLM; 'ERROR: ...' for problems."""
+    return f"OK: {text}"
+
+
+def register() -> PluginSpec:
+    tool = StructuredTool.from_function(func=my_tool, name="my_tool", description="What it does and when to use it.")
+    return PluginSpec(name="my_tool", description="Shown as help in the developer settings", tool=tool,
+                      llm_tool=True, default_enabled=True)
+```
 
 ### LangGraph nodes and HITL
 
@@ -290,6 +319,7 @@ mode for evaluation and no comparison against a run without RAG.
 | `arrangement.py`, `autoplay.py`, `recording.py`, `export.py` | Plans and timing, auto-play, recording to a temporary folder (AIFF → WAV → MP3), JSON / `.py` export |
 | `save_dialog.py` | Native macOS "Save as" dialog (osascript) for recordings; browser download fallback |
 | `variation.py`, `language.py` | Variation directives per proposal, reply language detection |
+| `plugins/` | Plugin system: loader (`__init__.py`) and the example plugin `scale_notes.py` |
 | `genres.py` | Unsupported genre check: genre keywords, fixed answer with the supported styles |
 | `modification.py` | Modification policy: targeted layers of a comment, unrequested changes, restore from the previous loop |
 | `llm.py`, `settings.py`, `usage.py` | OpenRouter clients, model choices and prices, tokens / cost / budget, provider error messages |
@@ -350,7 +380,7 @@ mode for evaluation and no comparison against a run without RAG.
    uv run python -m renardo_loop_agent.cli --arrange hypnotic 4 # a 4-minute arrangement
    uv run python -m renardo_loop_agent.cli --no-play --user alice
    ```
-8. **Tests and linting** (1,788 tests, all offline: mocked LLM, Renardo, Wikipedia):
+8. **Tests and linting** (1,842 tests, all offline: mocked LLM, Renardo, Wikipedia):
    ```bash
    uv run pytest
    uvx ruff check .
@@ -435,6 +465,7 @@ their own.
 | Cost | Session budget (`MAX_SESSION_COST_USD`) checked before every LLM call, on the server side; own evaluation budget |
 | Accounts | Local login, PBKDF2-HMAC-SHA256 with salt and 210,000 iterations, constant-time compare |
 | Developer controls | Model, temperature, max tokens, tool switches and the system prompt view only with `DEV_MODE=true` |
+| Plugins | Local package code with the same trust as the app; loaded only from `renardo_loop_agent/plugins/` (no paths from settings or users, no entry points of other packages); names checked, a broken plugin is skipped; output is plain text for the LLM |
 | Secrets | `.env` is git-ignored; only `.env.example` with placeholders is committed |
 
 ---
@@ -502,7 +533,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 | **M3** External API tool | ✅ done | `lookup_style_info(style)` calls the Wikipedia REST summary endpoint on one fixed host; the argument is only the style Literal (no URL, no free title); cached 7 days | `external/wikipedia.py`, `tools.py` |
 | **M4** Auth + personalization | ✅ done | Local login (PBKDF2); memory, sessions and searches per user | `auth.py`, `ui_login.py`, `memory/` |
 | **M5** Rating feedback loop | ✅ done | 1-5 star ratings of kept loops → taste profile, sent with every request as a soft preference | `ui_rating.py`, `memory/taste.py`, `memory/context.py` |
-| **M6** Extra tools + switches | 🟡 partly | 6 function tools (search_sounds, search_docs, validate_code, lookup_style_info, play_code, save_track), each with an on/off switch in the developer settings; a new tool is one entry in `TOOL_REGISTRY`. No real plugin system (tools cannot be added at run time) | `tools.py`, `ui_dev.py` |
+| **M6** Extra tools + switches + plugins | ✅ done | 6 core tools + plugin system: add a tool by dropping a module into `plugins/`; example `scale_notes`; switches in Developer settings ([how to add a plugin](#plugins-how-to-add-a-tool)) | `tools.py`, `plugins/`, `ui_dev.py` |
 | **M7** Multi-model support | ✅ done | OpenAI, Anthropic and Google models through OpenRouter, per-model prices; evaluation compares two models | `settings.py`, `llm.py`, `evaluation/` |
 | **M8** Security guard + separate dev settings | ✅ done | AST code guard before every play / save / recording; model, temperature, tool switches and system prompt only with `DEV_MODE=true` | `code_guard.py`, `ui_dev.py` |
 | **H1** Agentic RAG | ✅ done | The LLM decides when to search the sound library, the Renardo docs and the user's kept loops | `rag/`, `tools.py` |
@@ -526,7 +557,8 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 
 ### Findings from live tests
 
-- **The model ignores optional tools:** with the tool bound and a prompt rule, `gpt-4.1-mini` never called `lookup_style_info`; the graph now calls it itself ([Step 35](docs/decisions.md#step-35-deterministic-style-lookup)).
+- **The model never chose `scale_notes` or `lookup_style_info` by itself** (LangSmith): *"which notes are in the dorian scale?"* built a loop. Both now have deterministic paths: the graph calls `lookup_style_info` once per style, and `scale_notes` answers clear scale questions through `direct_answer` ([Step 35](docs/decisions.md#step-35-deterministic-style-lookup), [Step 40](docs/decisions.md#step-40-plugin-system-for-tools)).
+- **Semitones are not scale degrees:** after `scale_notes` answered "semitones 0 2 3 5 7 9 10", the LLM wrote `bass([0, 2, 3, 5, 7, 9, 10, 7], scale=Scale.dorian)` and jumped octaves (with `scale=` the numbers are degrees, 0-6 = one octave); the answer now explains degrees and shows semitones only labelled ([Step 40](docs/decisions.md#step-40-plugin-system-for-tools)).
 - **Follow-up comments changed more than asked** in the evaluation ("Make the bass darker." also changed the kick). With the modification policy, the live test on 20.11.2026 kept kick and hi-hat and restored an unrequested hi-hat change ([Step 36](docs/decisions.md#step-36-chatgpt-critique--modification-policy)).
 - **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
@@ -564,7 +596,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 
 | File | Content |
 |---|---|
-| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-39: what, why, alternatives, learned |
+| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-40: what, why, alternatives, learned |
 | [`docs/chatgpt_review.md`](docs/chatgpt_review.md) | ChatGPT's critique of the project and what I adopted (E1); raw answer in [`chatgpt_review_raw.md`](docs/chatgpt_review_raw.md) |
 | [`docs/listening_test.md`](docs/listening_test.md) | Human listening test: 10 loops, ratings, result (20.11.2026) |
 | [`docs/evaluation_report.md`](docs/evaluation_report.md) | Generated evaluation report: method, results per model and case, findings, recommendation, limitations |

@@ -230,6 +230,22 @@ def test_sidebar_settings_tools_and_buttons(fake: FakeAgent) -> None:
     assert at.title[0].value == "Renardo Loop Agent"
 
 
+def test_plugin_tool_has_its_own_switch(fake: FakeAgent) -> None:
+    """Plugins appear as switches marked "(plugin)" and toggle like the core tools."""
+    at = start_app()
+    switch = at.checkbox(key="tool_scale_notes")
+    assert switch.value is True  # default_enabled
+    assert switch.label == "scale_notes (plugin)"
+    at.button(key="new_session").click().run()
+    assert "scale_notes" in fake.created[-1]["enabled_tools"]
+
+    at = start_app()
+    at.checkbox(key="tool_scale_notes").uncheck()
+    at.button(key="new_session").click().run()
+    assert "scale_notes" not in fake.created[-1]["enabled_tools"]
+    assert "search_sounds" in fake.created[-1]["enabled_tools"]
+
+
 def test_new_session_uses_sidebar_settings(fake: FakeAgent) -> None:
     at = start_app()
     at.checkbox(key="tool_search_docs").uncheck()
@@ -1496,8 +1512,10 @@ def test_developer_settings_hidden_without_dev_mode(fake: FakeAgent, monkeypatch
     assert created["model"] == "openai/gpt-4.1-mini"
     assert created["temperature"] == 0.7
     assert created["max_tokens"] == 4096
+     # Core tools + plugin tools enabled by default (scale_notes from plugins/)
     assert {
-        "search_sounds", "search_docs", "validate_code", "play_code", "save_track", "lookup_style_info", "stop_playback"
+        "search_sounds", "search_docs", "validate_code", "play_code", "save_track", "lookup_style_info", "stop_playback",
+        "scale_notes",
     } == created["enabled_tools"]
     assert created["play_enabled"] is True
 
