@@ -439,6 +439,25 @@ Latest run (2 models × 13 cases × 2 repeats, judge `anthropic/claude-sonnet-5.
 judge scores may be biased upwards. The run is from before the modification policy (Step 36); the
 follow-up case ("Make the bass darker.") still shows the old behaviour. Full report: [`docs/evaluation_report.md`](docs/evaluation_report.md).
 
+**Listening test.** [`docs/listening_test.md`](docs/listening_test.md) holds 10 loops from the
+evaluation run (5 cases × 2 models, shuffled, named L01-L10) and a rating table per loop. A small
+CLI plays them one after another (SuperCollider with `Renardo.start;` must run):
+```bash
+uv run python -m renardo_loop_agent.listening_test               # 40 s per loop
+uv run python -m renardo_loop_agent.listening_test --seconds 0   # play until you answer
+uv run python -m renardo_loop_agent.listening_test --start L04   # continue at L04
+```
+Per loop it runs `Clock.clear()`, sets `Clock.bpm = 130` if the loop does not set the tempo, checks
+the code with the code guard (security checks on, kick rule "free"; a rejected loop is skipped with
+the reason) and shows "L03 · deep_pad_bass" with the prompt. [Enter] next, [r] replay, [q] quit;
+after `--seconds` the loop stops by itself. The ratings go into the markdown file by hand. Honest
+note: the test is **not fully blind** – the key is in the same file and the only listener is the
+author.
+
+**Listening test result (20.11.2026):** both models have the same mean by ear (3.84 of 5), but prompt
+adherence by ear is GPT-4.1 mini 4.2 vs Claude 3.6, the opposite of the LLM judge (0.52 vs 0.61), and
+this supports keeping GPT-4.1 mini as the default. Details: [`docs/listening_test.md`](docs/listening_test.md#result).
+
 ---
 
 ## ✅ Optional tasks covered
@@ -467,6 +486,7 @@ follow-up case ("Make the bass darker.") still shows the old behaviour. Full rep
 
 - **Not a sandbox.** The code guard is AST-based static validation with a blocklist; generated code that passes it runs in Renardo's Python runtime, and a blocklist can miss a dangerous name it does not know (see the threat model).
 - **sc3-plugins are missing:** the `crush`, `dist` and `piano` effects / synths do not load.
+- **Industrial loops do not sound industrial:** in the listening test, sound selection for the industrial case scored 2/5 for both models. A possible cause is the missing `dist` / `crush` effects (sc3-plugins), not proven.
 - **External knowledge is thin for most styles:** only acid, detroit, minimal and industrial techno have their own Wikipedia article; the other styles get the general techno summary (English only). The evaluation does not use `lookup_style_info` yet (its runs use search, docs and the guard only).
 - **Model availability depends on the API key:** with the course key GPT-4.1 mini, Claude Sonnet 5.5 and Gemini 2.5 Flash work (verified live 20.11.2026); GPT-4.1 is blocked by the provider guardrail (404 "Model blocked by guardrail"), and the app shows a clear error message instead of crashing. Gemini 2.5 Pro (first judge) returned 404 on 19.11. and was not retested. The evaluation checks every model first (preflight).
 - **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69).

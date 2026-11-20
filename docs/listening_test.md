@@ -43,7 +43,7 @@ c1 >> play("....*.......*.o.", dur=1/4, hpf=300, room=0.25, mix=0.15, amp=[0, 0,
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 4 | 4 | 4 | 4 | 5 | cool, good drive; extra clap not requested |
 
 ### L02 · `acid_bass`
 
@@ -59,7 +59,7 @@ b1 >> sawbass([0, 0, 7, 0, 2, 0, 4, 6], dur=1/4, oct=4, sus=0.15, lpf=linvar([40
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 4 | 4 | 3 | 3 | 2 | only one of the two requested parts clearly audible; drum kit sounds somewhat artificial |
 
 ### L03 · `deep_pad_bass`
 
@@ -83,7 +83,7 @@ a1 >> star([(0, 2, 4), (-2, 0, 2), (3, 5, 7), (1, 3, 5)], dur=8, sus=8, oct=4, l
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 3 | 3 | 4 | 4 | 4 | pad not quite clear, parts feel a bit loose |
 
 ### L04 · `detroit_pad_synth`
 
@@ -97,7 +97,7 @@ s1 >> swell([0, 2, 4, 6, 7, 6, 4, 2], dur=[1/2, 1/4, 1/4, 1/2, 1/2, 1/4, 1/4, 1/
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 5 | 3 | 4 | 4 | 5 | very tight, all three parts clear; little drive |
 
 ### L05 · `industrial_percussion`
 
@@ -111,7 +111,7 @@ h1 >> play("r", sample=5, dur=1/4, hpf=3000, amp=[0.8, 0.4, 0.6, 0.35], room=0.2
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 5 | 4 | 2 | 3 | 2 | tight with drive, but not industrial: one requested part missing, the other weak |
 
 ### L06 · `acid_bass`
 
@@ -124,7 +124,7 @@ b1 >> sawbass([0, 0, 7, 0, 2, 0, 4, 6], dur=[1/8, 1/8, 1/4, 1/8, 1/8, 1/4, 1/8, 
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 4 | 4 | 4 | 3 | 5 | acid bass and kick both clear; only two parts, fairly simple |
 
 ### L07 · `industrial_percussion`
 
@@ -137,7 +137,7 @@ c1 >> play("..t.....t.....t.", dur=[1/4,1/4,1/2,1/8,1/8], hpf=300, echo=0.25, ro
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 4 | 3 | 2 | 4 | 5 | both requested parts audible, but sounds do not fit industrial / each other |
 
 ### L08 · `deep_pad_bass`
 
@@ -151,7 +151,7 @@ b1 >> jbass([0, 0, 3, 2], dur=[3/4, 3/4, 1/2, 2], oct=4, sus=0.6, lpf=350, amp=[
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 4 | 4 | 3 | 4 | 2 | pad clear; sub bass missing/weak and kick not soft |
 
 ### L09 · `hypnotic_kick_hats`
 
@@ -165,7 +165,7 @@ h1 >> play(".-", dur=1/2, amp=0.55, pan=[-0.7, 0.7])
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 5 | 4 | 4 | 3 | 4 | very tight, offbeat hats clear; kick almost rolling; minimal (two parts only) |
 
 ### L10 · `detroit_pad_synth`
 
@@ -186,17 +186,26 @@ s1 >> prophet([(0, 2, 4, 6), (0, 2, 4, 6), (-1, 1, 3, 5)], dur=[3/4, 3/4, 5/2], 
 
 | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Notes |
 |---|---|---|---|---|---|
-|  |  |  |  |  |  |
+| 5 | 5 | 5 | 5 | 5 | best loop: tight, strong drive, warm pad and short stab, fits Detroit |
 
 ## Summary (fill in after rating)
 
 | Model | Loops | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Mean |
 |---|---|---|---|---|---|---|---|
-| `openai/gpt-4.1-mini` | 5 |  |  |  |  |  |  |
-| `anthropic/claude-sonnet-5.5` | 5 |  |  |  |  |  |  |
+| `openai/gpt-4.1-mini` | 5 | 4.4 | 3.6 | 3.4 | 3.6 | 4.2 | 3.84 |
+| `anthropic/claude-sonnet-5.5` | 5 | 4.2 | 4.0 | 3.6 | 3.8 | 3.6 | 3.84 |
 
 Report these numbers separately from the LLM judge scores. With 5 loops per model and one
 listener, a difference below about 0.5 points is not meaningful.
+
+Rated on 20.11.2026, one listener (author), played with the listening_test CLI, 40 s per loop.
+
+## Result
+
+- Both models mean 3.84: no meaningful difference (n=5 per model, one listener, not fully blind – the key is in the same file).
+- By ear, prompt adherence is GPT-4.1 mini 4.2 vs Claude 3.6 – the opposite of the LLM judge (0.52 vs 0.61). A judge that reads code does not replace listening.
+- Industrial sound selection scored 2/5 for both models. Possible cause: the dist/crush effects need sc3-plugins (not proven).
+- Supports keeping GPT-4.1 mini as default: same perceived quality at ~7 % of the cost.
 
 ## Key (open after rating)
 

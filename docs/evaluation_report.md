@@ -70,6 +70,20 @@ Generated 2026-11-19 12:11 UTC by `uv run python -m renardo_loop_agent.evaluatio
 
 Recommended default model: `openai/gpt-4.1-mini` (quality 0.84, $0.0038 per run, 7.4 s mean latency). Its quality is within 0.05 of the best (`anthropic/claude-sonnet-5.5`, 0.88) at 7 % of its cost per run. Compared: `anthropic/claude-sonnet-5.5`: quality 0.88, $0.0525 per run.
 
+## Human listening test (20.11.2026)
+
+10 loops of this run (5 cases × 2 models, first repeat), rated by ear on five criteria (1-5) by one
+listener (the author), not fully blind (the key is in the same file). Details, notes per loop and
+the result: [`listening_test.md`](listening_test.md).
+
+| Model | Loops | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Mean |
+|---|---|---|---|---|---|---|---|
+| `openai/gpt-4.1-mini` | 5 | 4.4 | 3.6 | 3.4 | 3.6 | 4.2 | 3.84 |
+| `anthropic/claude-sonnet-5.5` | 5 | 4.2 | 4.0 | 3.6 | 3.8 | 3.6 | 3.84 |
+
+Same mean for both models; by ear, prompt adherence ranks the models the other way round than the
+LLM judge (4.2 vs 3.6 by ear, 0.52 vs 0.61 by the judge).
+
 ## Limitations
 
 - **No audio is judged**: the metrics and the judge only see code and text. Whether a loop sounds
