@@ -1,7 +1,7 @@
 """What plays in the shared Renardo runtime: play with stop lines, stop, shut down.
 
-Used by session.py (UI / CLI helpers) and by the play node in graph.py, so both know which code
-is playing and can stop players that a new code no longer sets.
+Used by session.py (UI / CLI helpers) and by the play node (agent/nodes/hitl.py), so both know
+which code is playing and can stop players that a new code no longer sets.
 
 The state lives at module level, not in a Session, because there is one Renardo runtime per
 process (like the runner in tools.runner_provider), shared by every session. Streamlit runs each

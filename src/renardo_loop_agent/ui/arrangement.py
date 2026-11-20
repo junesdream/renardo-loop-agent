@@ -19,7 +19,7 @@ import streamlit as st
 from pydantic import ValidationError
 
 from renardo_loop_agent.agent import session as agent
-from renardo_loop_agent.agent.graph import SECTION_FAILED
+from renardo_loop_agent.agent.state import SECTION_FAILED
 from renardo_loop_agent.music.arrangement import (
     MAX_SECTION_BARS,
     MIN_SECTION_BARS,

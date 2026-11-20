@@ -22,25 +22,21 @@ from pydantic import Field, ValidationError
 
 from renardo_loop_agent.agent import tools, variation
 from renardo_loop_agent.agent.graph import (
-    ARRANGEMENT_DONE,
-    DECISIONS,
-    EXPLANATION_FIELD_TEXT,
-    KICK_RESTORED_NOTE,
-    KICK_RESTORED_TEXT,
-    MAX_ATTEMPTS,
-    MAX_PLAN_ATTEMPTS,
-    MAX_PLAN_TOOL_ROUNDS,
-    NEXT_IDEA_FIELD_TEXT,
-    SECTION_FAILED,
     build_graph,
     initial_arrange_state,
     initial_state,
-    language_message,
-    plan_language_message,
-    section_comments_of,
+)
+from renardo_loop_agent.agent.graph_tools import (
+    EXPLANATION_FIELD_TEXT,
+    NEXT_IDEA_FIELD_TEXT,
     submit_plan_tool,
+)
+from renardo_loop_agent.agent.nodes.arrangement import (
+    section_comments_of,
     with_section_comment,
 )
+from renardo_loop_agent.agent.nodes.loop import language_message
+from renardo_loop_agent.agent.nodes.planner import plan_language_message
 from renardo_loop_agent.agent.prompts import (
     EXPLANATION_RULES,
     FIELD_LANGUAGE_RULE,
@@ -63,6 +59,16 @@ from renardo_loop_agent.agent.prompts import (
     VARIATION_RULE,
     build_planner_prompt,
     build_system_prompt,
+)
+from renardo_loop_agent.agent.state import (
+    ARRANGEMENT_DONE,
+    DECISIONS,
+    KICK_RESTORED_NOTE,
+    KICK_RESTORED_TEXT,
+    MAX_ATTEMPTS,
+    MAX_PLAN_ATTEMPTS,
+    MAX_PLAN_TOOL_ROUNDS,
+    SECTION_FAILED,
 )
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.music import playback

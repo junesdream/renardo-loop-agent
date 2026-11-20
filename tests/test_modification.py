@@ -13,12 +13,8 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from renardo_loop_agent.agent import modification, prompts
-from renardo_loop_agent.agent.graph import (
-    PLAYERS_RESTORED_NOTE,
-    SUBMIT_OK_TEXT,
-    build_graph,
-    initial_state,
-)
+from renardo_loop_agent.agent.graph import build_graph, initial_state
+from renardo_loop_agent.agent.state import PLAYERS_RESTORED_NOTE, SUBMIT_OK_TEXT
 from renardo_loop_agent.memory.context import LongTermMemory
 from renardo_loop_agent.security.code_guard import check_code
 

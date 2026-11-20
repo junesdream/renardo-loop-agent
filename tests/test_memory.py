@@ -13,7 +13,6 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
 from renardo_loop_agent.agent import session as session_mod
-from renardo_loop_agent.agent.graph import SUBMIT_OK_TEXT
 from renardo_loop_agent.agent.prompts import (
     PLAY_ERROR_TEMPLATE,
     REJECT_WITHOUT_COMMENT,
@@ -26,6 +25,7 @@ from renardo_loop_agent.agent.session import (
     run_until_interrupt,
     start_input,
 )
+from renardo_loop_agent.agent.state import SUBMIT_OK_TEXT
 from renardo_loop_agent.memory import db, sessions
 
 GOOD_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)'

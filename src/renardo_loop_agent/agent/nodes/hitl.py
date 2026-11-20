@@ -1,0 +1,161 @@
+"""Human-in-the-loop nodes: hitl (play / copy / keep / reject a validated proposal), play (send
+the confirmed code to Renardo) and feedback (next instruction or done, loop mode)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import interrupt
+
+from renardo_loop_agent.agent import modification, prompts
+from renardo_loop_agent.agent.nodes.arrangement import (
+    section_accepted,
+    with_section_comment,
+)
+from renardo_loop_agent.agent.nodes.common import (
+    NodeContext,
+    failed_or,
+    new_variations,
+    next_language,
+)
+from renardo_loop_agent.agent.state import DECISIONS, AgentState, is_arrange
+from renardo_loop_agent.agent.tools import is_code_error, is_error, kick_rule_from_state
+from renardo_loop_agent.music import playback
+
+logger = logging.getLogger(__name__)
+
+
+def restriction_after_reject(state: AgentState, comment: str) -> dict[str, Any]:
+    """Loop mode, Reject: the restriction of the feedback turn stays for the new proposal (same
+    loop as base), widened by the layers the reject comment names; a comment that asks for a
+    whole new loop lifts it. The new proposal gets its own fix hint again."""
+    targets = list(state.get("mod_targets") or [])
+    if not targets or modification.wants_full_rewrite(comment):
+        return {"mod_targets": [], "mod_base": "", "mod_hint_given": False}
+    extra = [layer for layer in modification.target_layers(comment) if layer not in targets]
+    return {"mod_targets": [*targets, *extra], "mod_hint_given": False}
+
+
+def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[str, Any]]:
+    """The hitl node, bound to the graph's Keep hook (long-term memory)."""
+    remember = ctx.remember
+
+    def hitl(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        """Ask the user to play, copy, keep or reject the validated code."""
+        payload: dict[str, Any] = {
+            "type": "confirm",
+            "code": state["code"],
+            "explanation": state.get("explanation", ""),
+            "next_idea": state.get("next_idea", ""),
+            "play_enabled": state.get("play_enabled", False),
+        }
+        # A play that failed in the environment (e.g. SuperCollider not running): shown, no retry
+        play_error = state.get("last_error") if state.get("decision") == "play" else None
+        if play_error:
+            payload["play_error"] = play_error
+        if is_arrange(state):  # True right after a successful play preview of this proposal
+            payload["played"] = state.get("decision") == "play" and not play_error
+        answer = interrupt(payload)
+        decision = answer.get("decision") if isinstance(answer, dict) else None
+        if decision not in DECISIONS:
+            raise ValueError(f"Invalid decision {decision!r}; expected one of {', '.join(DECISIONS)}")
+        if decision == "play" and not state.get("play_enabled", False):
+            decision = "copy"  # Copy-only mode
+
+        comment = str(answer.get("comment") or "").strip()
+        update: dict[str, Any] = {"decision": decision, "feedback": comment or None}
+        if decision in ("keep", "copy") and is_arrange(state):
+            # Section accepted: store it and move on; no long-term memory in arrangement mode
+            update.update(section_accepted(state))
+        elif decision == "keep":
+            update["kick_fixed"] = True  # From now on the variations leave the kick alone
+            # Long-term memory: the agent learns from loops the user liked. state["code"] is
+            # only set after validation, so only safe code gets here. Never blocks Keep.
+            thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
+            try:
+                remember(dict(state), thread_id)
+            except Exception:  # A custom keep_loop that raises must not break Keep either
+                logger.exception("keep_loop failed for thread %s", thread_id)
+        if decision == "reject":
+            # Back to the agent for a new proposal, with a fresh attempt budget
+            update["messages"] = [HumanMessage(content=comment or prompts.REJECT_WITHOUT_COMMENT)]
+            update["attempts"] = 0
+            update["last_error"] = None
+            update["status"] = "running"
+            update["variations"] = new_variations(state)  # New proposal, new variations
+            if comment:  # The comment is also a user message
+                update["reply_language"] = next_language(state, comment)
+            if comment and is_arrange(state):
+                # Collected: every wish of this section stays (a reject without comment keeps them)
+                update.update(with_section_comment(state, comment))
+            if not is_arrange(state):
+                update.update(restriction_after_reject(state, comment))
+        return update
+
+    return hitl
+
+
+def play(state: AgentState) -> dict[str, Any]:
+    """Play the confirmed code through playback (the play_code tool).
+
+    Arrangement: first stop the players of the code playing now that this proposal does not
+    set, e.g. a player of a rejected preview. Loop mode sends the code as before."""
+    arrange = is_arrange(state)
+    result = playback.play(state["code"], kick_rule_from_state(state), stop_previous=arrange)
+    if not is_error(result):
+        if arrange:
+            # Only a preview: back to hitl for the same section, keep or reject decides.
+            # decision stays "play", so hitl can tell the user the code is playing.
+            return {"last_error": None, "status": "awaiting_confirmation"}
+        return {"last_error": None, "status": "awaiting_feedback"}
+
+    if not is_code_error(result):
+        # Environment problem (SuperCollider not running, runtime not ready, ...): the LLM
+        # cannot fix it, so no retry and no attempt; the user sees it on the proposal
+        return {"last_error": result, "status": "awaiting_confirmation"}
+    update = {
+        "messages": [HumanMessage(content=prompts.PLAY_ERROR_TEMPLATE.format(error=result))],
+        "last_error": result,
+    }
+    return failed_or(update, state.get("attempts", 0) + 1, "running", arrange)
+
+
+def feedback(state: AgentState) -> dict[str, Any]:
+    """Wait for the next user instruction, or end the session (loop mode only).
+
+    Arrangement: 'done' does not end the arrangement (only the front end can cancel it);
+    it is passed on as a normal comment for the current section."""
+    answer = interrupt({"type": "feedback"})
+    if not isinstance(answer, dict):
+        raise TypeError("Feedback resume value must be a dict")
+    if answer.get("done"):
+        if not is_arrange(state):
+            return {"status": "done"}
+        answer = {"feedback": str(answer.get("feedback") or "done")}
+
+    text = str(answer.get("feedback") or "").strip()
+    if not text:
+        raise ValueError("Feedback resume value needs 'feedback' text or 'done': true")
+    update: dict[str, Any]
+    if is_arrange(state):
+        update = with_section_comment(state, text)
+    else:
+        # Modification policy: only the instruments this comment targets may change
+        code = str(state.get("code") or "")
+        targets = modification.restriction_for(text, code)
+        update = {"mod_targets": targets, "mod_base": code if targets else "", "mod_hint_given": False}
+    return update | {
+        "messages": [HumanMessage(content=text)],
+        "feedback": text,
+        "attempts": 0,
+        "last_error": None,
+        "decision": None,
+        "reply": None,
+        "reply_language": next_language(state, text),
+        "variations": new_variations(state),  # New proposal, new variations
+        "status": "running",
+    }

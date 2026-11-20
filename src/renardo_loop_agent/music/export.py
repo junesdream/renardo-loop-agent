@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from renardo_loop_agent.agent import tools
-from renardo_loop_agent.agent.graph import ARRANGEMENT_DONE, SECTION_FAILED
+from renardo_loop_agent.agent.state import ARRANGEMENT_DONE, SECTION_FAILED
 from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
 from renardo_loop_agent.security.safe_files import (
     free_stem,

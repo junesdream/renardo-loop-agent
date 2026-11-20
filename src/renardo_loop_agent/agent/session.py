@@ -28,6 +28,14 @@ from langgraph.types import Command
 from renardo_loop_agent.agent import prompts, variation
 from renardo_loop_agent.agent import tools as tools_module
 from renardo_loop_agent.agent.graph import (
+    build_graph,
+    initial_arrange_state,
+    initial_state,
+)
+from renardo_loop_agent.agent.nodes.arrangement import section_comments_of
+from renardo_loop_agent.agent.nodes.planner import validate_plan
+from renardo_loop_agent.agent.prompts import ExplanationLevel, Tone
+from renardo_loop_agent.agent.state import (
     ARRANGEMENT_DONE,
     AWAITING_PLAN,
     DECISIONS,
@@ -38,13 +46,7 @@ from renardo_loop_agent.agent.graph import (
     SECTION_FAILED,
     SUBMIT_OK_TEXT,
     SUBMIT_TOOL_NAME,
-    build_graph,
-    initial_arrange_state,
-    initial_state,
-    section_comments_of,
-    validate_plan,
 )
-from renardo_loop_agent.agent.prompts import ExplanationLevel, Tone
 from renardo_loop_agent.agent.tools import (
     TOOL_REGISTRY,
     default_tool_names,

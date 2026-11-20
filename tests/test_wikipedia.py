@@ -17,11 +17,11 @@ from langgraph.types import Command
 
 from renardo_loop_agent.agent import prompts, tools
 from renardo_loop_agent.agent.graph import (
-    AUTO_STYLE_CALL_PREFIX,
     build_graph,
     initial_arrange_state,
     initial_state,
 )
+from renardo_loop_agent.agent.state import AUTO_STYLE_CALL_PREFIX
 from renardo_loop_agent.core import settings
 from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory.context import LongTermMemory

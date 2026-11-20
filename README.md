@@ -288,7 +288,7 @@ mode for evaluation and no comparison against a run without RAG.
                         ▼
               ┌───────────────────┐  LLM   ┌──────────────────┐
               │  agent/graph.py   │───────▶│  OpenRouter      │
-              │  LangGraph agent  │◀───────│  (chat, embed)   │
+              │  + agent/nodes/   │◀───────│  (chat, embed)   │
               └──┬──────┬──────┬──┘        └──────────────────┘
                  │      │      │
        ┌─────────┘      │      └───────────┐
@@ -310,7 +310,9 @@ mode for evaluation and no comparison against a run without RAG.
 | `ui/save_dialog.py` | Native macOS "Save as" dialog (osascript) for recordings; browser download fallback |
 | `cli.py` | Command line front end (loop and `--arrange`) |
 | `agent/session.py` | Front-end independent session API: create / reopen sessions, run until the next interrupt, help, ratings, usage |
-| `agent/graph.py` | LangGraph agent: nodes, routing, HITL interrupts, loop and arrangement mode |
+| `agent/graph.py` | The workflow map: `build_graph` (nodes, edges) and the routing functions, loop and arrangement mode |
+| `agent/state.py`, `agent/graph_tools.py` | `AgentState`, graph constants, `initial_state` / `initial_arrange_state`; the graph's own tools `submit_code`, `reply_only`, `submit_plan` |
+| `agent/nodes/` (`loop.py`, `validate.py`, `hitl.py`, `planner.py`, `arrangement.py`, `common.py`) | The graph nodes: LLM agent step, validation (code guard, kick repair, modification policy, retries), HITL / play / feedback, planner, sections; shared `NodeContext` (model bindings, memory, budget) |
 | `agent/prompts.py` | System, planner and help prompts; persona, tone, explanation level, security rule |
 | `agent/tools.py` | Tool functions and schemas (`search_sounds`, `search_docs`, `validate_code`, `play_code`, `stop_playback`, `save_track`) |
 | `agent/variation.py`, `agent/language.py` | Variation directives per proposal, reply language detection |
@@ -541,13 +543,13 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 | **H2** Observability | ✅ done | LangSmith tracing of runs, nodes, tools, LLM and embedding calls | `observability.py` |
 | **H3** Evaluation report | ✅ done | DeepEval GEval report: 2 models × 13 cases, deterministic metrics + judge, plus a human listening test | `evaluation/`, [`docs/evaluation_report.md`](docs/evaluation_report.md) |
 | **H4** Learns from feedback | ✅ done | The system learns, not the model weights: Keep / Reject and ratings → taste profile; kept loops come back as few-shot examples and through RAG (`user_loops`); recent openings avoid repeats | `memory/taste.py`, `memory/loops.py`, `memory/openings.py`, `memory/context.py` |
-| **H5** External knowledge | ✅ done | The Wikipedia result is added to the agent's (loop) or planner's (arrangement) context as untrusted data before generation / planning. The model never chose the tool on its own in live tests, so the graph calls it once per style and session | `graph.py` (`auto_style_lookup`), `external/wikipedia.py` |
+| **H5** External knowledge | ✅ done | The Wikipedia result is added to the agent's (loop) or planner's (arrangement) context as untrusted data before generation / planning. The model never chose the tool on its own in live tests, so the graph calls it once per style and session | `agent/nodes/common.py` (`auto_style_lookup`), `external/wikipedia.py` |
 
 **Extras (own additions, not in the official list)**
 
 | Extra | Where |
 |---|---|
-| Plan-and-Execute planner for whole tracks (second agent type) | `graph.py`, `arrangement.py`, `ui/arrangement.py` |
+| Plan-and-Execute planner for whole tracks (second agent type) | `agent/nodes/planner.py`, `music/arrangement.py`, `ui/arrangement.py` |
 | Export: loop `.py`, arrangement JSON + commented `.py` | `export.py` |
 | Recording (WAV / MP3), auto-play, native macOS Save dialog | `recording.py`, `autoplay.py`, `save_dialog.py`, `ui/recording.py` |
 | Listening test CLI | `listening_test.py`, [`docs/listening_test.md`](docs/listening_test.md) |

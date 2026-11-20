@@ -20,13 +20,6 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from renardo_loop_agent.agent import session as session_mod
-from renardo_loop_agent.agent.graph import (
-    ARRANGEMENT_DONE,
-    KICK_RESTORED_NOTE,
-    MAX_ATTEMPTS,
-    REPLY_TOOL_NAME,
-    SECTION_FAILED,
-)
 from renardo_loop_agent.agent.session import (
     RECURSION_LIMIT,
     Event,
@@ -50,6 +43,13 @@ from renardo_loop_agent.agent.session import (
     run_until_interrupt,
     section_feedback,
     start_arrangement,
+)
+from renardo_loop_agent.agent.state import (
+    ARRANGEMENT_DONE,
+    KICK_RESTORED_NOTE,
+    MAX_ATTEMPTS,
+    REPLY_TOOL_NAME,
+    SECTION_FAILED,
 )
 from renardo_loop_agent.memory import sessions as session_index
 

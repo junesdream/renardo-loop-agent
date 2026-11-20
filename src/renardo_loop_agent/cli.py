@@ -19,11 +19,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from renardo_loop_agent.agent.graph import (
-    ARRANGEMENT_DONE,
-    SECTION_FAILED,
-    initial_state,
-)
+from renardo_loop_agent.agent.graph import initial_state
 from renardo_loop_agent.agent.prompts import EXPLANATION_LEVELS
 from renardo_loop_agent.agent.session import (
     RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
@@ -44,6 +40,7 @@ from renardo_loop_agent.agent.session import (
     start_arrangement,
     stop_playback,
 )
+from renardo_loop_agent.agent.state import ARRANGEMENT_DONE, SECTION_FAILED
 from renardo_loop_agent.core.auth import AuthError, validate_username
 from renardo_loop_agent.core.llm import LLMConfigError
 from renardo_loop_agent.core.usage import BudgetExceededError

@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 logger = logging.getLogger(__name__)
 
 NAME_PATTERN = r"^[a-z][a-z0-9_]{2,31}$"
-# Tool names the graph uses itself (graph.py); a plugin may not take them either
+# Tool names the graph uses itself (agent/graph_tools.py); a plugin may not take them either
 GRAPH_TOOL_NAMES = frozenset({"submit_code", "reply_only", "submit_plan"})
 
 
