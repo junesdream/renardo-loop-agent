@@ -8,12 +8,14 @@ judges code and text, not sound. I fill in the ratings myself.
 - **Loops:** 10 from the evaluation run `outputs/eval/20261119-115626/results.jsonl` (the run in
   [`evaluation_report.md`](evaluation_report.md)): 5 cases × 2 models (`openai/gpt-4.1-mini`,
   `anthropic/claude-sonnet-5.5`), the first repeat of each case, same prompts for both models.
-- **Blind:** the loops are in a shuffled order (seed 36) and named L01-L10; which model wrote which
-  loop is in the key at the end. Rate all loops before you look at it.
-- **How to play:** start SuperCollider with `Renardo.start;`, then paste the code into the app
-  (▶ Play) or the Renardo editor. Listen to every loop for at least 30 s at the same volume, and
-  run `Clock.clear()` between loops. Some loops set `Clock.bpm`; set `Clock.bpm = 130` before a
-  loop that does not, so every loop plays at its intended tempo.
+- **Partly blind (key in the same file):** the loops are in a shuffled order (seed 36) and named
+  L01-L10; which model wrote which loop is in the key at the end of this file. Rate all loops
+  before you open it.
+- **How to play:** start SuperCollider with `Renardo.start;`, then run
+  `uv run python -m renardo_loop_agent.listening_test` (`--seconds 40` by default, `--start L04` to
+  continue). Per loop it runs `Clock.clear()`, sets `Clock.bpm = 130` if the loop does not set the
+  tempo, checks the code with the code guard and plays it; [Enter] next, [r] replay, [q] quit.
+  Listen at the same volume for every loop.
 - **Listeners:** at least 1 (me); 2-3 if possible, each with their own copy of this file.
 
 ## Criteria (1-5)
@@ -188,7 +190,7 @@ s1 >> prophet([(0, 2, 4, 6), (0, 2, 4, 6), (-1, 1, 3, 5)], dur=[3/4, 3/4, 5/2], 
 |---|---|---|---|---|---|
 | 5 | 5 | 5 | 5 | 5 | best loop: tight, strong drive, warm pad and short stab, fits Detroit |
 
-## Summary (fill in after rating)
+## Summary
 
 | Model | Loops | Rhythmic coherence | Groove / drive | Sound selection | Originality | Prompt adherence | Mean |
 |---|---|---|---|---|---|---|---|

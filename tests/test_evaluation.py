@@ -352,12 +352,24 @@ def test_method_section_explains_the_judge_family() -> None:
     assert "13 requests" in text and "10 normal, 1 followup" in text and "de, en, ko" in text
     assert "`openai/gpt-4.1-mini`, `openai/gpt-4.1`" in text and "3 runs per case" in text
     assert "another model family" in text and "self-preference bias" in text
-    assert "share the judge's family" not in text  # No evaluated google model
+    assert "the judge's family" not in text  # No evaluated google model
 
     meta["models"] = ["google/gemini-2.5-flash", "openai/gpt-4.1"]
     text = "\n".join(report.method_section(meta, {}))
-    assert "`google/gemini-2.5-flash` share the judge's family (`google`)" in text
+    assert "`google/gemini-2.5-flash` shares the judge's family (`google`)" in text  # One model
+    meta["models"] = ["google/gemini-2.5-flash", "google/gemini-2.5-pro"]
+    text = "\n".join(report.method_section(meta, {}))
+    assert "`google/gemini-2.5-flash`, `google/gemini-2.5-pro` share the judge's family" in text
     assert "Judge**: off" in "\n".join(report.method_section({**meta, "judge": None}, {}))
+
+
+def test_raw_results_path_is_relative_to_the_project() -> None:
+    from renardo_loop_agent.memory.db import PROJECT_ROOT
+
+    absolute = PROJECT_ROOT / "outputs" / "eval" / "20261119-115626" / "results.jsonl"
+    assert report.display_path(str(absolute)) == "outputs/eval/20261119-115626/results.jsonl"
+    assert report.display_path("outputs/eval/x") == "outputs/eval/x"
+    assert report.display_path("") == ""
 
 
 def test_limitations_section_names_the_known_limits() -> None:

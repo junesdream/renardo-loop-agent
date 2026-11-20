@@ -33,7 +33,8 @@ MODEL_CHOICES: dict[str, ModelChoice] = {
     "openai/gpt-4.1": ModelChoice("GPT-4.1", 2.00, 8.00),
     "anthropic/claude-sonnet-5.5": ModelChoice("Claude Sonnet 5.5", 2.00, 10.00, supports_temperature=False),
     "google/gemini-2.5-flash": ModelChoice("Gemini 2.5 Flash", 0.30, 2.50),
-    # Priced for the evaluation (JUDGE_MODEL=google/gemini-2.5-pro); not in the app's model dropdown
+    # Priced for the first evaluation judge (blocked for the course key, see Step 33); not in the
+    # app's model dropdown
     "google/gemini-2.5-pro": ModelChoice("Gemini 2.5 Pro (judge)", 1.25, 10.00, judge_only=True),
 }
 # Default judge of the evaluation (JUDGE_MODEL overrides it): the Claude Sonnet of the table, from

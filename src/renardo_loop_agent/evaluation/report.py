@@ -191,6 +191,16 @@ def model_family(model: str) -> str:
     return model.split("/", 1)[0] if "/" in model else model
 
 
+def display_path(path: str) -> str:
+    """A results path relative to the project (no local home folder in a committed report)."""
+    if not path:
+        return ""
+    try:
+        return Path(path).resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+    except (ValueError, OSError):
+        return Path(path).as_posix()
+
+
 def method_section(meta: dict[str, Any], summary: dict[str, dict[str, Any]]) -> list[str]:
     """Cases, models, repeats and the judge, with why the judge is from another model family."""
     models = list(meta.get("models") or summary)
@@ -206,7 +216,7 @@ def method_section(meta: dict[str, Any], summary: dict[str, dict[str, Any]]) -> 
         "the first repeat of each case."),
         (f"- **Evaluation budget**: ${meta.get('budget_usd', 0):.2f}, spent ${meta.get('spent_usd', 0):.4f} "
         "(runs and judge)."),
-        f"- **Raw results**: `{meta.get('results_path', '')}`",
+        f"- **Raw results**: `{display_path(str(meta.get('results_path', '')))}`",
     ]
     if not judge:
         lines.append("- **Judge**: off (deterministic metrics only).")
@@ -220,7 +230,8 @@ def method_section(meta: dict[str, Any], summary: dict[str, dict[str, Any]]) -> 
     )
     if shared:
         lines.append(
-            f"  - Note: {', '.join(f'`{m}`' for m in shared)} share the judge's family (`{judge_family}`); "
+            f"  - Note: {', '.join(f'`{m}`' for m in shared)} {'shares' if len(shared) == 1 else 'share'} "
+            f"the judge's family (`{judge_family}`); "
             "read their judge scores with that bias in mind."
         )
     return lines

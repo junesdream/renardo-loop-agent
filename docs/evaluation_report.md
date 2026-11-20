@@ -12,9 +12,9 @@ Generated 2026-11-19 12:11 UTC by `uv run python -m renardo_loop_agent.evaluatio
 - **Models**: `openai/gpt-4.1-mini`, `anthropic/claude-sonnet-5.5`, each through the real agent graph.
 - **Repeats**: 2 runs per case and model (diversity); the judge scores the first repeat of each case.
 - **Evaluation budget**: $3.00, spent $1.9579 (runs and judge).
-- **Raw results**: `/Users/junes/Turing-College/renardo-loop-agent/outputs/eval/20261119-115626/results.jsonl`
+- **Raw results**: `outputs/eval/20261119-115626/results.jsonl`
 - **Judge**: `anthropic/claude-sonnet-5.5` (DeepEval GEval). The judge comes from another model family than the evaluated models, because an LLM judge tends to rate answers of its own family higher (self-preference bias).
-  - Note: `anthropic/claude-sonnet-5.5` share the judge's family (`anthropic`); read their judge scores with that bias in mind.
+  - Note: `anthropic/claude-sonnet-5.5` shares the judge's family (`anthropic`); read their judge scores with that bias in mind.
 
 ## Results per model
 

@@ -177,9 +177,10 @@ def test_dev_mode_is_off_without_the_variable() -> None:
     assert settings.dev_mode() is False
 
 
-def test_env_example_enables_dev_mode_and_sets_the_budget() -> None:
+def test_env_example_disables_dev_mode_and_sets_the_budget() -> None:
     text = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
-    assert "DEV_MODE=true" in text
+    # Developer settings are off by default; set DEV_MODE=true in your own .env (M8)
+    assert "DEV_MODE=false" in text
     assert "MAX_SESSION_COST_USD=0.50" in text
 
 

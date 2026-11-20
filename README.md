@@ -86,6 +86,9 @@ remembers what the user liked.
 | **Plan-and-Execute** (arrangement mode) | A 3-10 minute track needs a structure (sections, bars, layers, kick rule) before any code; the user approves the plan, then each section is built against it | With one ReAct agent, sections, bars and layers would only live in the chat history; nothing could check a section against them. With a plan in the state the graph checks every section (layers, kick rule) in code, and the user approves the structure before any code is written |
 | **HITL** (interrupts) | Nothing plays, is kept or is built on without the user's decision; the user approves the plan and every proposal | Auto-play of LLM code would run unreviewed code and take control away from the musician |
 | **LangGraph** | Explicit state, conditional routing (retry, remind, validate), persistence (SQLite checkpoints) and interrupts in one graph | A plain LangChain chain has no interrupts, no persisted state and no retry loops |
+| **Chroma** | Local, persisted vector store with metadata filters (style, instrument, user) and our own embeddings, no server to run ([Step 16](docs/decisions.md#step-16-rag-layer-with-chroma-search_sounds-search_docs)) | `langchain-chroma` hides retrieval behind abstractions; a hosted vector DB adds a service and a second key |
+| **OpenRouter** | One API key and one client for chat models of several providers and for embeddings; switching the model is one ID ([Step 15](docs/decisions.md#step-15-shared-llm-module-via-openrouter)) | Direct provider APIs need one key and one client per provider |
+| **Streamlit** | Fully Python, so the UI shares the code base with the agent; the agent logic stays in `session.py` and `graph.py`, so the front end is replaceable ([Step 4](docs/decisions.md#step-4-frontend), [Step 24](docs/decisions.md#step-24-streamlit-ui)) | Next.js + FastAPI: a second language and an API layer, more time for the same features |
 
 Both modes share one graph (`mode` in the state), so the section loop reuses the same validate, HITL and play nodes as loop mode.
 
@@ -183,6 +186,23 @@ so a session can be reopened later.
 - Not done: proposals have no content hash or version id; the guarantee comes from the single
   `code` field in the checkpointed state.
 
+### Error handling
+
+No error ends in a traceback in the UI; unexpected exceptions are logged with their traceback in
+the terminal and shown as a short error.
+
+| Error | What the user sees | Retry |
+|---|---|---|
+| Code guard rejects a proposal (syntax, blocked name, invented synth) | Nothing at first: the problems go back to the LLM | Automatic, max 3 attempts per proposal; then "The agent stopped: …" with the reason |
+| Renardo runtime error on ▶ Play | The error on the proposal; the LLM gets Renardo's message | Automatic, counts as an attempt (max 3) |
+| SuperCollider not running | "SuperCollider server is not running – run Renardo.start; …" on the proposal card | No; start SuperCollider, then ▶ Play again |
+| Model blocked by the provider (404 / 403) | "The model … is blocked by the provider for this API key … Choose another model" | No; choose another model. The evaluation's preflight stops before any run |
+| Rate limit (429) | "The provider is rate-limiting … Wait a moment and try again." | No agent retry (only the OpenAI client's built-in short retries); send the message again |
+| Session budget used up | The budget message; the session stops before the next LLM call, nothing is sent | No; start a new session (the budget is per session) |
+| Unsupported genre (e.g. "polka") | Fixed message with the supported styles, no LLM call | No attempt counted; the session waits for a techno request |
+| Recording not started (sclang did not confirm within 5 s) | "SuperCollider did not start the recording …", before any music plays | No; restart SuperCollider (`Renardo.start;` once) and the app, then ⏺ Record again |
+| Save dialog cancelled | "Not saved (cancelled)." | The take stays until the next recording; press Save again |
+
 ---
 
 ## 📚 RAG / Knowledge base
@@ -191,7 +211,7 @@ so a session can be reopened later.
 |---|---|---|
 | Sound library (`data/sound_library.jsonl`) | 187 snippets for 11 techno styles (kick, hi-hat, bass, synth, percussion, pad, fx, full loop); **183 kept** after auditioning each one by ear (`audition.py`, `data/audition_results.json`) | `sounds` |
 | Renardo docs | The English tutorials shipped with the `renardo` package, split into sections (max 1,500 characters per chunk) | `docs` |
-| Wikipedia (external, live) | Summary of the style's article (acid, detroit, minimal and industrial techno have their own; other styles get "Techno"), fetched by `lookup_style_info` and cached in `data/cache/` | – (not embedded) |
+| Wikipedia (external, live) | Summary of the style's article (acid, detroit, minimal and industrial techno have their own; other styles get "Techno"), fetched by `lookup_style_info` and cached in `data/cache/wikipedia/` | – (not embedded) |
 | User loops | Loops a user kept, with their prompt, explanation and style | `user_loops` |
 
 - **Embeddings:** `openai/text-embedding-3-small` via OpenRouter, computed by the app (`llm.embed_texts`).
@@ -292,13 +312,17 @@ mode for evaluation and no comparison against a run without RAG.
    cp .env.example .env
    ```
    - `OPENROUTER_API_KEY`: one key for chat models and embeddings.
-   - `DEV_MODE=true` shows the developer settings; `MAX_SESSION_COST_USD` sets the session budget.
+   - `DEV_MODE=true` shows the developer settings (model, temperature, max tokens, tool switches,
+     system prompt); `.env.example` sets `false`, so users see only the user settings.
+   - `MAX_SESSION_COST_USD` sets the session budget (default $0.50).
    - Optional: `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` for tracing.
    - Optional: `JUDGE_MODEL`, `EVAL_MAX_COST_USD` for the evaluation.
 3. **Install SuperCollider** (tested with 3.14.1), e.g. on macOS:
    ```bash
    brew install --cask supercollider
    ```
+   sc3-plugins are optional but missing here: without them the `crush`, `dist` and `piano`
+   effects / synths do not load, and distorted (industrial) sounds are weaker.
 4. **Set up Renardo's resources once.** Renardo 1.0.0a22 sets up its SuperCollider files and resources
    through its own launcher; without them the runtime crashes on start:
    ```bash
@@ -309,7 +333,9 @@ mode for evaluation and no comparison against a run without RAG.
    ```supercollider
    Renardo.start;
    ```
-   ⚠️ Run it **only once per SuperCollider session** (see Step 29 in [`docs/decisions.md`](docs/decisions.md)).
+   ⚠️ Run it **only once per SuperCollider session**; if it ran twice, restart SuperCollider and the
+   app. After every SuperCollider restart, restart the app too: the Renardo runtime in the app loads
+   its SynthDefs and its connection to sclang only once ([Step 29](docs/decisions.md#step-29-arrangement-plan-and-execute), [Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).
 6. **Build the knowledge base** (sound library + docs → Chroma):
    ```bash
    uv run python -m renardo_loop_agent.rag.indexer
@@ -324,7 +350,7 @@ mode for evaluation and no comparison against a run without RAG.
    uv run python -m renardo_loop_agent.cli --arrange hypnotic 4 # a 4-minute arrangement
    uv run python -m renardo_loop_agent.cli --no-play --user alice
    ```
-8. **Tests and linting:**
+8. **Tests and linting** (1,788 tests, all offline: mocked LLM, Renardo, Wikipedia):
    ```bash
    uv run pytest
    uvx ruff check .
@@ -367,8 +393,8 @@ tested again. With another key the list can differ.
 3. Each section is built and previewed; accept it to move on. A failed section can be retried.
 
 **Record and export**
-- **⏺ Record loop (30 s)** records the playing loop; **⏺ Record arrangement** auto-plays the finished sections and records them. You get WAV + MP3 (M4A if `lameenc` is missing), with timestamped names (`hypnotic_arrangement_2026-11-20_1430.wav`, `loop_2026-11-20_1430.mp3`), so nothing is overwritten.
-- **Recordings are temporary until you click Save.** After a recording you get a player and **Save WAV…** / **Save MP3…**. Each button opens the native macOS "Save as" dialog (default `~/Downloads`, default name like `hypnotic_arrangement_2026-11-20_1839.wav`); you pick folder and file name, and the app copies the file there ("Saved to …"; Cancel saves nothing). Until then the take lives in a temporary folder: a new recording deletes the previous take, and the folder is removed when the app stops. Nothing is written to `outputs/recordings/`. Without macOS the buttons are browser downloads.
+- **⏺ Record loop (30 s)** records the playing loop; **⏺ Record arrangement** auto-plays the finished sections and records them. You get WAV + MP3 (M4A if `lameenc` is missing).
+- **Recordings are temporary until you click Save.** After a recording you get a player and **Save WAV…** / **Save MP3…**. Each button opens the native macOS "Save as" dialog (default folder `~/Downloads`, default file name with style and time, e.g. `hypnotic_arrangement_2026-11-20_1839.wav`); you pick folder and file name, and the app copies the file there ("Saved to …"; Cancel saves nothing). Until then the take lives in a temporary folder: a new recording deletes the previous take, and the folder is removed when the app stops. Nothing is written to `outputs/recordings/`. Without macOS the buttons are browser downloads.
 - **Save** writes the loop to `outputs/`, **Download .py** downloads it; an arrangement exports as JSON and as a commented `.py` with the timing of each section.
 
 ---
@@ -462,47 +488,64 @@ this supports keeping GPT-4.1 mini as the default. Details: [`docs/listening_tes
 
 ## ✅ Optional tasks covered
 
-| Level | Task | Where |
-|---|---|---|
-| Easy (E1) | Critique by another LLM (ChatGPT) and what I changed | [`docs/chatgpt_review.md`](docs/chatgpt_review.md) |
-| Easy | Model settings: temperature, max tokens, model choice | `ui_dev.py`, `settings.py`, `llm.py` |
-| Easy | Persona tone and explanation level | `prompts.py`, `app.py` |
-| Easy | Interactive help ("Ask the guide") | `ui_help.py`, `prompts.HELP_PROMPT` |
-| Easy | Token usage and cost per session | `usage.py`, `ui_usage.py` |
-| Medium | Multiple models (dropdown, per-model prices, evaluation of two models) | `settings.py`, `evaluation/` |
-| Medium | Long-term memory + taste profile with ratings | `memory/`, `ui_rating.py` |
-| Medium | User authentication + personalization | `auth.py`, `ui_login.py`, `memory/` |
-| Medium | Export (loop `.py`, arrangement JSON + `.py`, WAV / MP3 recording) | `export.py`, `recording.py` |
-| Hard | Agentic RAG (sound library + docs + user loops) | `rag/`, `tools.py` |
-| Hard | Second agent type: Plan-and-Execute | `graph.py`, `arrangement.py` |
-| Hard | LLM observability (LangSmith) | `observability.py` |
-| Hard | LLM evaluation (DeepEval) | `evaluation/`, `docs/evaluation_report.md` |
-| Medium (M3) | Function tool that calls an external REST API: `lookup_style_info(style)` calls the Wikipedia REST summary endpoint on one fixed host (`en.wikipedia.org`), the argument is only the style Literal (no URL, no free title), answers are cached 7 days | `external/wikipedia.py`, `tools.py` |
-| Hard (H5) | External knowledge enrichment: the tool result is added to the agent's (loop mode) or planner's (arrangement) context as untrusted data **before** generation / planning. Honest note: in live tests the model never chose the tool on its own, so the graph calls it deterministically once per style and session (same principle as the kick auto-repair) | `graph.py` (`auto_style_lookup`), `prompts.py` |
+Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
+
+| Task | Status | What | Where |
+|---|---|---|---|
+| **E1** ChatGPT critique | ✅ done | Critique of usability, security and prompts; what I adopted and why | [`docs/chatgpt_review.md`](docs/chatgpt_review.md) |
+| **E2** Personality | ✅ done | Persona tone (formal, friendly, concise) and explanation level, chosen by the user | `prompts.py`, `app.py` |
+| **E3** Choose the LLM | ✅ done | Model dropdown: GPT-4.1 mini, GPT-4.1, Claude Sonnet 5.5, Gemini 2.5 Flash | `settings.py`, `ui_dev.py` |
+| **E4** Model settings | ✅ done | Temperature and max tokens as sliders (developer settings) | `ui_dev.py`, `llm.py` |
+| **E5** Interactive help | ✅ done | "Ask the guide": a help chat about the app | `ui_help.py`, `prompts.HELP_PROMPT` |
+| **M1** Token usage + cost | ✅ done | Tokens and estimated cost per session; a session budget stops further LLM calls | `usage.py`, `ui_usage.py` |
+| **M2** Memory | ✅ done | Short-term: checkpointed graph state; long-term: kept loops, ratings, recent proposals per user | `memory/` |
+| **M3** External API tool | ✅ done | `lookup_style_info(style)` calls the Wikipedia REST summary endpoint on one fixed host; the argument is only the style Literal (no URL, no free title); cached 7 days | `external/wikipedia.py`, `tools.py` |
+| **M4** Auth + personalization | ✅ done | Local login (PBKDF2); memory, sessions and searches per user | `auth.py`, `ui_login.py`, `memory/` |
+| **M5** Rating feedback loop | ✅ done | 1-5 star ratings of kept loops → taste profile, sent with every request as a soft preference | `ui_rating.py`, `memory/taste.py`, `memory/context.py` |
+| **M6** Extra tools + switches | 🟡 partly | 6 function tools (search_sounds, search_docs, validate_code, lookup_style_info, play_code, save_track), each with an on/off switch in the developer settings; a new tool is one entry in `TOOL_REGISTRY`. No real plugin system (tools cannot be added at run time) | `tools.py`, `ui_dev.py` |
+| **M7** Multi-model support | ✅ done | OpenAI, Anthropic and Google models through OpenRouter, per-model prices; evaluation compares two models | `settings.py`, `llm.py`, `evaluation/` |
+| **M8** Security guard + separate dev settings | ✅ done | AST code guard before every play / save / recording; model, temperature, tool switches and system prompt only with `DEV_MODE=true` | `code_guard.py`, `ui_dev.py` |
+| **H1** Agentic RAG | ✅ done | The LLM decides when to search the sound library, the Renardo docs and the user's kept loops | `rag/`, `tools.py` |
+| **H2** Observability | ✅ done | LangSmith tracing of runs, nodes, tools, LLM and embedding calls | `observability.py` |
+| **H3** Evaluation report | ✅ done | DeepEval GEval report: 2 models × 13 cases, deterministic metrics + judge, plus a human listening test | `evaluation/`, [`docs/evaluation_report.md`](docs/evaluation_report.md) |
+| **H4** Learns from feedback | ✅ done | The system learns, not the model weights: Keep / Reject and ratings → taste profile; kept loops come back as few-shot examples and through RAG (`user_loops`); recent openings avoid repeats | `memory/taste.py`, `memory/loops.py`, `memory/openings.py`, `memory/context.py` |
+| **H5** External knowledge | ✅ done | The Wikipedia result is added to the agent's (loop) or planner's (arrangement) context as untrusted data before generation / planning. The model never chose the tool on its own in live tests, so the graph calls it once per style and session | `graph.py` (`auto_style_lookup`), `external/wikipedia.py` |
+
+**Extras (own additions, not in the official list)**
+
+| Extra | Where |
+|---|---|
+| Plan-and-Execute planner for whole tracks (second agent type) | `graph.py`, `arrangement.py`, `ui_arrangement.py` |
+| Export: loop `.py`, arrangement JSON + commented `.py` | `export.py` |
+| Recording (WAV / MP3), auto-play, native macOS Save dialog | `recording.py`, `autoplay.py`, `save_dialog.py`, `ui_recording.py` |
+| Listening test CLI | `listening_test.py`, [`docs/listening_test.md`](docs/listening_test.md) |
 
 ---
 
 ## 🔍 Findings & Limitations
 
-- **Not a sandbox.** The code guard is AST-based static validation with a blocklist; generated code that passes it runs in Renardo's Python runtime, and a blocklist can miss a dangerous name it does not know (see the threat model).
-- **sc3-plugins are missing:** the `crush`, `dist` and `piano` effects / synths do not load.
-- **Industrial loops do not sound industrial:** in the listening test, sound selection for the industrial case scored 2/5 for both models. A possible cause is the missing `dist` / `crush` effects (sc3-plugins), not proven.
-- **External knowledge is thin for most styles:** only acid, detroit, minimal and industrial techno have their own Wikipedia article; the other styles get the general techno summary (English only). The evaluation does not use `lookup_style_info` yet (its runs use search, docs and the guard only).
-- **Model availability depends on the API key:** with the course key GPT-4.1 mini, Claude Sonnet 5.5 and Gemini 2.5 Flash work (verified live 20.11.2026); GPT-4.1 is blocked by the provider guardrail (404 "Model blocked by guardrail"), and the app shows a clear error message instead of crashing. Gemini 2.5 Pro (first judge) returned 404 on 19.11. and was not retested. The evaluation checks every model first (preflight).
-- **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69).
-- **Follow-up comments changed more than asked** (on "Make the bass darker." both models changed the kick). Since Step 36 the modification policy enforces it in code; target detection uses English instrument words (German works where the word is the same: Bass, Kick, Hi-Hats), so a comment in another language may not be restricted.
-- **Modification policy, live test (20.11.2026):** on *"make the bass darker"* the kick and hi-hat stayed unchanged; the auto-restore put back an unrequested hi-hat change.
-- **Limitation of the policy:** it protects the *other* players, not unrequested changes inside the named player: *"make the hi-hat darker"* also changed the hi-hat rhythm.
-- **Unsupported genre check is a keyword list:** only clearly non-techno genres from a fixed list, only the first request of a loop session (before any loop exists), and the message is always English (not in the reply language). A genre not on the list (e.g. "cumbia") still gets a techno loop. It answers the evaluation's "polka" finding for requests like *"Make a polka loop"*; the evaluation prompt itself (*"polka-step techno loop"*) contains "techno", counts as techno inspired by polka and is not blocked. Not re-measured.
-- **Audio is not judged:** the evaluation sees code and text only; a listening test template is in [`docs/listening_test.md`](docs/listening_test.md).
-- **Preliminary benchmark:** 13 cases, 2 repeats, one judge from the same family as one of the models.
+### Findings from live tests
+
+- **The model ignores optional tools:** with the tool bound and a prompt rule, `gpt-4.1-mini` never called `lookup_style_info`; the graph now calls it itself ([Step 35](docs/decisions.md#step-35-deterministic-style-lookup)).
+- **Follow-up comments changed more than asked** in the evaluation ("Make the bass darker." also changed the kick). With the modification policy, the live test on 20.11.2026 kept kick and hi-hat and restored an unrequested hi-hat change ([Step 36](docs/decisions.md#step-36-chatgpt-critique--modification-policy)).
+- **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
+- **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
+- **A recording failed silently** (the record command never reached sclang); the start is now confirmed and every failure is shown and logged ([Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).
+- **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69, [evaluation report](docs/evaluation_report.md)).
+- **By ear, the models are equal** (mean 3.84 of 5), and prompt adherence by ear ranks them the other way round than the LLM judge; industrial sound selection scored 2/5 for both ([listening test](docs/listening_test.md#result)).
+
+### Limitations
+
+- **Not a sandbox.** The code guard is AST-based static validation with a blocklist; generated code that passes it runs in Renardo's Python runtime (see the threat model).
+- **sc3-plugins are missing:** `crush`, `dist` and `piano` do not load; a possible cause of the weak industrial sounds (not proven).
+- **External knowledge is thin:** only acid, detroit, minimal and industrial techno have their own Wikipedia article (English only); the evaluation runs without `lookup_style_info`.
+- **Modification policy:** target detection uses English instrument words (German only where the word is the same); it protects the *other* players, not unrequested changes inside the named one ("make the hi-hat darker" also changed the hi-hat rhythm).
+- **Unsupported genre check is a keyword list:** first request of a loop session only, message always in English; a genre not on the list still gets a techno loop, and "polka-step techno" counts as techno.
+- **Small evaluation:** 13 cases, 2 repeats, one judge from the same family as one model; the listening test has one listener (the author) and is only partly blind.
 - **Local login only:** no password reset, no login rate limit, accounts on one machine.
-- **Recording needs macOS** for `afconvert` (AIFF → WAV); without it the AIFF stays.
-- **Native Save dialog is macOS only** (`osascript`, "choose file name"): on other systems the takes are offered as browser downloads. The dialog opens on the machine that runs the app, so it only makes sense for the local app, not for a deployed one.
-- **Unsaved takes are lost:** a recording that is not saved is deleted with the next recording of the same browser session or when the app stops. If the app crashes, the temporary folder may stay in the system temp folder until the OS cleans it up.
-- **Renardo is an alpha** (1.0.0a22): Run `Renardo.start;` only once per SuperCollider session; if it ran twice, restart SuperCollider and the app.
-- **After restarting SuperCollider, also restart the app:** the Renardo runtime in the app loads its SynthDefs and its connection to sclang only once, when it starts.
-- **Silent recording failure (found in the live test 20.11.2026, fixed):** "Record arrangement" played the whole arrangement, but SuperCollider never ran the record command, and the app showed no error and logged nothing. The record command is a fire-and-forget UDP message to sclang, so "sent" did not mean "recording". Fixes: the start script now writes a confirmation file, and without it the app stops with a clear error within 5 s, before any music plays; Renardo's "No connection made to SuperCollider" (printed on stdout) counts as an error; every failure in the recording path is logged with its traceback in the terminal and shown in the UI; the result of a running recording survives a browser reload. Why sclang did not run the command in that test is not proven (likely sclang on another port than 57120 after the restart: check `NetAddr.langPort;`).
+- **macOS only for recording output:** `afconvert` (AIFF → WAV) and the native Save dialog (osascript); elsewhere the AIFF stays and takes are browser downloads. The dialog opens on the machine that runs the app, so it fits the local app only.
+- **Unsaved takes are lost** with the next recording or when the app stops; after a crash the temp folder may stay until the OS cleans it up.
+- **Renardo is an alpha** (1.0.0a22): `Renardo.start;` only once per SuperCollider session; after a SuperCollider restart, restart the app.
 
 ---
 
@@ -512,7 +555,7 @@ this supports keeping GPT-4.1 mini as the default. Details: [`docs/listening_tes
 - A tool for an external sample / sound API, so the library is not limited to Renardo's built-in sounds.
 - A real sandbox for generated code (separate process with restricted permissions) instead of a blocklist only.
 - Polish MP3 / M4A export (metadata, loudness) and recording on Linux / Windows.
-- A larger benchmark (25-30 cases by category), a second judge from another model family and the human listening test.
+- A larger benchmark (25-30 cases by category), a second judge from another model family, and a listening test with more listeners and the key in a separate file.
 - Retrieval evaluation: a labelled query set with Precision@K, a deterministic retrieval mode and a run without RAG as baseline.
 
 ---
@@ -521,9 +564,9 @@ this supports keeping GPT-4.1 mini as the default. Details: [`docs/listening_tes
 
 | File | Content |
 |---|---|
-| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-36: what, why, alternatives, learned |
-| [`docs/chatgpt_review.md`](docs/chatgpt_review.md) | ChatGPT's critique of the project and what I adopted (E1) |
-| [`docs/listening_test.md`](docs/listening_test.md) | Template for a human listening test of 10 loops from the evaluation |
+| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-39: what, why, alternatives, learned |
+| [`docs/chatgpt_review.md`](docs/chatgpt_review.md) | ChatGPT's critique of the project and what I adopted (E1); raw answer in [`chatgpt_review_raw.md`](docs/chatgpt_review_raw.md) |
+| [`docs/listening_test.md`](docs/listening_test.md) | Human listening test: 10 loops, ratings, result (20.11.2026) |
 | [`docs/evaluation_report.md`](docs/evaluation_report.md) | Generated evaluation report: method, results per model and case, findings, recommendation, limitations |
 
 ---
