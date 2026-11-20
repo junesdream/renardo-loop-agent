@@ -267,7 +267,8 @@ mode for evaluation and no comparison against a run without RAG.
 | `renardo_runner.py`, `playback.py`, `sc_server.py` | Renardo runtime subprocess, playing / stopping code, SuperCollider server check |
 | `rag/indexer.py`, `rag/search.py`, `sound_library.py` | Building the Chroma index, semantic search, style / instrument vocabulary |
 | `memory/` (`db.py`, `sessions.py`, `loops.py`, `recent.py`, `openings.py`, `taste.py`, `context.py`) | Checkpoints, session index, long-term store, taste profile, memory context |
-| `arrangement.py`, `autoplay.py`, `recording.py`, `export.py` | Plans and timing, auto-play, recording (AIFF → WAV → MP3), JSON / `.py` export |
+| `arrangement.py`, `autoplay.py`, `recording.py`, `export.py` | Plans and timing, auto-play, recording to a temporary folder (AIFF → WAV → MP3), JSON / `.py` export |
+| `save_dialog.py` | Native macOS "Save as" dialog (osascript) for recordings; browser download fallback |
 | `variation.py`, `language.py` | Variation directives per proposal, reply language detection |
 | `genres.py` | Unsupported genre check: genre keywords, fixed answer with the supported styles |
 | `modification.py` | Modification policy: targeted layers of a comment, unrequested changes, restore from the previous loop |
@@ -366,7 +367,8 @@ tested again. With another key the list can differ.
 3. Each section is built and previewed; accept it to move on. A failed section can be retried.
 
 **Record and export**
-- **⏺ Record loop (30 s)** records the playing loop; **⏺ Record arrangement** auto-plays the finished sections and records them. You get WAV + MP3 (M4A if `lameenc` is missing).
+- **⏺ Record loop (30 s)** records the playing loop; **⏺ Record arrangement** auto-plays the finished sections and records them. You get WAV + MP3 (M4A if `lameenc` is missing), with timestamped names (`hypnotic_arrangement_2026-11-20_1430.wav`, `loop_2026-11-20_1430.mp3`), so nothing is overwritten.
+- **Recordings are temporary until you click Save.** After a recording you get a player and **Save WAV…** / **Save MP3…**. Each button opens the native macOS "Save as" dialog (default `~/Downloads`, default name like `hypnotic_arrangement_2026-11-20_1839.wav`); you pick folder and file name, and the app copies the file there ("Saved to …"; Cancel saves nothing). Until then the take lives in a temporary folder: a new recording deletes the previous take, and the folder is removed when the app stops. Nothing is written to `outputs/recordings/`. Without macOS the buttons are browser downloads.
 - **Save** writes the loop to `outputs/`, **Download .py** downloads it; an arrangement exports as JSON and as a commented `.py` with the timing of each section.
 
 ---
@@ -476,7 +478,11 @@ follow-up case ("Make the bass darker.") still shows the old behaviour. Full rep
 - **Preliminary benchmark:** 13 cases, 2 repeats, one judge from the same family as one of the models.
 - **Local login only:** no password reset, no login rate limit, accounts on one machine.
 - **Recording needs macOS** for `afconvert` (AIFF → WAV); without it the AIFF stays.
-- **Renardo is an alpha** (1.0.0a22): run `Renardo.start;` only once per SuperCollider session.
+- **Native Save dialog is macOS only** (`osascript`, "choose file name"): on other systems the takes are offered as browser downloads. The dialog opens on the machine that runs the app, so it only makes sense for the local app, not for a deployed one.
+- **Unsaved takes are lost:** a recording that is not saved is deleted with the next recording of the same browser session or when the app stops. If the app crashes, the temporary folder may stay in the system temp folder until the OS cleans it up.
+- **Renardo is an alpha** (1.0.0a22): Run `Renardo.start;` only once per SuperCollider session; if it ran twice, restart SuperCollider and the app.
+- **After restarting SuperCollider, also restart the app:** the Renardo runtime in the app loads its SynthDefs and its connection to sclang only once, when it starts.
+- **Silent recording failure (found in the live test 20.11.2026, fixed):** "Record arrangement" played the whole arrangement, but SuperCollider never ran the record command, and the app showed no error and logged nothing. The record command is a fire-and-forget UDP message to sclang, so "sent" did not mean "recording". Fixes: the start script now writes a confirmation file, and without it the app stops with a clear error within 5 s, before any music plays; Renardo's "No connection made to SuperCollider" (printed on stdout) counts as an error; every failure in the recording path is logged with its traceback in the terminal and shown in the UI; the result of a running recording survives a browser reload. Why sclang did not run the command in that test is not proven (likely sclang on another port than 57120 after the restart: check `NetAddr.langPort;`).
 
 ---
 

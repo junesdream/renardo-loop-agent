@@ -15,6 +15,13 @@ if Renardo uses that one), with the path in the same file: no race, no change to
 package, nothing to set up. SuperCollider writes its default header format, AIFF (32-bit float),
 so the file is named .aiff and converted afterwards.
 
+Starting is confirmed: the start script writes a marker "<name>.aiff.started" right after
+server.record. Server.loadSynthDef is a UDP message to sclang, so "OK: sent." from the runner
+only means Python sent it; if sclang never runs the script (message lost, sclang on another port
+after a SuperCollider restart, Renardo.start missing), no marker appears and start_recording
+raises NOT_STARTED within START_TIMEOUT_S, before any music plays (live test 20.11.2026: without
+this check the arrangement played 3 minutes and nothing was recorded, silently).
+
 Stopping: Server.stopRecording only sends the close command (/b_close) to the server; scsynth
 writes the frame count into the AIFF header when it closes the file. Converting before that reads
 0 frames (a WAV with only its header). So the stop script runs in a Routine: stopRecording, then
@@ -23,8 +30,13 @@ server.sync (returns once the server has done the close), then it writes a marke
 stable file size, and only then converts; the WAV is checked for frames afterwards.
 
 The commands are app code sent straight to the runner (playback.send_app_code); the code guard
-keeps blocking Server, record and loadSynthDef for LLM code. Paths are only made here:
-outputs/recordings/, with the safe_files rules (clean names, no path traversal, never overwrite).
+keeps blocking Server, record and loadSynthDef for LLM code. Paths are only made here, with the
+safe_files rules (clean names, no path traversal, never overwrite).
+
+Nothing is stored permanently without a user action: takes go to a temporary folder (one per app
+process, removed at exit by atexit). The UI keeps the latest take per browser session (discard()
+deletes the older one when a new recording starts) and copies a file out only when the user picks
+a place in the Save dialog (save_dialog.py). outputs/recordings/ is never written or touched.
 
 Conversion (macOS afconvert, subprocess without a shell and with a timeout):
 AIFF -> WAV (16-bit PCM); MP3 from the WAV with lameenc; without lameenc an M4A (AAC) with
@@ -33,6 +45,7 @@ afconvert instead. Without afconvert (not macOS) the AIFF stays and the result s
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import shutil
@@ -43,16 +56,17 @@ import time
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from renardo_loop_agent import autoplay, playback, sc_server, tools
+from renardo_loop_agent import autoplay, playback, sc_server
 from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.safe_files import free_stem, inside, sanitize_name
 
 logger = logging.getLogger(__name__)
 
-RECORDINGS_SUBDIR = "recordings"  # Under the tracks folder (outputs/, git-ignored)
+TEMP_PREFIX = "renardo-loop-agent-recordings-"  # Temp folder of this app process
 SUFFIXES = (".aiff", ".wav", ".mp3", ".m4a")  # One recording's files share a free name
 TAIL_S = 2.0  # Reverb tail after the last section
 LOOP_SECONDS = 30.0
@@ -61,20 +75,36 @@ FILE_WAIT_S = 5.0  # sclang writes the file asynchronously
 STOP_TIMEOUT_S = 10.0  # Wait for the stop script's marker (stopRecording + server.sync done)
 POLL_S = 0.25
 MARKER_SUFFIX = ".done"  # take.aiff -> take.aiff.done
+STARTED_SUFFIX = ".started"  # take.aiff -> take.aiff.started (written by the start script)
+START_TIMEOUT_S = 5.0  # Wait for the start script's marker (sclang ran server.record)
 MP3_BITRATE = 192
+TIMESTAMP_FORMAT = "%Y-%m-%d_%H%M"  # hypnotic_arrangement_2026-11-20_1430
+
+RESTART_HINT = (
+    "Run Renardo.start; only once per SuperCollider session; if it ran twice, restart "
+    "SuperCollider and the app."
+)
 
 NOTHING_PLAYING = "Nothing is playing: start a loop first, then record it."
 NO_FILE = (
     "SuperCollider wrote no recording file. The recorder runs in sclang on Renardo's server: make "
     "sure Renardo.start; ran in this SuperCollider session, and look for 'Recording channels' or "
-    "an error in the SuperCollider post window."
+    f"an error in the SuperCollider post window. {RESTART_HINT}"
+)
+NOT_STARTED = (
+    "SuperCollider did not start the recording (no confirmation within "
+    f"{START_TIMEOUT_S:.0f} s): sclang never ran the record command. Look in the SuperCollider post "
+    "window for 'Loading SynthDef from ...': if it is missing, sclang does not get Renardo's messages "
+    "(NetAddr.langPort; must be 57120). After restarting SuperCollider, restart the app too. "
+    f"{RESTART_HINT}"
 )
 # sclang: Renardo's server (the default server if Renardo uses that one)
 RENARDO_SERVER_SC = "(Server.named[\\renardo] ?? Server.default)"
 SCRIPT_DIR_NAME = "renardo-loop-agent-sc"  # In the system temp folder; sclang reads the files
 NOT_FINISHED = (
     "SuperCollider did not finish writing the recording (no confirmation within "
-    f"{STOP_TIMEOUT_S:.0f} s after stopRecording). Look for an error in the SuperCollider post window."
+    f"{STOP_TIMEOUT_S:.0f} s after stopRecording). Look for an error in the SuperCollider post window. "
+    f"{RESTART_HINT}"
 )
 EMPTY_RECORDING = (
     "The recording is empty (0 audio frames): SuperCollider recorded nothing. Check that sound was "
@@ -98,10 +128,37 @@ class RecordingResult:
 
 # ---------------------------------------------------------------- paths
 
+_temp_dir: Path | None = None  # Created on first use; tests replace it
+
 
 def recordings_dir() -> Path:
-    """outputs/recordings (read at call time, so a changed tools.TRACKS_DIR is used)."""
-    return Path(tools.TRACKS_DIR) / RECORDINGS_SUBDIR
+    """The temporary recordings folder of this app process (created on first use, removed at
+    exit). Never outputs/: a take is kept only when the user saves it."""
+    global _temp_dir
+    if _temp_dir is None:
+        _temp_dir = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX))
+        atexit.register(cleanup_temp_dir)
+        logger.info("Temporary recordings folder: %s", _temp_dir)
+    return _temp_dir
+
+
+def cleanup_temp_dir() -> None:
+    """Delete the temporary recordings folder with every take that was not saved (atexit)."""
+    global _temp_dir
+    folder, _temp_dir = _temp_dir, None
+    if folder is not None:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _in_temp_dir(path: Path) -> bool:
+    """True if `path` lies inside the temporary recordings folder (the only place discard() and
+    cleanup delete files)."""
+    if _temp_dir is None:
+        return False
+    try:
+        return path.resolve().is_relative_to(_temp_dir.resolve())
+    except OSError:
+        return False
 
 
 def new_recording_path(name: str, directory: Path | None = None) -> Path:
@@ -115,6 +172,44 @@ def new_recording_path(name: str, directory: Path | None = None) -> Path:
 def marker_path(aiff_path: Path) -> Path:
     """The file the stop script writes once SuperCollider has closed the AIFF."""
     return aiff_path.with_name(aiff_path.name + MARKER_SUFFIX)
+
+
+def started_marker_path(aiff_path: Path) -> Path:
+    """The file the start script writes once sclang has run server.record."""
+    return aiff_path.with_name(aiff_path.name + STARTED_SUFFIX)
+
+
+def _now() -> datetime:
+    """Local time (tests replace it)."""
+    return datetime.now()
+
+
+def timestamped(name: str) -> str:
+    """<name>_YYYY-MM-DD_HHMM, so takes are never overwritten and sort by time."""
+    return f"{name}_{_now().strftime(TIMESTAMP_FORMAT)}"
+
+
+def discard(rec: Any) -> list[Path]:
+    """Delete the temp files of a finished recording (AIFF, WAV, MP3/M4A, markers); returns the
+    deleted paths. A running recording and files outside the temp folder are never touched."""
+    done = getattr(rec, "done", None)
+    if rec is None or (done is not None and not done.is_set()):
+        return []
+    path = Path(rec.path)
+    candidates = {path.with_suffix(suffix) for suffix in SUFFIXES}
+    candidates |= {marker_path(path), started_marker_path(path)}
+    result = getattr(rec, "result", None)
+    if result is not None:
+        candidates |= {Path(p) for p in result.files}
+    deleted: list[Path] = []
+    for candidate in sorted(candidates):
+        if candidate.is_file() and _in_temp_dir(candidate):
+            try:
+                candidate.unlink()
+                deleted.append(candidate)
+            except OSError:
+                logger.exception("Could not delete the temporary recording file %s", candidate)
+    return deleted
 
 
 # ---------------------------------------------------------------- Renardo commands
@@ -138,6 +233,8 @@ def start_script(path: Path) -> str:
         "// node: the record synth must run on this server, not on Server.default\n"
         f"server.record({target}, numChannels: 2, node: RootNode(server));\n"
         f'("renardo-loop-agent: recording to " ++ {target}).postln;\n'
+        "// Confirmation for the app: sclang ran this script\n"
+        f'File.use({sc_string(str(started_marker_path(path)))}, "w", {{ |file| file.write("started") }});\n'
     )
 
 
@@ -172,14 +269,43 @@ def run_script(code: str, send: Callable[[str, str | None], str] | None = None) 
     return (send or playback.send_app_code)(f"Server.loadSynthDef({str(script)!r})", None)
 
 
+def wait_for_started(
+    path: Path, timeout: float | None = None, sleep: Callable[[float], None] = time.sleep
+) -> bool:
+    """True once the start script wrote its marker for `path` (sclang ran server.record).
+    timeout None: START_TIMEOUT_S, read at call time."""
+    marker = started_marker_path(path)
+    deadline = time.monotonic() + (START_TIMEOUT_S if timeout is None else timeout)
+    while time.monotonic() < deadline:
+        if marker.exists():
+            return True
+        sleep(POLL_S)
+    return marker.exists()
+
+
 def start_recording(path: Path, send: Callable[[str, str | None], str] | None = None) -> None:
-    """Start recording Renardo's server to `path` (an app-made path, see above)."""
+    """Start recording Renardo's server to `path` (an app-made path, see above) and wait until
+    sclang confirms it. Raises RecordingError (logged) if it could not start."""
     if not sc_server.server_running():
+        logger.error("Recording not started: %s", sc_server.SERVER_NOT_RUNNING)
         raise RecordingError(sc_server.SERVER_NOT_RUNNING)
     marker_path(path).unlink(missing_ok=True)  # An old marker would end the wait at once
+    started_marker_path(path).unlink(missing_ok=True)
     result = run_script(start_script(path), send)
     if result.startswith("ERROR"):
+        logger.error("Recording not started, Renardo answered: %s", result)
         raise RecordingError(result)
+    try:
+        if not wait_for_started(path):
+            logger.error("Recording not started: no confirmation from sclang for %s", path)
+            # In case the message arrives late: a stop leaves no recorder running (best effort)
+            stop_result = stop_recording(path, send)
+            if stop_result.startswith("ERROR"):
+                logger.error("Stopping the unconfirmed recording failed: %s", stop_result)
+            raise RecordingError(NOT_STARTED)
+    finally:
+        started_marker_path(path).unlink(missing_ok=True)
+    logger.info("Recording started: %s", path)
 
 
 def stop_recording(path: Path, send: Callable[[str, str | None], str] | None = None) -> str:
@@ -271,10 +397,12 @@ def convert(aiff_path: Path) -> RecordingResult:
     try:
         _afconvert([afconvert, "-f", "WAVE", "-d", "LEI16", str(aiff_path), str(wav_path)])
     except (subprocess.SubprocessError, OSError) as exc:
+        logger.exception("Converting %s to WAV failed", aiff_path)
         result.files = [aiff_path]
         result.error = f"Converting to WAV failed: {exc}"
         return result
     if wav_frames(wav_path) == 0:  # Header only: no MP3, keep the AIFF for a look
+        logger.error("Recording %s is empty (0 audio frames)", aiff_path)
         wav_path.unlink(missing_ok=True)
         result.files = [aiff_path]
         result.error = EMPTY_RECORDING
@@ -290,6 +418,7 @@ def convert(aiff_path: Path) -> RecordingResult:
             _afconvert([afconvert, "-f", "m4af", "-d", "aac", str(wav_path), str(m4a_path)])
             result.files.append(m4a_path)
         except (subprocess.SubprocessError, OSError) as exc:
+            logger.exception("Converting %s to M4A failed", wav_path)
             result.warnings.append(f"Converting to M4A failed: {exc}")
     aiff_path.unlink(missing_ok=True)  # WAV holds the same audio
     return result
@@ -300,10 +429,12 @@ def finish(aiff_path: Path, cancelled: bool, send: Callable[[str, str | None], s
     cancelled recording keeps the part recorded so far."""
     stop_result = stop_recording(aiff_path, send)
     if stop_result.startswith("ERROR"):
+        logger.error("Stopping the recording %s failed: %s", aiff_path, stop_result)
         return RecordingResult(error=stop_result, cancelled=cancelled)
     try:
         wait_until_written(aiff_path)
     except RecordingError as exc:  # No conversion of a file that is not closed yet
+        logger.error("Recording %s failed: %s", aiff_path, exc)
         return RecordingResult(error=str(exc), cancelled=cancelled)
     result = convert(aiff_path)
     result.cancelled = cancelled
@@ -311,6 +442,25 @@ def finish(aiff_path: Path, cancelled: bool, send: Callable[[str, str | None], s
 
 
 # ---------------------------------------------------------------- recordings
+
+_latest: Recording | None = None  # The process's newest recording (one Renardo runtime)
+
+
+def latest() -> Recording | None:
+    """The newest recording of this process, running or done; a new browser session (reload)
+    picks it up, so its result is not lost with the old session state."""
+    return _latest
+
+
+def _remember(recording: Recording) -> None:
+    global _latest
+    _latest = recording
+
+
+def forget_latest() -> None:
+    """Forget the newest recording (tests)."""
+    global _latest
+    _latest = None
 
 
 class Recording:
@@ -333,9 +483,14 @@ class Recording:
         try:
             self.result = finish(self.path, cancelled)
         except Exception as exc:  # Background thread: report, never crash silently
-            logger.exception("Recording failed")
-            self.result = RecordingResult(error=f"{type(exc).__name__}: {exc}", cancelled=cancelled)
+            logger.exception("Recording %s failed", self.path)
+            self.result = RecordingResult(
+                error=f"Recording failed ({type(exc).__name__}: {exc}). Details are in the terminal.",
+                cancelled=cancelled,
+            )
         finally:
+            if self.result is not None and self.result.error is None:
+                logger.info("Recording done: %s", ", ".join(str(p) for p in self.result.files))
             self.done.set()
 
 
@@ -368,13 +523,15 @@ def record_arrangement(
     if player.running:
         raise RecordingError(autoplay.ALREADY_RUNNING)
     plan = state.get("plan") or {}
-    path = new_recording_path(name or f"{plan.get('style', 'arrangement')}_arrangement")
+    path = new_recording_path(name or timestamped(f"{plan.get('style') or 'arrangement'}_arrangement"))
     start_recording(path)
     recording = ArrangementRecording(path, player)
     error = player.start(cues, on_finish=recording._after_play)
     if error is not None:
+        logger.error("Recording stopped, auto-play could not start: %s", error)
         recording._complete(cancelled=True)  # Stops the recording again
         raise RecordingError(error)
+    _remember(recording)
     return recording
 
 
@@ -385,11 +542,14 @@ class LoopRecording(Recording):
         threading.Thread(target=self._record, args=(seconds,), daemon=True).start()
 
     def _record(self, seconds: float) -> None:
-        cancelled = self._cancel.wait(seconds)
-        self._complete(cancelled)
+        cancelled = False
+        try:
+            cancelled = self._cancel.wait(seconds)
+        finally:
+            self._complete(cancelled)  # Never leaves `done` unset
 
 
-def record_loop(seconds: float = LOOP_SECONDS, name: str = "loop") -> LoopRecording:
+def record_loop(seconds: float = LOOP_SECONDS, name: str | None = None) -> LoopRecording:
     """Record the loop that is playing for `seconds`; returns at once (see `done`)."""
     code = playback.last_played_code()
     if not code:
@@ -399,8 +559,9 @@ def record_loop(seconds: float = LOOP_SECONDS, name: str = "loop") -> LoopRecord
     check = check_code(code, kick_rule="free")
     if not check.ok:
         raise RecordingError(f"The playing code does not pass the code guard: {check.to_feedback()}")
-    path = new_recording_path(name)
+    path = new_recording_path(name or timestamped("loop"))
     start_recording(path)
     recording = LoopRecording(path)
+    _remember(recording)
     recording.run(seconds)
     return recording

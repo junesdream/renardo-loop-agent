@@ -33,6 +33,24 @@ from renardo_loop_agent.tools import sanitize_track_name
 from renardo_loop_agent.usage import BudgetExceededError
 
 logger = logging.getLogger(__name__)
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def configure_logging() -> None:
+    """The package's log messages (errors with tracebacks, recording start / done) go to the
+    terminal. Streamlit only configures its own logger, so without this a background-thread error
+    could pass without a trace. Idempotent (the script reruns); skipped if the root logger already
+    has handlers (e.g. pytest), so nothing is printed twice."""
+    package = logging.getLogger("renardo_loop_agent")
+    if package.handlers or logging.getLogger().handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    package.addHandler(handler)
+    package.setLevel(logging.INFO)
+
+
+configure_logging()
 
 FINISHED = {"done", "failed"}
 BUDGET_STATUS = "budget_exceeded"  # The session's cost limit stopped the agent; no auto new session

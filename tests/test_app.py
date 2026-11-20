@@ -1153,6 +1153,14 @@ class DoneRecording:
         pass
 
 
+@pytest.fixture(autouse=True)
+def native_save_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recording UI shows the native Save buttons (as on macOS), whatever the test machine is."""
+    from renardo_loop_agent import save_dialog
+
+    monkeypatch.setattr(save_dialog, "available", lambda *args, **kwargs: True)
+
+
 @pytest.fixture
 def idle_player(monkeypatch: pytest.MonkeyPatch) -> IdlePlayer:
     from renardo_loop_agent import autoplay
@@ -1199,8 +1207,8 @@ def test_record_arrangement_offers_downloads_and_audio(
     at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
     at.button(key="record_arrangement").click().run()
     assert not at.exception
-    labels = {d.proto.label for d in at.get("download_button")}
-    assert {"Download WAV", "Download MP3"} <= labels
+    assert {b.label for b in save_buttons(at)} == {"Save WAV…", "Save MP3…"}
+    assert recording_downloads(at) == []  # No browser downloads on macOS
     assert at.get("audio")
     assert any(w.value == "lameenc note" for w in at.warning)
 
@@ -1217,7 +1225,13 @@ def test_record_arrangement_error_is_shown(fake: FakeAgent, idle_player: IdlePla
     assert any("SuperCollider server is not running" in e.value for e in at.error)
 
 
-RECORDING_DOWNLOAD_KEY = "_recording_download_"  # ui_recording: f"{key_prefix}_download_{suffix}"
+RECORDING_DOWNLOAD_KEY = "_recording_download_"  # ui_recording fallback: f"{key_prefix}_download_{kind}"
+RECORDING_SAVE_KEY = "_recording_save_"  # ui_recording: f"{key_prefix}_save_{kind}"
+
+
+def save_buttons(at: AppTest) -> list[Any]:
+    """The "Save WAV…" / "Save MP3…" buttons of a finished recording."""
+    return [b for b in at.button if RECORDING_SAVE_KEY in (b.key or "")]
 
 
 def recording_downloads(at: AppTest) -> list[Any]:
@@ -1240,8 +1254,8 @@ def test_record_arrangement_error_hides_audio_and_downloads_of_the_previous_take
     at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
     at.button(key="record_arrangement").click().run()
     assert at.get("audio")  # The first take worked
-    # The filter finds the recording buttons, so the empty list below means they are gone
-    assert {d.proto.label for d in recording_downloads(at)} == {"Download WAV", "Download MP3"}
+    # The filter finds the Save buttons, so the empty list below means they are gone
+    assert {b.label for b in save_buttons(at)} == {"Save WAV…", "Save MP3…"}
 
     def refuse(values: Any) -> Any:
         raise recording.RecordingError("SuperCollider did not finish writing the recording")
@@ -1251,7 +1265,7 @@ def test_record_arrangement_error_hides_audio_and_downloads_of_the_previous_take
     assert not at.exception
     assert any("did not finish writing" in e.value for e in at.error)
     assert not at.get("audio")
-    assert recording_downloads(at) == []
+    assert save_buttons(at) == []
 
 
 def test_failed_recording_result_shows_only_the_error(
@@ -1271,7 +1285,167 @@ def test_failed_recording_result_shows_only_the_error(
     assert not at.exception
     assert any(e.value == recording.EMPTY_RECORDING for e in at.error)
     assert not at.get("audio")
-    assert recording_downloads(at) == []
+    assert save_buttons(at) == []
+
+
+def test_unexpected_recording_error_is_shown_and_logged(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Not a RecordingError (e.g. a bug): still a clear st.error and a traceback in the log."""
+    from renardo_loop_agent import recording
+
+    def broken(values: Any) -> Any:
+        raise RuntimeError("thread exploded")
+
+    monkeypatch.setattr(recording, "record_arrangement", broken)
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert not at.exception
+    assert any("RuntimeError: thread exploded" in e.value for e in at.error)
+    assert any(r.exc_info is not None and r.levelname == "ERROR" for r in caplog.records)
+
+
+def test_recording_thread_error_is_shown(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The background thread ended with an exception (Recording._complete's error result)."""
+    from renardo_loop_agent import recording
+
+    def failed(values: Any) -> DoneRecording:
+        rec = DoneRecording(tmp_path)
+        rec.result.error = "Recording failed (RuntimeError: boom). Details are in the terminal."
+        rec.result.files = []
+        return rec
+
+    monkeypatch.setattr(recording, "record_arrangement", failed)
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert any("RuntimeError: boom" in e.value for e in at.error)
+
+
+def test_finished_recording_without_result_is_not_silent(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import recording, ui_recording
+
+    def no_result(values: Any) -> DoneRecording:
+        rec = DoneRecording(tmp_path)
+        rec.result = None
+        return rec
+
+    monkeypatch.setattr(recording, "record_arrangement", no_result)
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert any(e.value == ui_recording.NO_RESULT for e in at.error)
+
+
+def test_new_browser_session_shows_the_latest_recording(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The result of a recording outlives the browser session that started it (reload)."""
+    from renardo_loop_agent import recording
+
+    monkeypatch.setattr(recording, "_latest", DoneRecording(tmp_path))
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    assert {b.label for b in save_buttons(at)} == {"Save WAV…", "Save MP3…"}
+
+
+def test_perform_area_has_no_recordings_list(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Earlier files in outputs/recordings are not listed (and never touched): nothing is offered
+    for download without a recording of this session."""
+    from renardo_loop_agent import tools
+
+    monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
+    folder = tmp_path / "outputs" / "recordings"
+    folder.mkdir(parents=True)
+    (folder / "old_take.wav").write_bytes(b"x" * 2048)
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    assert not any("Recordings" in m.value for m in at.markdown)
+    assert not any("old_take.wav" in c.value for c in at.caption)
+    assert save_buttons(at) == [] and recording_downloads(at) == []
+    assert (folder / "old_take.wav").read_bytes() == b"x" * 2048
+
+
+def recorded_app(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AppTest:
+    """A finished arrangement take whose files lie in the (test) temp recordings folder."""
+    from renardo_loop_agent import recording
+
+    monkeypatch.setattr(recording, "_temp_dir", tmp_path)
+    monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path / "take1"))
+    at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
+    at.button(key="record_arrangement").click().run()
+    assert not at.exception
+    return at
+
+
+def test_save_button_opens_the_dialog_and_reports_the_path(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import save_dialog
+
+    asked: list[Path] = []
+    monkeypatch.setattr(save_dialog, "save_as", lambda path: asked.append(path) or Path("/Users/me/Music/set.wav"))
+    at = recorded_app(fake, monkeypatch, tmp_path)
+    at.button(key="arrangement_recording_save_wav").click().run()
+    assert asked == [tmp_path / "take1" / "take.wav"]
+    assert any(s.value == "Saved to /Users/me/Music/set.wav" for s in at.success)
+
+
+def test_cancelled_save_shows_an_info(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import save_dialog, ui_recording
+
+    monkeypatch.setattr(save_dialog, "save_as", lambda path: None)
+    at = recorded_app(fake, monkeypatch, tmp_path)
+    at.button(key="arrangement_recording_save_mp3").click().run()
+    assert any(i.value == ui_recording.CANCELLED_TEXT for i in at.info)
+    # Only the save message must be missing; "Arrangement finished" is also a success box
+    assert not any("Saved to" in s.value for s in at.success)
+
+
+def test_failed_save_shows_an_error(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import save_dialog
+
+    def broken(path: Path) -> Path:
+        raise save_dialog.SaveDialogError("The Save dialog failed: -1700")
+
+    monkeypatch.setattr(save_dialog, "save_as", broken)
+    at = recorded_app(fake, monkeypatch, tmp_path)
+    at.button(key="arrangement_recording_save_wav").click().run()
+    assert any("Saving failed: The Save dialog failed: -1700" in e.value for e in at.error)
+
+
+def test_without_macos_the_files_are_offered_as_downloads(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import save_dialog, ui_recording
+
+    monkeypatch.setattr(save_dialog, "available", lambda *args, **kwargs: False)
+    at = recorded_app(fake, monkeypatch, tmp_path)
+    assert save_buttons(at) == []
+    assert {d.proto.label for d in recording_downloads(at)} == {"Download WAV", "Download MP3"}
+    assert any(c.value == ui_recording.FALLBACK_NOTE for c in at.caption)
+
+
+def test_new_recording_deletes_the_previous_temp_take(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from renardo_loop_agent import recording
+
+    at = recorded_app(fake, monkeypatch, tmp_path)
+    first = [tmp_path / "take1" / "take.wav", tmp_path / "take1" / "take.mp3"]
+    assert all(path.exists() for path in first)
+
+    monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path / "take2"))
+    at.button(key="record_arrangement").click().run()
+    assert not at.exception
+    assert not any(path.exists() for path in first)  # Only the latest take per session
+    assert (tmp_path / "take2" / "take.wav").exists()
 
 
 def test_loop_record_button_records_the_playing_loop(
@@ -1289,7 +1463,8 @@ def test_loop_record_button_records_the_playing_loop(
     at.button(key="record_loop").click().run()
     assert not at.exception
     assert seconds == [30.0]
-    assert {"Download WAV", "Download MP3"} <= {d.proto.label for d in at.get("download_button")}
+    assert {b.label for b in save_buttons(at)} == {"Save WAV…", "Save MP3…"}
+    assert recording_downloads(at) == []
 
 
 # ---------------------------------------------------------------- settings package: developer settings

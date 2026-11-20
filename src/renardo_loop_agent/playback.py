@@ -12,14 +12,24 @@ RLock: the helpers below take it again inside a locked sequence.
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from renardo_loop_agent.arrangement import stop_lines
 from renardo_loop_agent.code_guard import KickRule
 from renardo_loop_agent.tools import TOOL_REGISTRY, is_error, runner_provider
 
+logger = logging.getLogger(__name__)
+
 _lock = threading.RLock()
 _last_played = ""
+# Renardo prints this on stdout (not stderr) when a message to sclang / scsynth cannot be sent;
+# the runner only reads stderr as errors, so send_app_code checks stdout for it
+SC_NO_CONNECTION = "No connection made to SuperCollider"
+SC_NO_CONNECTION_ERROR = (
+    "ERROR: Renardo could not send to SuperCollider (no connection). Restart SuperCollider, run "
+    "Renardo.start; once, then restart the app."
+)
 
 
 def last_played_code() -> str:
@@ -67,9 +77,13 @@ def send_app_code(code: str, playing: str | None = None) -> str:
                 runner.start()
             result = runner.send(code)
         except (OSError, RuntimeError) as exc:
+            logger.exception("Sending app code to Renardo failed")
             return f"ERROR: {exc}"
         if not result.ok:
             return f"ERROR: Renardo reported an error:\n{result.stderr.strip()}"
+        if SC_NO_CONNECTION in (result.stdout or ""):
+            logger.error("Renardo has no connection to SuperCollider: %s", result.stdout.strip())
+            return SC_NO_CONNECTION_ERROR
         if playing is not None:
             set_last_played(playing)
         return "OK: sent."

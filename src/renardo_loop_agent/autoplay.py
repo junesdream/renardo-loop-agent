@@ -196,6 +196,8 @@ class AutoPlayer:
         return False
 
     def _run(self, cues: list[Cue], on_finish: Callable[[bool], None] | None) -> None:
+        """Send the cues; every exception is logged and becomes status.error, and on_finish runs
+        in every case (a recording waits for it)."""
         cancelled = False
         try:
             for cue in cues:
@@ -210,9 +212,16 @@ class AutoPlayer:
                     break
                 if cue.label != END_LABEL:
                     self._status.label = cue.label
+        except Exception as exc:  # Background thread: never die silently
+            logger.exception("Auto-play failed")
+            self._status.error = f"Auto-play failed ({type(exc).__name__}: {exc}). Details are in the terminal."
+            cancelled = True
         finally:
             if cancelled:
-                self._send(STOP_ALL, "")  # Leave nothing playing
+                try:
+                    self._send(STOP_ALL, "")  # Leave nothing playing
+                except Exception:
+                    logger.exception("Auto-play could not stop the players")
             self._status.cancelled = cancelled
             self._status.elapsed = max(0.0, self._clock() - self._start_time)
             self._status.running = False

@@ -595,3 +595,53 @@ All decisions made by me, 2026-11-10.
 - Provider guardrails are key-specific: verify model availability live (one small request, LangSmith trace), not from memory or from one failing model of the same provider.
 - A keyword list needs the opposite check too: a supported style or "techno" in the same request means the user wants techno with an influence, not another genre.
 - "groove" is a supported style: "a drum and bass groove" is not triggered, which is correct but easy to forget when writing test inputs.
+
+## Step 38: Silent recording failure and recordings list
+
+**What**
+- Live test 20.11.2026: after restarting SuperCollider (`Renardo.start;` once) and the app, "Record arrangement" played the whole arrangement (~3 min), but there was no "recording to ..." line in the SuperCollider post window, no file, no error in the UI and nothing in the terminal.
+- **Start confirmed by a marker file:** the start script writes `<name>.aiff.started` right after `server.record`. `start_recording` waits up to 5 s (`START_TIMEOUT_S`) for it; without it, it raises `NOT_STARTED` (clear text: sclang never ran the record command, check `Loading SynthDef from ...` and `NetAddr.langPort`, restart SuperCollider and the app) before any music plays, and sends a stop script in case the message arrives late.
+- **No silent failure:** `playback.send_app_code` treats Renardo's "No connection made to SuperCollider" (printed on stdout, which the runner does not read as an error) as an error. Every failure in the recording path is logged (`logger.error` / `logger.exception` with traceback): start, stop, missing or unfinished file, conversion, exceptions in the recording thread. The auto-play thread catches every exception (status error, `on_finish` always runs, so a recording never waits forever). The UI catches unexpected exceptions on the Record buttons and shows a finished recording without a result as an error. `app.py` sends the package's log messages to the terminal (Streamlit only configures its own logger). The process keeps its newest recording (`recording.latest()`), so a browser reload still shows its result.
+- **Timestamped names:** `<style>_arrangement_YYYY-MM-DD_HHMM` and `loop_YYYY-MM-DD_HHMM` (`.wav` / `.mp3`); two takes in the same minute get `_2` (`free_stem`), nothing is overwritten.
+- **Recordings list** in the Perform area: "Recordings (all sessions, latest 5, in <path>)": only finished `.wav` / `.mp3` / `.m4a` files, newest first, with name, time, size and a download button each (the file is read only on click). Hidden: `.aiff` (raw take), markers, empty files and the files of the recording that is still running or converting.
+- Tests: exception in the recording thread (error + logged traceback), unconfirmed start, auto-play exception, stdout connection error, timestamped names, recordings list (latest first, max 5, only finished files), UI errors and the list in the app.
+
+**Why**
+- The start command is `Server.loadSynthDef(<script>)`: a UDP message from the Renardo runtime to sclang. The runner answered "OK: sent." as soon as Python had sent it, so the app treated "sent" as "recording". When sclang did not run the script (why is not proven; likely sclang on another port than 57120 after the restart), the only report came 3 minutes later, as a result object without a log line, and only in `st.session_state`.
+- A recording is the end product of a session: losing it silently is worse than an error at the start.
+- Earlier takes must be findable even if one result was not shown (reload, session switch).
+
+**Alternative**
+- Ask sclang for an OSC reply (bidirectional OSC, like Renardo's `/foxdot/info`): a real answer, but it needs a second receiving socket next to Renardo's and a change in how the runtime is used; the marker file uses the same mechanism as the existing stop marker.
+- Check the AIFF size after a few seconds: the file can exist with only its header (88 bytes) when the record synth runs on the wrong server, so a growing size is a weaker signal and needs longer waits.
+- Show all files in `outputs/recordings/`: also raw AIFFs and half-converted files, which would offer broken downloads.
+
+**Learned**
+- A UDP message without an answer is no proof of success: every fire-and-forget command needs its own confirmation (here a marker file), or the failure only shows much later.
+- Background threads need a catch-all with logging, and the UI needs a visible state for "finished without a result"; otherwise an exception or a lost result looks like nothing happened.
+- Renardo reports some errors on stdout, not stderr: the runner's error check must know them.
+- After restarting SuperCollider, the app has to be restarted too: the Renardo runtime loads its SynthDefs and its sclang connection only once.
+
+## Step 39: Recordings are saved only on request
+
+**What**
+- Takes are written to a temporary folder (`tempfile.mkdtemp`, one per app process, prefix `renardo-loop-agent-recordings-`), no longer to `outputs/recordings/`. `atexit` removes the folder at shutdown. The UI keeps only the latest take per browser session: when a new recording starts, `recording.discard()` deletes the temp files of the previous one (AIFF, WAV, MP3/M4A, markers). It deletes only files inside the temp folder and never a running take; existing files in `outputs/recordings/` are never touched.
+- After a recording (arrangement and 30 s loop): `st.audio` player, a note that the take is temporary, and **Save WAV…** / **Save MP3…** (M4A if lameenc is missing). The browser download buttons and the Recordings list (Step 38) are gone.
+- New module `save_dialog.py`: `choose_save_path(default_name)` runs `osascript` "choose file name" (default location `path to downloads folder`, default name = the timestamped temp name) with `subprocess.run` (no shell, timeout 600 s) and returns the chosen `Path` with the correct extension (added if missing) or `None` on Cancel (AppleScript error -128). The default name is passed as argv, never put into the AppleScript source. `save_as(source)` copies with `shutil.copy2`; the UI shows "Saved to <path>", a short info on Cancel, an error otherwise (logged). The native dialog itself asks before it replaces a file.
+- Not macOS or no `osascript` (`save_dialog.available()`): the buttons fall back to `st.download_button` with a note.
+- Tests: save copies the file, Cancel saves nothing, extension added, osascript without shell and with timeout, errors and timeout raised, fallback outside macOS, takes in the temp folder and not in `outputs/`, atexit cleanup, the previous temp take deleted on a new recording, UI with Save buttons and without a Recordings list.
+
+**Why**
+- Nothing should be stored permanently without an explicit user action: before, every take stayed in `outputs/recordings/` (hundreds of MB after a few arrangements), and the Recordings list offered files of every session.
+- Musicians expect to choose where an export goes, like the export dialog of a DAW; a browser download always lands in the browser's download folder, with the browser's name rules.
+
+**Alternative**
+- Browser download (`st.download_button`): rejected, the user cannot choose the folder and the browser decides about renaming; it stays only as the fallback outside macOS.
+- A fixed outputs folder (as before): rejected, it stores everything without asking and the user still has to move the files.
+- A folder / name text field in the UI: no native file browser, error-prone paths, and a path typed into a web form is a path traversal risk.
+- tkinter `asksaveasfilename`: needs a Tk main loop in the Streamlit server thread, which is not safe on macOS; osascript runs in its own process.
+
+**Learned**
+- A native dialog from a web app only works because the app runs locally: the dialog opens on the server machine. For a deployed app the download would be the only option.
+- Temporary means a clear lifecycle: created per process, replaced per session, removed at exit, and every delete limited to that one folder, so a cleanup bug can never reach the user's saved files.
+- Values for AppleScript go in as argv, never into the script text, for the same reason as SQL parameters.

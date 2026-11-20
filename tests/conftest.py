@@ -16,7 +16,7 @@ import httpx
 import pytest
 from langsmith import utils as langsmith_utils
 
-from renardo_loop_agent import sc_server
+from renardo_loop_agent import recording, sc_server
 from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.db import DB_ENV_VAR
@@ -97,3 +97,11 @@ def no_wikipedia(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wikipedia, "TRANSPORT", httpx.MockTransport(_no_network))
     monkeypatch.setattr(wikipedia, "CACHE_DIR", tmp_path / "cache" / "wikipedia")
 
+
+@pytest.fixture(autouse=True)
+def no_latest_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """recording.latest() is process-wide: a recording of one test must not show up in the UI of
+    another (ui_recording.init_state starts with it). Temporary takes go to tmp_path, never to a
+    real temp folder with an atexit cleanup."""
+    recording.forget_latest()
+    monkeypatch.setattr(recording, "_temp_dir", tmp_path / "recordings-temp")

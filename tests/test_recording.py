@@ -31,9 +31,12 @@ STATE = {"mode": "arrange", "plan": PLAN, "section_codes": [S1], "section_index"
 
 @pytest.fixture
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """outputs/ in tmp_path; recordings go to outputs/recordings."""
+    """The process's temporary recordings folder, in tmp_path. outputs/ is in tmp_path too: a
+    recording must never write there."""
     monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
-    return tmp_path / "outputs" / "recordings"
+    temp = tmp_path / "recordings-temp"
+    monkeypatch.setattr(recording, "_temp_dir", temp)
+    return temp
 
 
 def write_wav(path: Path, frames: int = 100) -> None:
@@ -46,11 +49,12 @@ def write_wav(path: Path, frames: int = 100) -> None:
 
 class Renardo:
     """Fake send: records the commands and the sclang scripts they load; a start script creates
-    the AIFF and a stop script the marker, like sclang would."""
+    the AIFF and the started marker, a stop script the done marker, like sclang would."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.scripts: list[str] = []
+        self.confirm_start = True  # False: sclang never runs the start script (lost message)
 
     def __call__(self, code: str, playing: str | None = None) -> str:
         self.sent.append(code)
@@ -58,8 +62,10 @@ class Renardo:
             script = Path(code.removeprefix("Server.loadSynthDef(").rstrip(")").strip("'\""))
             text = script.read_text(encoding="utf-8")
             self.scripts.append(text)
-            if ".record(" in text:
-                Path(text.split('.record("')[1].split('", numChannels')[0]).write_bytes(b"FORM....AIFC")
+            if ".record(" in text and self.confirm_start:
+                aiff = Path(text.split('.record("')[1].split('", numChannels')[0])
+                aiff.write_bytes(b"FORM....AIFC")
+                recording.started_marker_path(aiff).write_text("started")  # sclang ran it
             if "stopRecording" in text:
                 Path(text.split('File.use("')[1].split('", "w"')[0]).write_text("done")
         return "OK: sent."
@@ -474,3 +480,211 @@ def test_record_arrangement_skips_invalid_sections(
     rec = recording.record_arrangement(state, player=player)
     assert rec.wait(5) is not None
     assert LOOP_CODE not in "\n".join(renardo.sent)
+
+
+# ---------------------------------------------------------------- no silent failure (live test 20.11.2026)
+
+
+def error_records(caplog: pytest.LogCaptureFixture) -> list[Any]:
+    return [r for r in caplog.records if r.levelname == "ERROR" and r.name.startswith("renardo_loop_agent")]
+
+
+def test_exception_in_recording_thread_is_reported_and_logged(
+    folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(path: Path, cancelled: bool) -> RecordingResult:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(recording, "finish", broken)
+    playback.set_last_played(S1)
+    try:
+        rec = recording.record_loop(0.01)
+        result = rec.wait(5)
+    finally:
+        playback.set_last_played("")
+    assert rec.done.is_set()
+    assert result is not None and result.error is not None
+    assert "RuntimeError: boom" in result.error
+    logged = [r for r in error_records(caplog) if r.exc_info is not None]
+    assert logged and "boom" in str(logged[0].exc_info[1])  # With traceback
+
+
+def test_unconfirmed_start_raises_at_once_and_is_logged(
+    folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """sclang never ran the start script (the live bug): no music, a clear error, a log line."""
+    monkeypatch.setattr(recording, "START_TIMEOUT_S", 0.05)
+    renardo.confirm_start = False
+    time = FakeTime()
+    player = AutoPlayer(clock=time.clock, server_check=lambda: True, sleep=time.sleep)
+    with pytest.raises(RecordingError) as raised:
+        recording.record_arrangement(STATE, player=player)
+    assert str(raised.value) == recording.NOT_STARTED
+    assert "did not start the recording" in recording.NOT_STARTED
+    assert recording.RESTART_HINT in recording.NOT_STARTED
+    assert S1 not in renardo.sent  # Auto-play never started
+    assert "stopRecording" in renardo.scripts[-1]  # Best-effort stop for a late message
+    assert error_records(caplog)
+    assert recording.latest() is None
+
+
+def test_start_script_confirms_with_a_marker(tmp_path: Path) -> None:
+    path = tmp_path / "take.aiff"
+    script = recording.start_script(path)
+    assert script.index(".record(") < script.index(f'File.use("{tmp_path / "take.aiff.started"}", "w"')
+    assert recording.started_marker_path(path) == tmp_path / "take.aiff.started"
+
+
+def test_confirmed_start_removes_the_started_marker(folder: Path, renardo: Renardo) -> None:
+    path = recording.new_recording_path("take")
+    recording.start_recording(path)
+    assert not recording.started_marker_path(path).exists()
+
+
+def test_failed_finish_is_logged(folder: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(playback, "send_app_code", lambda code, playing=None: "OK: sent.")
+    monkeypatch.setattr(recording, "wait_for_marker", lambda path, *args, **kwargs: False)
+    result = recording.finish(folder / "never.aiff", cancelled=False)
+    assert result.error == recording.NO_FILE
+    assert recording.RESTART_HINT in recording.NO_FILE
+    assert any("never.aiff" in r.getMessage() for r in error_records(caplog))
+
+
+def test_renardo_without_sclang_connection_is_an_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Renardo prints a failed send on stdout, which the runner does not count as an error."""
+    from renardo_loop_agent.renardo_runner import RunResult
+
+    class NoConnection:
+        is_running = True
+
+        def send(self, code: str) -> RunResult:
+            return RunResult(ok=True, stdout="Error: No connection made to SuperCollider server instance.", stderr="")
+
+    tools.set_runner(NoConnection())
+    try:
+        assert playback.send_app_code("Server.loadSynthDef('x.scd')") == playback.SC_NO_CONNECTION_ERROR
+    finally:
+        tools.set_runner(None)
+    assert error_records(caplog)
+
+
+def test_auto_play_exception_is_logged_and_finishes(caplog: pytest.LogCaptureFixture) -> None:
+    """A send that raises must not kill the thread silently: status.error, on_finish runs."""
+
+    def broken(code: str, playing: str | None = None) -> str:
+        raise ValueError("bad send")
+
+    finished: list[bool] = []
+    time = FakeTime()
+    player = AutoPlayer(send=broken, clock=time.clock, server_check=lambda: True, sleep=time.sleep)
+    assert player.start(autoplay.build_cues(STATE), on_finish=finished.append) is None
+    assert player.wait(5)
+    assert finished == [True]
+    status = player.status()
+    assert status.error is not None and "ValueError: bad send" in status.error
+    assert any(r.exc_info is not None for r in error_records(caplog))
+
+
+# ---------------------------------------------------------------- timestamped names
+
+
+def test_recordings_get_timestamped_names(folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
+    converted(monkeypatch)
+    monkeypatch.setattr(recording, "TAIL_S", 0)
+    monkeypatch.setattr(recording, "_now", lambda: datetime(2026, 11, 20, 14, 30))
+    time = FakeTime()
+    player = AutoPlayer(clock=time.clock, server_check=lambda: True, sleep=time.sleep)
+    arrangement = recording.record_arrangement(STATE, player=player)
+    assert arrangement.wait(5) is not None
+    assert arrangement.path.name == "hypnotic_arrangement_2026-11-20_1430.aiff"
+    assert recording.latest() is arrangement
+
+    playback.set_last_played(S1)
+    try:
+        first = recording.record_loop(0.01)
+        first.wait(5)
+        second = recording.record_loop(0.01)  # Same minute: never overwrites
+        second.wait(5)
+    finally:
+        playback.set_last_played("")
+    assert first.path.name == "loop_2026-11-20_1430.aiff"
+    assert second.path.name == "loop_2026-11-20_1430_2.aiff"
+    assert recording.latest() is second
+
+
+def test_arrangement_without_style_is_named_arrangement(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
+    monkeypatch.setattr(recording, "_now", lambda: datetime(2026, 1, 2, 3, 4))
+    assert recording.timestamped("arrangement_arrangement") == "arrangement_arrangement_2026-01-02_0304"
+    assert recording.timestamped("loop") == "loop_2026-01-02_0304"
+
+
+# ---------------------------------------------------------------- temporary folder
+
+
+def test_recordings_go_to_the_temp_folder_not_outputs(
+    folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    converted(monkeypatch)
+    playback.set_last_played(S1)
+    try:
+        rec = recording.record_loop(0.01)
+        rec.wait(5)
+    finally:
+        playback.set_last_played("")
+    assert rec.path.parent == folder.resolve()
+    assert not (tmp_path / "outputs").exists()  # Nothing stored without a Save
+
+
+def test_temp_folder_is_created_once_and_removed_at_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import atexit
+
+    registered: list[Any] = []
+    monkeypatch.setattr(recording, "_temp_dir", None)
+    monkeypatch.setattr(atexit, "register", registered.append)
+    monkeypatch.setattr(recording.tempfile, "mkdtemp", lambda prefix: str(tmp_path / f"{prefix}x"))
+    (tmp_path / f"{recording.TEMP_PREFIX}x").mkdir()
+
+    first = recording.recordings_dir()
+    assert recording.recordings_dir() == first  # One folder per process
+    assert registered == [recording.cleanup_temp_dir]
+    (first / "take.wav").write_bytes(b"x")
+    recording.cleanup_temp_dir()
+    assert not first.exists()
+
+
+def test_discard_deletes_the_temp_files_of_a_take(folder: Path) -> None:
+    folder.mkdir(parents=True)
+    rec = recording.Recording(folder / "take.aiff")
+    files = [folder / name for name in ("take.wav", "take.mp3", "take.aiff", "take.aiff.done")]
+    for path in files:
+        path.write_bytes(b"x")
+    rec.result = RecordingResult(files=[folder / "take.wav", folder / "take.mp3"])
+    rec.done.set()
+    other = folder / "other.wav"
+    other.write_bytes(b"x")
+
+    recording.discard(rec)
+    assert not any(path.exists() for path in files)
+    assert other.exists()  # Another take stays
+
+
+def test_discard_never_touches_a_running_take_or_outputs(folder: Path, tmp_path: Path) -> None:
+    folder.mkdir(parents=True)
+    running = recording.Recording(folder / "live.aiff")
+    (folder / "live.aiff").write_bytes(b"x")
+    assert recording.discard(running) == []
+    assert (folder / "live.aiff").exists()
+
+    outputs = tmp_path / "outputs" / "recordings"
+    outputs.mkdir(parents=True)
+    saved = outputs / "take.wav"
+    saved.write_bytes(b"keep")
+    old = recording.Recording(outputs / "take.aiff")
+    old.result = RecordingResult(files=[saved])
+    old.done.set()
+    assert recording.discard(old) == []
+    assert saved.read_bytes() == b"keep"

@@ -3,26 +3,46 @@
 The work runs in background threads (autoplay.player, recording.*); the page shows their progress
 with a fragment that reruns every second while something runs, then once more for the result.
 Errors (SuperCollider not running, afconvert or lameenc missing) are shown as st.error /
-st.warning, never as a traceback.
+st.warning, never as a traceback; unexpected exceptions are logged with their traceback too.
+No silent failure: a recording that ends without a result shows an error as well.
+
+Saving: a take lives in a temporary folder (recording.recordings_dir) until the user clicks
+"Save WAV…" / "Save MP3…", which opens the native macOS Save dialog (save_dialog.py) and copies
+the file to the chosen place. Only the latest take per browser session is kept; a new recording
+deletes the older temp files. Without macOS / osascript the buttons fall back to browser downloads.
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
-from renardo_loop_agent import autoplay, recording
+from renardo_loop_agent import autoplay, recording, save_dialog
 from renardo_loop_agent.export import clock
 
+logger = logging.getLogger(__name__)
+
 MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aiff": "audio/aiff"}
+NO_RESULT = "The recording ended without a result. Details are in the terminal."
+TEMPORARY_NOTE = "The recording is temporary: it is deleted with the next recording or when the app stops. Save it to keep it."
+FALLBACK_NOTE = (
+    "The native Save dialog needs macOS (osascript). Download the files in the browser instead; "
+    "they go to the browser's download folder."
+)
+CANCELLED_TEXT = "Not saved (cancelled)."
 
 
 def init_state() -> None:
     defaults: dict[str, Any] = {
-        "perf_recording": None,  # recording.Recording while it runs and after it is done
+        # recording.Recording while it runs and after it is done. A new browser session (reload,
+        # app tab reopened) starts with the process's newest recording, so its result stays visible.
+        "perf_recording": recording.latest(),
         "perf_error": None,  # Why auto-play / recording could not start
+        "perf_save_message": None,  # (kind, text) of the last Save: success / info / error
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -39,11 +59,101 @@ def busy() -> bool:
     return autoplay.player.running or _recording_running()
 
 
+def start_recording(start: Callable[[], recording.Recording]) -> None:
+    """Start a recording with `start`; every failure ends in perf_error (shown as st.error), an
+    unexpected one is logged with its traceback as well."""
+    # Only the latest take per browser session: the older temp files go now
+    old = st.session_state.get("perf_recording")
+    if old is not None:
+        try:
+            recording.discard(old)
+        except Exception:  # Cleaning up must never block a new recording
+            logger.exception("Could not delete the previous temporary recording")
+    st.session_state.perf_save_message = None
+    try:
+        st.session_state.perf_recording = start()
+        st.session_state.perf_error = None
+    except recording.RecordingError as exc:  # Already logged in recording.py
+        st.session_state.perf_recording = None  # No player/downloads of an older take
+        st.session_state.perf_error = str(exc)
+    except Exception as exc:
+        logger.exception("Recording could not start")
+        st.session_state.perf_recording = None
+        st.session_state.perf_error = (
+            f"The recording could not start ({type(exc).__name__}: {exc}). Details are in the terminal."
+        )
+
+
+def finished_view(rec: Any, key_prefix: str) -> None:
+    """The result of a finished recording; an error if there is none (never silent)."""
+    if rec.result is None:
+        logger.error("Recording %s finished without a result", getattr(rec, "path", "?"))
+        st.error(NO_RESULT)
+        return
+    result_view(rec.result, key_prefix)
+
+
+def _file_reader(path: Path) -> Callable[[], bytes]:
+    """Reads the file only when its download button is clicked (large WAVs)."""
+    return lambda: path.read_bytes()
+
+
+def _type_label(path: Path) -> str:
+    return path.suffix.lstrip(".").upper()
+
+
+def save_file(path: Path) -> None:
+    """Open the native Save dialog for `path` and remember the outcome for the page."""
+    try:
+        target = save_dialog.save_as(path)
+    except (save_dialog.SaveDialogError, OSError) as exc:  # Logged in save_dialog
+        st.session_state.perf_save_message = ("error", f"Saving failed: {exc}")
+        return
+    except Exception as exc:
+        logger.exception("Saving %s failed", path)
+        st.session_state.perf_save_message = (
+            "error",
+            f"Saving failed ({type(exc).__name__}: {exc}). Details are in the terminal.",
+        )
+        return
+    if target is None:
+        st.session_state.perf_save_message = ("info", CANCELLED_TEXT)
+    else:
+        st.session_state.perf_save_message = ("success", f"Saved to {target}")
+
+
+def save_buttons(files: list[Path], key_prefix: str) -> None:
+    """"Save WAV…" / "Save MP3…" (native dialog), or browser downloads without macOS."""
+    native = save_dialog.available()
+    if not native:
+        st.caption(FALLBACK_NOTE)
+    columns = st.columns(len(files))
+    for column, path in zip(columns, files, strict=True):
+        kind = _type_label(path)
+        key = f"{key_prefix}_save_{kind.lower()}"
+        if native:
+            if column.button(f"Save {kind}…", key=key, width="stretch"):
+                save_file(path)
+        else:
+            column.download_button(
+                f"Download {kind}",
+                data=_file_reader(path),
+                file_name=path.name,
+                mime=MIME.get(path.suffix, "application/octet-stream"),
+                key=f"{key_prefix}_download_{kind.lower()}",
+                width="stretch",
+            )
+    message = st.session_state.get("perf_save_message")
+    if message:
+        kind, text = message
+        {"success": st.success, "info": st.info}.get(kind, st.error)(text)
+
+
 def result_view(result: recording.RecordingResult | None, key_prefix: str) -> None:
-    """Downloads and a player for the files of a finished recording."""
+    """A player and the Save buttons for the files of a finished recording."""
     if result is None:
         return
-    if result.error:  # A failed recording: only the error, no player or downloads
+    if result.error:  # A failed recording: only the error, no player or Save buttons
         st.error(result.error)
         return
     for warning in result.warnings:
@@ -54,16 +164,8 @@ def result_view(result: recording.RecordingResult | None, key_prefix: str) -> No
     if not files:
         return
     st.audio(files[0].read_bytes(), format=MIME.get(files[0].suffix, "audio/wav"))
-    columns = st.columns(len(files))
-    for column, path in zip(columns, files, strict=True):
-        column.download_button(
-            f"Download {path.suffix.lstrip('.').upper()}",
-            data=path.read_bytes(),
-            file_name=path.name,
-            mime=MIME.get(path.suffix, "application/octet-stream"),
-            key=f"{key_prefix}_download_{path.suffix.lstrip('.')}",
-            width="stretch",
-        )
+    st.caption(TEMPORARY_NOTE)
+    save_buttons(files, key_prefix)
 
 
 def _progress() -> None:
@@ -115,12 +217,7 @@ def arrangement_controls(values: dict[str, Any]) -> None:
             st.session_state.playing = st.session_state.perf_error is None
             st.rerun()
         if columns[1].button("⏺ Record arrangement (WAV + MP3)", key="record_arrangement", disabled=running):
-            try:
-                st.session_state.perf_recording = recording.record_arrangement(values)
-                st.session_state.perf_error = None
-            except recording.RecordingError as exc:
-                st.session_state.perf_recording = None  # No player/downloads of an older take
-                st.session_state.perf_error = str(exc)
+            start_recording(lambda: recording.record_arrangement(values))
             st.rerun()
         if columns[2].button("■ Stop", key="perf_stop", disabled=not running):
             stop()
@@ -130,7 +227,7 @@ def arrangement_controls(values: dict[str, Any]) -> None:
         progress_panel()
         rec = st.session_state.perf_recording
         if rec is not None and rec.done.is_set():
-            result_view(rec.result, "arrangement_recording")
+            finished_view(rec, "arrangement_recording")
 
 
 def loop_controls() -> None:
@@ -146,12 +243,7 @@ def loop_controls() -> None:
         disabled=running or not st.session_state.get("playing"),
         help="Play a loop first",
     ):
-        try:
-            st.session_state.perf_recording = recording.record_loop(recording.LOOP_SECONDS)
-            st.session_state.perf_error = None
-        except recording.RecordingError as exc:
-            st.session_state.perf_recording = None  # No player/downloads of an older take
-            st.session_state.perf_error = str(exc)
+        start_recording(lambda: recording.record_loop(recording.LOOP_SECONDS))
         st.rerun()
     if running and columns[1].button("■ Stop recording", key="record_loop_stop"):
         rec.cancel()
@@ -162,7 +254,7 @@ def loop_controls() -> None:
         st.session_state.perf_was_busy = True
         st.fragment(run_every=1)(_loop_progress)()
     elif rec is not None and rec.done.is_set():
-        result_view(rec.result, "loop_recording")
+        finished_view(rec, "loop_recording")
 
 
 def _loop_progress() -> None:
