@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from renardo_loop_agent.language import (
+from renardo_loop_agent.agent.language import (
     COMMENT_MIN_WORDS,
     LANGUAGE_NAMES,
     detect_language,

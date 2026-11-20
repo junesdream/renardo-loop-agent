@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import save_dialog
-from renardo_loop_agent.save_dialog import SaveDialogError
+from renardo_loop_agent.ui import save_dialog
+from renardo_loop_agent.ui.save_dialog import SaveDialogError
 
 
 def osascript(path: str = "/usr/bin/osascript") -> Any:

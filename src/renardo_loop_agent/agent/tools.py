@@ -18,31 +18,35 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from renardo_loop_agent import sc_server
-from renardo_loop_agent.code_guard import KickRule, check_code
 from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
+from renardo_loop_agent.music import sc_server
+from renardo_loop_agent.music.renardo_runner import (
+    HARMLESS_STDERR,
+    RenardoRunner,
+    RunResult,
+)
 from renardo_loop_agent.rag import search as rag_search
 from renardo_loop_agent.rag.search import RAGIndexError, SoundHit
-from renardo_loop_agent.renardo_runner import HARMLESS_STDERR, RenardoRunner, RunResult
-from renardo_loop_agent.safe_files import (
-    DEFAULT_NAME,
-    free_stem,
-    inside,
-    sanitize_name,
-    write_new,
-)
-from renardo_loop_agent.sound_library import (
+from renardo_loop_agent.rag.sound_library import (
     STYLES,
     Instrument,
     Style,
     normalize_instrument,
     normalize_style,
 )
+from renardo_loop_agent.security.code_guard import KickRule, check_code
+from renardo_loop_agent.security.safe_files import (
+    DEFAULT_NAME,
+    free_stem,
+    inside,
+    sanitize_name,
+    write_new,
+)
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TRACKS_DIR = PROJECT_ROOT / "outputs"  # Created on first save; git-ignored
 
 DEFAULT_TRACK_NAME = DEFAULT_NAME

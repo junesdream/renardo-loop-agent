@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from renardo_loop_agent import auth
+from renardo_loop_agent.core import auth
 
 PASSWORDS_DIFFER = "The passwords do not match."
 LOGIN_FAILED = "Unknown user name or wrong password."

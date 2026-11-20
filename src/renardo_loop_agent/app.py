@@ -2,7 +2,7 @@
 
 Run with: uv run streamlit run src/renardo_loop_agent/app.py
 
-All agent logic goes through renardo_loop_agent.session. It is imported as a module
+All agent logic goes through renardo_loop_agent.agent.session. It is imported as a module
 (`agent.create_session(...)`) so tests can monkeypatch the functions.
 """
 
@@ -17,20 +17,18 @@ import renardo_loop_agent  # noqa: F401  # isort: skip
 import streamlit as st
 from langgraph.errors import GraphRecursionError
 
-from renardo_loop_agent import session as agent
-from renardo_loop_agent import (
-    ui_arrangement,
-    ui_dev,
-    ui_help,
-    ui_login,
-    ui_rating,
-    ui_recording,
-    ui_usage,
-)
-from renardo_loop_agent.llm import LLMConfigError, provider_error_message
-from renardo_loop_agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
-from renardo_loop_agent.tools import sanitize_track_name
-from renardo_loop_agent.usage import BudgetExceededError
+from renardo_loop_agent.agent import session as agent
+from renardo_loop_agent.agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
+from renardo_loop_agent.agent.tools import sanitize_track_name
+from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
+from renardo_loop_agent.core.usage import BudgetExceededError
+from renardo_loop_agent.ui import arrangement as ui_arrangement
+from renardo_loop_agent.ui import dev as ui_dev
+from renardo_loop_agent.ui import help as ui_help
+from renardo_loop_agent.ui import login as ui_login
+from renardo_loop_agent.ui import rating as ui_rating
+from renardo_loop_agent.ui import recording as ui_recording
+from renardo_loop_agent.ui import usage as ui_usage
 
 logger = logging.getLogger(__name__)
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"

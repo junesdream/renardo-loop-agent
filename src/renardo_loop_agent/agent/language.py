@@ -7,7 +7,7 @@ import threading
 
 from lingua import Language, LanguageDetector, LanguageDetectorBuilder
 
-from renardo_loop_agent import prompts
+from renardo_loop_agent.agent import prompts
 
 logger = logging.getLogger(__name__)
 

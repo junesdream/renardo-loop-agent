@@ -6,8 +6,8 @@ from typing import Any
 
 import streamlit as st
 
-from renardo_loop_agent import session as agent
-from renardo_loop_agent import settings
+from renardo_loop_agent.agent import session as agent
+from renardo_loop_agent.core import settings
 
 
 def usage_text(info: dict[str, Any]) -> tuple[str, str]:

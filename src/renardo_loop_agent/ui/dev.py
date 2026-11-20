@@ -19,7 +19,8 @@ from typing import Any
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
-from renardo_loop_agent import llm, observability, prompts, settings, tools
+from renardo_loop_agent.agent import prompts, tools
+from renardo_loop_agent.core import llm, observability, settings
 
 TOOL_HELP = {
     "search_sounds": "RAG search in the sound library",

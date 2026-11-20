@@ -19,7 +19,7 @@ from typing import Any
 
 from renardo_loop_agent.memory import db
 from renardo_loop_agent.memory.recent import normalize_code
-from renardo_loop_agent.sound_library import STYLE_ALIASES, STYLES
+from renardo_loop_agent.rag.sound_library import STYLE_ALIASES, STYLES
 
 KIND = "openings"
 NAMESPACE = db.user_namespace(db.DEFAULT_USER, KIND)  # The default user's (data from before login)

@@ -25,18 +25,9 @@ from langchain_core.messages import (
 )
 from langgraph.types import Command
 
-from renardo_loop_agent import (
-    llm,
-    observability,
-    playback,
-    prompts,
-    settings,
-    variation,
-)
-from renardo_loop_agent import tools as tools_module
-from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
-from renardo_loop_agent.code_guard import KickRule
-from renardo_loop_agent.graph import (
+from renardo_loop_agent.agent import prompts, variation
+from renardo_loop_agent.agent import tools as tools_module
+from renardo_loop_agent.agent.graph import (
     ARRANGEMENT_DONE,
     AWAITING_PLAN,
     DECISIONS,
@@ -53,17 +44,25 @@ from renardo_loop_agent.graph import (
     section_comments_of,
     validate_plan,
 )
+from renardo_loop_agent.agent.prompts import ExplanationLevel, Tone
+from renardo_loop_agent.agent.tools import (
+    TOOL_REGISTRY,
+    default_tool_names,
+    runner_provider,
+)
+from renardo_loop_agent.agent.tools import is_code_error as _is_code_error
+from renardo_loop_agent.agent.tools import is_error as _is_error
+from renardo_loop_agent.core import llm, observability, settings
+from renardo_loop_agent.core.usage import UsageTracker
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import db as memory_db
 from renardo_loop_agent.memory import sessions as session_index
 from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
-from renardo_loop_agent.prompts import ExplanationLevel, Tone
-from renardo_loop_agent.tools import TOOL_REGISTRY, default_tool_names, runner_provider
-from renardo_loop_agent.tools import is_code_error as _is_code_error
-from renardo_loop_agent.tools import is_error as _is_error
-from renardo_loop_agent.usage import UsageTracker
+from renardo_loop_agent.music import playback
+from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
+from renardo_loop_agent.security.code_guard import KickRule
 
 RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
 ARGS_CHARS = 120

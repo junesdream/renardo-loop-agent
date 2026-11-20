@@ -1,7 +1,7 @@
 """Interactive CLI to listen to and rate snippets from the sound library.
 
 Usage:
-    uv run python -m renardo_loop_agent.audition [--style hypnotic] [--seconds 10]
+    uv run python -m renardo_loop_agent.devtools.audition [--style hypnotic] [--seconds 10]
 
 Without --seconds a snippet plays until you answer (rate, drop, replay or quit); with
 --seconds N it stops after N seconds (full_loop: 2 * N) and then waits for your answer.
@@ -16,8 +16,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from renardo_loop_agent.renardo_runner import RenardoRunner
-from renardo_loop_agent.sound_library import STYLES, SoundSnippet, load_library
+from renardo_loop_agent.music.renardo_runner import RenardoRunner
+from renardo_loop_agent.rag.sound_library import STYLES, SoundSnippet, load_library
 
 logger = logging.getLogger(__name__)
 

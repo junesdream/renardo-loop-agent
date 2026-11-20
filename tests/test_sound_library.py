@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent.sound_library import (
+from renardo_loop_agent.rag.sound_library import (
     INSTRUMENTS,
     STYLES,
     SoundSnippet,

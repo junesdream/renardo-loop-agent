@@ -26,8 +26,8 @@ from chromadb.errors import NotFoundError
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.store.base import Item
 
-from renardo_loop_agent import llm, prompts
-from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.agent import prompts
+from renardo_loop_agent.core import llm
 from renardo_loop_agent.memory import db
 from renardo_loop_agent.rag.indexer import (
     COLLECTION_METADATA,
@@ -43,7 +43,8 @@ from renardo_loop_agent.rag.search import (
     assign_default_user,
     user_loops_where,
 )
-from renardo_loop_agent.sound_library import normalize_style
+from renardo_loop_agent.rag.sound_library import normalize_style
+from renardo_loop_agent.security.code_guard import check_code
 
 logger = logging.getLogger(__name__)
 

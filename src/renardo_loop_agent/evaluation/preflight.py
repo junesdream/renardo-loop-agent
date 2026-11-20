@@ -14,8 +14,8 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 
-from renardo_loop_agent import llm
-from renardo_loop_agent.usage import UsageTracker
+from renardo_loop_agent.core import llm
+from renardo_loop_agent.core.usage import UsageTracker
 
 PING = "Reply with the single word OK."
 PING_MAX_TOKENS = 16

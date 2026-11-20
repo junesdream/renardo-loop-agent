@@ -10,7 +10,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.security.code_guard import check_code
 
 logger = logging.getLogger(__name__)
 

@@ -16,15 +16,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from renardo_loop_agent.code_guard import (
+from renardo_loop_agent.rag.sound_library import STYLES, Instrument, Style
+from renardo_loop_agent.security.code_guard import (
     PLAYER_NAME_RE,
     KickRule,
     kick_line,
     player_synth,
 )
-from renardo_loop_agent.sound_library import STYLES, Instrument, Style
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TEMPLATES_PATH = PROJECT_ROOT / "data" / "arrangement_templates.json"
 
 SectionName = Literal["intro", "build", "main", "breakdown", "outro"]

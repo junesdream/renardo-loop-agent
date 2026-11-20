@@ -60,9 +60,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from renardo_loop_agent import autoplay, playback, sc_server
-from renardo_loop_agent.code_guard import check_code
-from renardo_loop_agent.safe_files import free_stem, inside, sanitize_name
+from renardo_loop_agent.music import autoplay, playback, sc_server
+from renardo_loop_agent.security.code_guard import check_code
+from renardo_loop_agent.security.safe_files import free_stem, inside, sanitize_name
 
 logger = logging.getLogger(__name__)
 

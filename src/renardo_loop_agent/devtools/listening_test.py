@@ -1,7 +1,7 @@
 """Play the loops of docs/listening_test.md one after another, for the human listening test.
 
 Usage:
-    uv run python -m renardo_loop_agent.listening_test [--seconds 40] [--start L01]
+    uv run python -m renardo_loop_agent.devtools.listening_test [--seconds 40] [--start L01]
 
 Every "### Lxx · <case>" heading with its prompt and python code block is one loop. Per loop:
 Clock.clear(), Clock.bpm = 130 if the loop does not set the tempo itself, the code guard
@@ -25,13 +25,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from renardo_loop_agent import sc_server
-from renardo_loop_agent.code_guard import check_code
-from renardo_loop_agent.renardo_runner import RenardoRunner
+from renardo_loop_agent.music import sc_server
+from renardo_loop_agent.music.renardo_runner import RenardoRunner
+from renardo_loop_agent.security.code_guard import check_code
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_FILE = Path(__file__).resolve().parents[2] / "docs" / "listening_test.md"
+DEFAULT_FILE = Path(__file__).resolve().parents[3] / "docs" / "listening_test.md"
 DEFAULT_SECONDS = 40.0
 DEFAULT_BPM = 130
 STOP_CODE = "Clock.clear()"

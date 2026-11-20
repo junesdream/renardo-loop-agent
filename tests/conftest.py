@@ -16,10 +16,10 @@ import httpx
 import pytest
 from langsmith import utils as langsmith_utils
 
-from renardo_loop_agent import recording, sc_server
 from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.db import DB_ENV_VAR
+from renardo_loop_agent.music import recording, sc_server
 
 
 def fake_embed(texts: list[str]) -> list[list[float]]:

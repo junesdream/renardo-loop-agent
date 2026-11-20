@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from renardo_loop_agent import arrangement
-from renardo_loop_agent.arrangement import (
+from renardo_loop_agent.music import arrangement
+from renardo_loop_agent.music.arrangement import (
     ArrangementPlan,
     Section,
     bars_for_minutes,
@@ -20,7 +20,7 @@ from renardo_loop_agent.arrangement import (
     stop_lines,
     template_plan,
 )
-from renardo_loop_agent.sound_library import STYLES
+from renardo_loop_agent.rag.sound_library import STYLES
 
 DRUMS = ["kick", "hihat"]
 

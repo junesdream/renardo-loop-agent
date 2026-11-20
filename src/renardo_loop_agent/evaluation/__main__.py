@@ -17,10 +17,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import renardo_loop_agent  # noqa: F401  # Loads .env first (API key, JUDGE_MODEL, EVAL_MAX_COST_USD)
-from renardo_loop_agent import llm, settings
+from renardo_loop_agent.core import llm, settings
+from renardo_loop_agent.core.llm import LLMConfigError
 from renardo_loop_agent.evaluation import preflight, report, runner
 from renardo_loop_agent.evaluation.cases import DEFAULT_CASES_PATH, load_cases
-from renardo_loop_agent.llm import LLMConfigError
 
 PREFLIGHT_FAILED = 2  # Exit code: a model is blocked / not found, nothing was run
 SMOKE_CASES = 2

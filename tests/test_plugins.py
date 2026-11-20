@@ -13,8 +13,9 @@ from langchain_core.outputs import ChatResult
 from langchain_core.tools import StructuredTool
 from langgraph.types import Command
 
-from renardo_loop_agent import plugins, tools
-from renardo_loop_agent.graph import build_graph, initial_state
+from renardo_loop_agent import plugins
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.graph import build_graph, initial_state
 from renardo_loop_agent.plugins import PluginSpec, load_plugins
 from renardo_loop_agent.plugins.scale_notes import direct_answer, scale_notes_tool
 
@@ -120,7 +121,7 @@ def test_two_plugins_with_the_same_name_keep_the_first(caplog: pytest.LogCapture
 
 def test_loader_never_imports_from_outside_the_package(caplog: pytest.LogCaptureFixture) -> None:
     imported: list[str] = []
-    loaded = load_plugins(modules=["os", "evil.plugin", "renardo_loop_agent.tools"], import_module=imported.append)
+    loaded = load_plugins(modules=["os", "evil.plugin", "renardo_loop_agent.agent.tools"], import_module=imported.append)
     assert loaded == [] and imported == []
     assert len(errors(caplog)) == 3
 
@@ -160,7 +161,7 @@ def test_app_only_plugin_is_never_offered_to_the_llm(monkeypatch: pytest.MonkeyP
 
 
 def test_plugin_off_by_default_is_not_in_the_default_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import ui_dev
+    from renardo_loop_agent.ui import dev as ui_dev
 
     off = spec("off_helper", default_enabled=False)
     monkeypatch.setitem(tools.PLUGINS, "off_helper", off)
@@ -172,7 +173,8 @@ def test_plugin_off_by_default_is_not_in_the_default_tools(monkeypatch: pytest.M
 
 
 def test_default_settings_include_default_enabled_plugins() -> None:
-    from renardo_loop_agent import settings, ui_dev
+    from renardo_loop_agent.core import settings
+    from renardo_loop_agent.ui import dev as ui_dev
 
     assert ui_dev.default_settings()["tools"] == (*settings.TOOL_SWITCHES, "scale_notes")
 

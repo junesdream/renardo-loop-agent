@@ -11,10 +11,10 @@ from typing import Any
 
 import streamlit as st
 
-from renardo_loop_agent import prompts
-from renardo_loop_agent import session as agent
-from renardo_loop_agent.llm import LLMConfigError, provider_error_message
-from renardo_loop_agent.usage import BudgetExceededError
+from renardo_loop_agent.agent import prompts
+from renardo_loop_agent.agent import session as agent
+from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
+from renardo_loop_agent.core.usage import BudgetExceededError
 
 logger = logging.getLogger(__name__)
 

@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import random
 
-from renardo_loop_agent import prompts
-from renardo_loop_agent.code_guard import KickRule
+from renardo_loop_agent.agent import prompts
+from renardo_loop_agent.security.code_guard import KickRule
 
 # All styles in scope are four-on-the-floor techno: the kick is the backbone of the style.
 # RHYTHM directives never touch the kick; SOUND and EFFECT directives may, but keep it steady.

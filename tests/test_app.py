@@ -9,12 +9,12 @@ from typing import Any
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from renardo_loop_agent import session as session_mod
-from renardo_loop_agent.arrangement import load_templates
-from renardo_loop_agent.llm import LLMConfigError
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent.session import Event, RestoredSession
+from renardo_loop_agent.core.llm import LLMConfigError
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
-from renardo_loop_agent.session import Event, RestoredSession
+from renardo_loop_agent.music.arrangement import load_templates
 
 APP = str(Path(__file__).resolve().parents[1] / "src" / "renardo_loop_agent" / "app.py")
 TIMEOUT = 30  # The first run imports langgraph & co.
@@ -32,7 +32,7 @@ FEEDBACK = {"type": "feedback"}
 
 
 class FakeAgent:
-    """Stands in for the functions of renardo_loop_agent.session that touch the graph."""
+    """Stands in for the functions of renardo_loop_agent.agent.session that touch the graph."""
 
     def __init__(self) -> None:
         self.created: list[dict[str, Any]] = []
@@ -1143,7 +1143,7 @@ class IdlePlayer:
         self.cancelled += 1
 
     def status(self) -> Any:
-        from renardo_loop_agent.autoplay import Status
+        from renardo_loop_agent.music.autoplay import Status
 
         return Status()
 
@@ -1154,7 +1154,7 @@ class DoneRecording:
     def __init__(self, folder: Path, warnings: list[str] | None = None) -> None:
         import threading
 
-        from renardo_loop_agent.recording import RecordingResult
+        from renardo_loop_agent.music.recording import RecordingResult
 
         folder.mkdir(parents=True, exist_ok=True)
         wav, mp3 = folder / "take.wav", folder / "take.mp3"
@@ -1172,14 +1172,14 @@ class DoneRecording:
 @pytest.fixture(autouse=True)
 def native_save_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
     """The recording UI shows the native Save buttons (as on macOS), whatever the test machine is."""
-    from renardo_loop_agent import save_dialog
+    from renardo_loop_agent.ui import save_dialog
 
     monkeypatch.setattr(save_dialog, "available", lambda *args, **kwargs: True)
 
 
 @pytest.fixture
 def idle_player(monkeypatch: pytest.MonkeyPatch) -> IdlePlayer:
-    from renardo_loop_agent import autoplay
+    from renardo_loop_agent.music import autoplay
 
     player = IdlePlayer()
     monkeypatch.setattr(autoplay, "player", player)
@@ -1206,7 +1206,7 @@ def test_auto_play_button_starts_the_player(fake: FakeAgent, idle_player: IdlePl
 
 
 def test_auto_play_error_is_shown(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import autoplay
+    from renardo_loop_agent.music import autoplay
 
     monkeypatch.setattr(autoplay, "player", IdlePlayer(error="SuperCollider server is not running – run Renardo.start;"))
     at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
@@ -1217,7 +1217,7 @@ def test_auto_play_error_is_shown(fake: FakeAgent, monkeypatch: pytest.MonkeyPat
 def test_record_arrangement_offers_downloads_and_audio(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path, ["lameenc note"]))
     at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
@@ -1230,7 +1230,7 @@ def test_record_arrangement_offers_downloads_and_audio(
 
 
 def test_record_arrangement_error_is_shown(fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     def refuse(values: Any) -> Any:
         raise recording.RecordingError("SuperCollider server is not running")
@@ -1264,7 +1264,7 @@ def test_record_arrangement_error_hides_audio_and_downloads_of_the_previous_take
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A RecordingError on the next take: only st.error, no player or downloads of the old take."""
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path))
     at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
@@ -1288,7 +1288,7 @@ def test_failed_recording_result_shows_only_the_error(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A recording that ends with an error (e.g. empty AIFF kept on disk): no player, no downloads."""
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     def failed(values: Any) -> DoneRecording:
         rec = DoneRecording(tmp_path)
@@ -1308,7 +1308,7 @@ def test_unexpected_recording_error_is_shown_and_logged(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Not a RecordingError (e.g. a bug): still a clear st.error and a traceback in the log."""
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     def broken(values: Any) -> Any:
         raise RuntimeError("thread exploded")
@@ -1325,7 +1325,7 @@ def test_recording_thread_error_is_shown(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The background thread ended with an exception (Recording._complete's error result)."""
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     def failed(values: Any) -> DoneRecording:
         rec = DoneRecording(tmp_path)
@@ -1342,7 +1342,8 @@ def test_recording_thread_error_is_shown(
 def test_finished_recording_without_result_is_not_silent(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import recording, ui_recording
+    from renardo_loop_agent.music import recording
+    from renardo_loop_agent.ui import recording as ui_recording
 
     def no_result(values: Any) -> DoneRecording:
         rec = DoneRecording(tmp_path)
@@ -1359,7 +1360,7 @@ def test_new_browser_session_shows_the_latest_recording(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The result of a recording outlives the browser session that started it (reload)."""
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     monkeypatch.setattr(recording, "_latest", DoneRecording(tmp_path))
     at = at_section(fake, None, arrangement_values(3, [SECTION_ONE, SECTION_TWO, SECTION_THREE], status="arrangement_done"))
@@ -1371,7 +1372,7 @@ def test_perform_area_has_no_recordings_list(
 ) -> None:
     """Earlier files in outputs/recordings are not listed (and never touched): nothing is offered
     for download without a recording of this session."""
-    from renardo_loop_agent import tools
+    from renardo_loop_agent.agent import tools
 
     monkeypatch.setattr(tools, "TRACKS_DIR", tmp_path / "outputs")
     folder = tmp_path / "outputs" / "recordings"
@@ -1386,7 +1387,7 @@ def test_perform_area_has_no_recordings_list(
 
 def recorded_app(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AppTest:
     """A finished arrangement take whose files lie in the (test) temp recordings folder."""
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     monkeypatch.setattr(recording, "_temp_dir", tmp_path)
     monkeypatch.setattr(recording, "record_arrangement", lambda values: DoneRecording(tmp_path / "take1"))
@@ -1399,7 +1400,7 @@ def recorded_app(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 def test_save_button_opens_the_dialog_and_reports_the_path(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import save_dialog
+    from renardo_loop_agent.ui import save_dialog
 
     asked: list[Path] = []
     monkeypatch.setattr(save_dialog, "save_as", lambda path: asked.append(path) or Path("/Users/me/Music/set.wav"))
@@ -1412,7 +1413,8 @@ def test_save_button_opens_the_dialog_and_reports_the_path(
 def test_cancelled_save_shows_an_info(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import save_dialog, ui_recording
+    from renardo_loop_agent.ui import recording as ui_recording
+    from renardo_loop_agent.ui import save_dialog
 
     monkeypatch.setattr(save_dialog, "save_as", lambda path: None)
     at = recorded_app(fake, monkeypatch, tmp_path)
@@ -1425,7 +1427,7 @@ def test_cancelled_save_shows_an_info(
 def test_failed_save_shows_an_error(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import save_dialog
+    from renardo_loop_agent.ui import save_dialog
 
     def broken(path: Path) -> Path:
         raise save_dialog.SaveDialogError("The Save dialog failed: -1700")
@@ -1439,7 +1441,8 @@ def test_failed_save_shows_an_error(
 def test_without_macos_the_files_are_offered_as_downloads(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import save_dialog, ui_recording
+    from renardo_loop_agent.ui import recording as ui_recording
+    from renardo_loop_agent.ui import save_dialog
 
     monkeypatch.setattr(save_dialog, "available", lambda *args, **kwargs: False)
     at = recorded_app(fake, monkeypatch, tmp_path)
@@ -1451,7 +1454,7 @@ def test_without_macos_the_files_are_offered_as_downloads(
 def test_new_recording_deletes_the_previous_temp_take(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     at = recorded_app(fake, monkeypatch, tmp_path)
     first = [tmp_path / "take1" / "take.wav", tmp_path / "take1" / "take.mp3"]
@@ -1467,7 +1470,7 @@ def test_new_recording_deletes_the_previous_temp_take(
 def test_loop_record_button_records_the_playing_loop(
     fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     seconds: list[float] = []
     monkeypatch.setattr(recording, "record_loop", lambda s: seconds.append(s) or DoneRecording(tmp_path))
@@ -1488,7 +1491,7 @@ def test_loop_record_button_records_the_playing_loop(
 
 def tracked_session(monkeypatch: pytest.MonkeyPatch, fake: FakeAgent, saved: dict[str, Any], budget: float = 0.5) -> None:
     """create_session returns a session with a real UsageTracker (tokens and cost in the sidebar)."""
-    from renardo_loop_agent.usage import UsageTracker
+    from renardo_loop_agent.core.usage import UsageTracker
 
     def create(**kwargs: Any) -> Any:
         fake.created.append(kwargs)
@@ -1529,7 +1532,8 @@ def test_developer_settings_are_not_in_the_user_sidebar(fake: FakeAgent) -> None
 
 
 def test_model_dropdown_offers_the_model_choices_with_prices(fake: FakeAgent) -> None:
-    from renardo_loop_agent import settings, ui_dev
+    from renardo_loop_agent.core import settings
+    from renardo_loop_agent.ui import dev as ui_dev
 
     at = start_app()
     labels = list(at.selectbox(key="model").options)  # Formatted labels
@@ -1558,7 +1562,7 @@ def test_chosen_model_and_max_tokens_reach_the_session(fake: FakeAgent) -> None:
 
 
 def test_developer_settings_show_the_system_prompt_read_only(fake: FakeAgent) -> None:
-    from renardo_loop_agent import prompts
+    from renardo_loop_agent.agent import prompts
 
     at = start_app()
     at.radio(key="tone").set_value("concise").run()
@@ -1571,7 +1575,7 @@ def test_developer_settings_show_the_system_prompt_read_only(fake: FakeAgent) ->
 
 def test_prompt_view_shows_what_the_open_sessions_agent_gets(fake: FakeAgent) -> None:
     """Same builder as the agent node, with the settings the session was built with and its code."""
-    from renardo_loop_agent import prompts
+    from renardo_loop_agent.agent import prompts
 
     fake.state["code"] = CODE
     at = start_app()
@@ -1620,7 +1624,7 @@ def test_play_code_switch_off_means_copy_mode(fake: FakeAgent) -> None:
 
 
 def test_help_shows_quickstart_and_asks_the_guide(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import prompts
+    from renardo_loop_agent.agent import prompts
 
     asked: list[str] = []
     monkeypatch.setattr(session_mod, "ask_help", lambda session, q: asked.append(q) or "Click Save in the sidebar.")
@@ -1638,7 +1642,7 @@ def test_help_shows_quickstart_and_asks_the_guide(fake: FakeAgent, monkeypatch: 
 
 def test_help_shows_the_budget_error(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
     def over_budget(session: Any, question: str) -> str:
-        from renardo_loop_agent.usage import BudgetExceededError
+        from renardo_loop_agent.core.usage import BudgetExceededError
 
         raise BudgetExceededError("Cost limit reached: test")
 
@@ -1691,7 +1695,7 @@ def test_budget_reached_blocks_the_chat_with_a_clear_message(fake: FakeAgent, mo
 
 
 def test_budget_error_during_a_run_is_shown_not_a_crash(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent.usage import UsageTracker
+    from renardo_loop_agent.core.usage import UsageTracker
 
     tracker = UsageTracker("openai/gpt-4.1-mini", 0.01)
 
@@ -1700,7 +1704,7 @@ def test_budget_error_during_a_run_is_shown_not_a_crash(fake: FakeAgent, monkeyp
 
     def run(session: Any, graph_input: Any, on_event: Any = None) -> Any:
         tracker.cost_usd = 0.02  # The budget runs out during the run; the graph raises before the LLM call
-        from renardo_loop_agent.usage import BudgetExceededError
+        from renardo_loop_agent.core.usage import BudgetExceededError
 
         raise BudgetExceededError(tracker.message())
 
@@ -1751,7 +1755,7 @@ def test_sign_up_logs_in_and_logout_returns_to_the_login(fake: FakeAgent) -> Non
 
 
 def test_login_with_an_existing_account(fake: FakeAgent) -> None:
-    from renardo_loop_agent import auth
+    from renardo_loop_agent.core import auth
 
     auth.register("bob", "correct horse battery")
     at = start_app(user_id=None)
@@ -1762,7 +1766,7 @@ def test_login_with_an_existing_account(fake: FakeAgent) -> None:
 
 
 def test_wrong_password_shows_an_error(fake: FakeAgent) -> None:
-    from renardo_loop_agent import auth
+    from renardo_loop_agent.core import auth
 
     auth.register("bob", "correct horse battery")
     at = start_app(user_id=None)

@@ -13,8 +13,11 @@ from conftest import fake_embed
 from helpers import GOOD_CODE, ai, call
 from langchain_core.messages import HumanMessage
 
-from renardo_loop_agent import auth, cli, observability, tools
-from renardo_loop_agent import session as session_mod
+from renardo_loop_agent import cli
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.session import Session
+from renardo_loop_agent.core import auth, observability
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import db, loops, openings, recent, sessions
 from renardo_loop_agent.memory.context import LongTermMemory
@@ -24,7 +27,6 @@ from renardo_loop_agent.rag.indexer import (
     USER_LOOPS_COLLECTION,
     get_client,
 )
-from renardo_loop_agent.session import Session
 
 PASSWORD = "correct horse battery"
 ACID = 'k1 >> play("x...x...x...x...", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'

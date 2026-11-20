@@ -22,7 +22,7 @@ from typing import Any
 
 from langchain_core.messages import AnyMessage
 
-from renardo_loop_agent import prompts
+from renardo_loop_agent.agent import prompts
 from renardo_loop_agent.memory import loops, openings, recent
 from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.memory.taste import TasteProfile, compute_taste, describe

@@ -671,3 +671,13 @@ All decisions made by me, 2026-11-10.
 - Exact-set tests on the tool list (graph binding, `get_tools()`) had to learn the new tool: a useful reminder that a new plugin changes what the LLM sees.
 - Live test: *"which notes are in the dorian scale?"* as the first message built a loop; the LLM never called `scale_notes` (LangSmith), the same as `lookup_style_info` in Step 35. A tool the model may call is not a feature the user gets. Fix: an optional hook `PluginSpec.direct_answer(message) -> str | None`. In loop mode the graph asks every enabled plugin with a hook before the LLM (every user turn, before the unsupported-genre check, so "notes in the blues scale" is a scale question); the first text is sent as a graph `reply_only` (no LLM call, no attempt, code and HITL state unchanged). A switched-off plugin is not asked; an exception in a hook is logged and the agent answers. `scale_notes` answers only clear questions ("notes in the <scale> scale", "<scale> scale notes", "what is the <scale> scale", optional root "D dorian" / "in D"; lower-case "a" counts as the article) and returns `None` for requests to build something ("make a dorian bassline").
 - Traces of `scale_notes` with the inputs C / H / nope / Eb in LangSmith came from a manual check outside pytest (`uv run python -c ...` loads `.env` with tracing on), not from the tests: `conftest.py` switches tracing off before any import and in every test, and `test_pytest_runs_with_tracing_off` checks it. Manual checks need `LANGSMITH_TRACING=false` too.
+
+## Step 41: Package structure refactoring
+
+**What:** Moved 33 modules from the flat package into `core/`, `agent/`, `security/`, `rag/`, `music/`, `ui/` and `devtools/` (git mv, history kept). Only `app.py` and `cli.py` stay at the top level as entry points. Pure move plus import fixes, no behavior change.
+
+**Why:** About 40 files sat directly in `src/renardo_loop_agent/`, which made the code hard to navigate and to explain (code organization was a review point in Sprint 2, and the ChatGPT critique raised it too). One folder = one responsibility.
+
+**Alternative:** Leave the flat layout and only mention it as a future improvement (decided on 20.11., reversed on 21.11. because the structure matters for explaining the project).
+
+**Learned:** Moving files one folder deeper breaks `Path(__file__).parents[...]` paths and string-based patch targets, not only imports. Checking stored checkpoints showed no module paths, because the state holds only plain types (`model_dump()`), so old sessions still load. The full test suite made the refactoring safe.

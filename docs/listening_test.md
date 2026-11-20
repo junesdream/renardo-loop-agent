@@ -12,7 +12,7 @@ judges code and text, not sound. I fill in the ratings myself.
   L01-L10; which model wrote which loop is in the key at the end of this file. Rate all loops
   before you open it.
 - **How to play:** start SuperCollider with `Renardo.start;`, then run
-  `uv run python -m renardo_loop_agent.listening_test` (`--seconds 40` by default, `--start L04` to
+  `uv run python -m renardo_loop_agent.devtools.listening_test` (`--seconds 40` by default, `--start L04` to
   continue). Per loop it runs `Clock.clear()`, sets `Clock.bpm = 130` if the loop does not set the
   tempo, checks the code with the code guard and plays it; [Enter] next, [r] replay, [q] quit.
   Listen at the same volume for every loop.

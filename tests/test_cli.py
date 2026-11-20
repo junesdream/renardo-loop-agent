@@ -15,8 +15,9 @@ from helpers import (  # Shared scripted LLM and message helpers
     submit,
 )
 
-from renardo_loop_agent import cli, tools
-from renardo_loop_agent import session as session_mod
+from renardo_loop_agent import cli
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent import tools
 from renardo_loop_agent.cli import (
     QuitRequested,
     answer,
@@ -28,7 +29,7 @@ from renardo_loop_agent.cli import (
     parse_args,
     shorten,
 )
-from renardo_loop_agent.renardo_runner import RunResult
+from renardo_loop_agent.music.renardo_runner import RunResult
 
 
 def feed(monkeypatch: pytest.MonkeyPatch, *lines: str) -> None:
@@ -495,7 +496,7 @@ class FakePlayer:
         self.cancelled += 1
 
     def status(self) -> Any:
-        from renardo_loop_agent.autoplay import Status
+        from renardo_loop_agent.music.autoplay import Status
 
         return Status()
 
@@ -504,7 +505,7 @@ class FakeRecording:
     def __init__(self, tmp_path: Path) -> None:
         import threading
 
-        from renardo_loop_agent.recording import RecordingResult
+        from renardo_loop_agent.music.recording import RecordingResult
 
         self.path = tmp_path / "take.aiff"
         self.done = threading.Event()
@@ -529,7 +530,7 @@ DONE_STATE = {
 
 
 def test_menu_auto_play_then_quit(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    from renardo_loop_agent import autoplay
+    from renardo_loop_agent.music import autoplay
 
     player = FakePlayer()
     monkeypatch.setattr(autoplay, "player", player)
@@ -540,7 +541,7 @@ def test_menu_auto_play_then_quit(monkeypatch: pytest.MonkeyPatch, capsys: pytes
 
 
 def test_menu_auto_play_shows_why_it_cannot_start(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    from renardo_loop_agent import autoplay
+    from renardo_loop_agent.music import autoplay
 
     monkeypatch.setattr(autoplay, "player", FakePlayer(error="SuperCollider server is not running – run Renardo.start;"))
     feed(monkeypatch, "a", "q")
@@ -551,7 +552,7 @@ def test_menu_auto_play_shows_why_it_cannot_start(monkeypatch: pytest.MonkeyPatc
 def test_menu_record_prints_the_files(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     monkeypatch.setattr(recording, "record_arrangement", lambda state: FakeRecording(tmp_path))
     feed(monkeypatch, "r", "q")
@@ -562,7 +563,7 @@ def test_menu_record_prints_the_files(
 
 
 def test_menu_record_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    from renardo_loop_agent import recording
+    from renardo_loop_agent.music import recording
 
     def refuse(state: Any) -> Any:
         raise recording.RecordingError("SuperCollider server is not running")

@@ -26,9 +26,9 @@ from deepeval.models import DeepEvalBaseLLM
 from deepeval.test_case import LLMTestCase, SingleTurnParams
 from pydantic import BaseModel
 
-from renardo_loop_agent import llm, settings
+from renardo_loop_agent.core import llm, settings
+from renardo_loop_agent.core.usage import UsageTracker
 from renardo_loop_agent.evaluation.metrics import JUDGE_LABELS
-from renardo_loop_agent.usage import UsageTracker
 
 DEFAULT_JUDGE_MODEL = settings.DEFAULT_JUDGE_MODEL  # Claude Sonnet; JUDGE_MODEL overrides it
 JUDGE_ENV = "JUDGE_MODEL"

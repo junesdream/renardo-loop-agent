@@ -21,14 +21,14 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.types import Command
 from pydantic import Field
 
-from renardo_loop_agent import tools
-from renardo_loop_agent.graph import build_graph, initial_state
-from renardo_loop_agent.memory import db, loops
-from renardo_loop_agent.prompts import (
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.graph import build_graph, initial_state
+from renardo_loop_agent.agent.prompts import (
     PLAY_ERROR_TEMPLATE,
     REJECT_WITHOUT_COMMENT,
     REMINDER,
 )
+from renardo_loop_agent.memory import db, loops
 from renardo_loop_agent.rag.indexer import (
     USER_LOOPS_COLLECTION,
     build_index,

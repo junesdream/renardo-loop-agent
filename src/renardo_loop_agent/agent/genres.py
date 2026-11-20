@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from renardo_loop_agent.memory.openings import request_style
-from renardo_loop_agent.sound_library import GENERIC_STYLE, STYLES
+from renardo_loop_agent.rag.sound_library import GENERIC_STYLE, STYLES
 
 # Clearly non-techno genres. Ambiguous words (house, ambient, dub, electro, minimal, acid,
 # industrial, pop) are left out on purpose: they are techno styles or common in techno requests.

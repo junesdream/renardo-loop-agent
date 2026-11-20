@@ -20,9 +20,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from renardo_loop_agent import playback, sc_server
-from renardo_loop_agent.arrangement import ArrangementPlan, section_timing, stop_lines
-from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.music import playback, sc_server
+from renardo_loop_agent.music.arrangement import (
+    ArrangementPlan,
+    section_timing,
+    stop_lines,
+)
+from renardo_loop_agent.security.code_guard import check_code
 
 logger = logging.getLogger(__name__)
 

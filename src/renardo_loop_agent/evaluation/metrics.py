@@ -12,9 +12,9 @@ from typing import Any
 
 from langchain_core.messages import AnyMessage, ToolMessage
 
-from renardo_loop_agent.arrangement import LAYER_PLAYER_PREFIX, active_players
-from renardo_loop_agent.code_guard import check_code
 from renardo_loop_agent.memory.openings import opening_similarity
+from renardo_loop_agent.music.arrangement import LAYER_PLAYER_PREFIX, active_players
+from renardo_loop_agent.security.code_guard import check_code
 
 # The judge's GEval metrics (judge.py) with their report labels; kept here so the report needs
 # no DeepEval import

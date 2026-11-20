@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from renardo_loop_agent.memory.db import PROJECT_ROOT
-from renardo_loop_agent.sound_library import INSTRUMENTS, STYLES
+from renardo_loop_agent.rag.sound_library import INSTRUMENTS, STYLES
 
 DEFAULT_CASES_PATH = PROJECT_ROOT / "data" / "eval" / "cases.jsonl"
 CaseKind = Literal["normal", "followup", "injection", "unknown_style"]

@@ -33,8 +33,31 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from renardo_loop_agent import genres, llm, modification, playback, prompts, variation
-from renardo_loop_agent.arrangement import (
+from renardo_loop_agent.agent import genres, modification, prompts, variation
+from renardo_loop_agent.agent.language import (
+    COMMENT_MIN_WORDS,
+    DEFAULT_LANGUAGE,
+    detect_language,
+    language_instruction,
+    language_name,
+)
+from renardo_loop_agent.agent.tools import (
+    get_tools,
+    is_code_error,
+    is_error,
+    kick_rule_from_state,
+    plugin_direct_answers,
+    plugin_llm_tool_names,
+    validation_error_text,
+)
+from renardo_loop_agent.core import llm
+from renardo_loop_agent.core.usage import UsageTracker
+from renardo_loop_agent.memory import context as memory_context
+from renardo_loop_agent.memory import loops
+from renardo_loop_agent.memory.db import DEFAULT_USER
+from renardo_loop_agent.memory.openings import request_style, too_similar
+from renardo_loop_agent.music import playback
+from renardo_loop_agent.music.arrangement import (
     BAR_STEP,
     BAR_TOLERANCE,
     LAYER_PLAYER_PREFIX,
@@ -54,29 +77,8 @@ from renardo_loop_agent.arrangement import (
     stop_lines,
     template_plan,
 )
-from renardo_loop_agent.code_guard import check_code, kick_line
-from renardo_loop_agent.language import (
-    COMMENT_MIN_WORDS,
-    DEFAULT_LANGUAGE,
-    detect_language,
-    language_instruction,
-    language_name,
-)
-from renardo_loop_agent.memory import context as memory_context
-from renardo_loop_agent.memory import loops
-from renardo_loop_agent.memory.db import DEFAULT_USER
-from renardo_loop_agent.memory.openings import request_style, too_similar
-from renardo_loop_agent.sound_library import Style
-from renardo_loop_agent.tools import (
-    get_tools,
-    is_code_error,
-    is_error,
-    kick_rule_from_state,
-    plugin_direct_answers,
-    plugin_llm_tool_names,
-    validation_error_text,
-)
-from renardo_loop_agent.usage import UsageTracker
+from renardo_loop_agent.rag.sound_library import Style
+from renardo_loop_agent.security.code_guard import check_code, kick_line
 
 logger = logging.getLogger(__name__)
 

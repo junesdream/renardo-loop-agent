@@ -13,14 +13,19 @@ from helpers import GOOD_CODE, ScriptedModel, ai, call
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import Command
 
-from renardo_loop_agent import llm, prompts, settings
-from renardo_loop_agent import session as session_mod
-from renardo_loop_agent.graph import build_graph, initial_arrange_state, initial_state
+from renardo_loop_agent.agent import prompts
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent.graph import (
+    build_graph,
+    initial_arrange_state,
+    initial_state,
+)
+from renardo_loop_agent.agent.session import Session
+from renardo_loop_agent.core import llm, settings
+from renardo_loop_agent.core.usage import BudgetExceededError, UsageTracker
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.taste import NEUTRAL_WEIGHT, compute_taste, loop_weight
-from renardo_loop_agent.session import Session
-from renardo_loop_agent.usage import BudgetExceededError, UsageTracker
 
 _threads = itertools.count()
 

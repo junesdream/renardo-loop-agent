@@ -11,8 +11,8 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
-from renardo_loop_agent import observability
-from renardo_loop_agent import settings as app_settings
+from renardo_loop_agent.core import observability
+from renardo_loop_agent.core import settings as app_settings
 
 logger = logging.getLogger(__name__)
 

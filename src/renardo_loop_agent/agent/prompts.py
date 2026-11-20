@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, get_args
 
-from renardo_loop_agent.arrangement import player_names_text
+from renardo_loop_agent.music.arrangement import player_names_text
 
 PERSONA = (
     "You are an experienced techno producer and Renardo live coder. You know every style in the "

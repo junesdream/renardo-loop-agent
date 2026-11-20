@@ -8,9 +8,14 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import autoplay, playback
-from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
-from renardo_loop_agent.autoplay import STOP_ALL, AutoPlayer, build_cues, build_schedule
+from renardo_loop_agent.music import autoplay, playback
+from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
+from renardo_loop_agent.music.autoplay import (
+    STOP_ALL,
+    AutoPlayer,
+    build_cues,
+    build_schedule,
+)
 
 SECTIONS = [
     {"name": "main", "bars": 48, "layers": ["kick", "hihat"]},
@@ -151,7 +156,7 @@ def test_second_start_while_running_is_refused() -> None:
 def test_server_down_sends_nothing() -> None:
     time, sender = FakeTime(), Sender()
     player = make_player(time, sender, server=False)
-    from renardo_loop_agent import sc_server
+    from renardo_loop_agent.music import sc_server
 
     assert player.start(build_cues(state([S1]))) == sc_server.SERVER_NOT_RUNNING
     assert sender.sent == []

@@ -11,9 +11,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from renardo_loop_agent.renardo_runner import READY_LINE, SENTINEL, RenardoRunner
+from renardo_loop_agent.music.renardo_runner import READY_LINE, SENTINEL, RenardoRunner
 
-MODULE = "renardo_loop_agent.renardo_runner"
+MODULE = "renardo_loop_agent.music.renardo_runner"
 
 
 @pytest.fixture

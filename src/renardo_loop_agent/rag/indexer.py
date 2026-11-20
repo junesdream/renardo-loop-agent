@@ -21,8 +21,8 @@ from chromadb.config import Settings as ChromaSettings
 from chromadb.errors import NotFoundError
 from pydantic import BaseModel
 
-from renardo_loop_agent import llm
-from renardo_loop_agent.sound_library import SoundSnippet, load_library
+from renardo_loop_agent.core import llm
+from renardo_loop_agent.rag.sound_library import SoundSnippet, load_library
 
 logger = logging.getLogger(__name__)
 

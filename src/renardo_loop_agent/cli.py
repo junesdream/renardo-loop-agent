@@ -19,14 +19,13 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from renardo_loop_agent import autoplay, recording
-from renardo_loop_agent.auth import AuthError, validate_username
-from renardo_loop_agent.export import save_arrangement
-from renardo_loop_agent.graph import ARRANGEMENT_DONE, SECTION_FAILED, initial_state
-from renardo_loop_agent.llm import LLMConfigError
-from renardo_loop_agent.memory.db import DEFAULT_USER
-from renardo_loop_agent.prompts import EXPLANATION_LEVELS
-from renardo_loop_agent.session import (
+from renardo_loop_agent.agent.graph import (
+    ARRANGEMENT_DONE,
+    SECTION_FAILED,
+    initial_state,
+)
+from renardo_loop_agent.agent.prompts import EXPLANATION_LEVELS
+from renardo_loop_agent.agent.session import (
     RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
     Event,
     Session,
@@ -45,8 +44,13 @@ from renardo_loop_agent.session import (
     start_arrangement,
     stop_playback,
 )
-from renardo_loop_agent.sound_library import STYLES
-from renardo_loop_agent.usage import BudgetExceededError
+from renardo_loop_agent.core.auth import AuthError, validate_username
+from renardo_loop_agent.core.llm import LLMConfigError
+from renardo_loop_agent.core.usage import BudgetExceededError
+from renardo_loop_agent.memory.db import DEFAULT_USER
+from renardo_loop_agent.music import autoplay, recording
+from renardo_loop_agent.music.export import save_arrangement
+from renardo_loop_agent.rag.sound_library import STYLES
 
 
 def user_name(value: str) -> str:

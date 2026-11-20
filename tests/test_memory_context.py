@@ -14,17 +14,17 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.types import Command
 from pydantic import Field
 
-from renardo_loop_agent import session as session_mod
-from renardo_loop_agent import tools
-from renardo_loop_agent.graph import build_graph, initial_state
-from renardo_loop_agent.memory import context, db, loops, recent, sessions
-from renardo_loop_agent.memory.context import DUPLICATE_ERROR, LongTermMemory
-from renardo_loop_agent.memory.taste import TasteProfile, compute_taste, describe
-from renardo_loop_agent.prompts import (
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.graph import build_graph, initial_state
+from renardo_loop_agent.agent.prompts import (
     LANGUAGE_INSTRUCTION_PREFIX,
     MEMORY_CONTEXT_PREFIX,
     VARIATION_INSTRUCTION_PREFIX,
 )
+from renardo_loop_agent.memory import context, db, loops, recent, sessions
+from renardo_loop_agent.memory.context import DUPLICATE_ERROR, LongTermMemory
+from renardo_loop_agent.memory.taste import TasteProfile, compute_taste, describe
 from renardo_loop_agent.rag.indexer import USER_LOOPS_COLLECTION, get_client
 from renardo_loop_agent.rag.search import SoundHit
 

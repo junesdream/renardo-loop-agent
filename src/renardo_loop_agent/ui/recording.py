@@ -21,8 +21,9 @@ from typing import Any
 
 import streamlit as st
 
-from renardo_loop_agent import autoplay, recording, save_dialog
-from renardo_loop_agent.export import clock
+from renardo_loop_agent.music import autoplay, recording
+from renardo_loop_agent.music.export import clock
+from renardo_loop_agent.ui import save_dialog
 
 logger = logging.getLogger(__name__)
 

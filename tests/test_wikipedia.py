@@ -15,16 +15,18 @@ from helpers import ScriptedModel, ai, call
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
 
-from renardo_loop_agent import prompts, settings, tools, ui_dev
-from renardo_loop_agent.arrangement import template_plan
-from renardo_loop_agent.external import wikipedia
-from renardo_loop_agent.graph import (
+from renardo_loop_agent.agent import prompts, tools
+from renardo_loop_agent.agent.graph import (
     AUTO_STYLE_CALL_PREFIX,
     build_graph,
     initial_arrange_state,
     initial_state,
 )
+from renardo_loop_agent.core import settings
+from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory.context import LongTermMemory
+from renardo_loop_agent.music.arrangement import template_plan
+from renardo_loop_agent.ui import dev as ui_dev
 
 EXTRACT = "Acid techno is a genre of techno music that uses the Roland TB-303 bass synthesizer."
 

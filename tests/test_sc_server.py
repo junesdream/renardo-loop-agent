@@ -7,9 +7,10 @@ from typing import Any, ClassVar, Self
 
 import pytest
 
-from renardo_loop_agent import sc_server, tools
-from renardo_loop_agent.renardo_runner import RunResult
-from renardo_loop_agent.sc_server import (
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.music import sc_server
+from renardo_loop_agent.music.renardo_runner import RunResult
+from renardo_loop_agent.music.sc_server import (
     server_running as real_server_running,  # Before conftest patches it
 )
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from renardo_loop_agent.prompts import (
+from renardo_loop_agent.agent.prompts import (
     EXPLANATION_RULES,
     LANGUAGE_INSTRUCTION_PREFIX,
     LANGUAGE_RULE,
@@ -126,7 +126,7 @@ def test_planner_prompt_explains_the_application_messages() -> None:
 
 
 def test_player_names_come_from_the_arrangement_convention() -> None:
-    from renardo_loop_agent.arrangement import player_names_text
+    from renardo_loop_agent.music.arrangement import player_names_text
 
     assert f"Give each layer its own player name ({player_names_text()})" in SYSTEM_PROMPT
     assert "k1 kick, h1 hats, c1 percussion, b1 bass, s1 synth, a1 pad, f1 fx" in SYSTEM_PROMPT

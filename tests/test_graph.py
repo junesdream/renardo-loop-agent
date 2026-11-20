@@ -20,9 +20,8 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
 from pydantic import Field, ValidationError
 
-from renardo_loop_agent import playback, tools, variation
-from renardo_loop_agent.arrangement import template_plan
-from renardo_loop_agent.graph import (
+from renardo_loop_agent.agent import tools, variation
+from renardo_loop_agent.agent.graph import (
     ARRANGEMENT_DONE,
     DECISIONS,
     EXPLANATION_FIELD_TEXT,
@@ -42,8 +41,7 @@ from renardo_loop_agent.graph import (
     submit_plan_tool,
     with_section_comment,
 )
-from renardo_loop_agent.memory import context as memory_context
-from renardo_loop_agent.prompts import (
+from renardo_loop_agent.agent.prompts import (
     EXPLANATION_RULES,
     FIELD_LANGUAGE_RULE,
     LANGUAGE_INSTRUCTION_PREFIX,
@@ -66,8 +64,11 @@ from renardo_loop_agent.prompts import (
     build_planner_prompt,
     build_system_prompt,
 )
+from renardo_loop_agent.memory import context as memory_context
+from renardo_loop_agent.music import playback
+from renardo_loop_agent.music.arrangement import template_plan
+from renardo_loop_agent.music.renardo_runner import RunResult
 from renardo_loop_agent.rag.search import SoundHit
-from renardo_loop_agent.renardo_runner import RunResult
 
 TRANSIENT_PREFIXES = (LANGUAGE_INSTRUCTION_PREFIX, VARIATION_INSTRUCTION_PREFIX)
 BAD_CODE = "import os"
@@ -2019,7 +2020,7 @@ def test_section_message_names_the_player_of_each_layer() -> None:
 
 
 def test_server_down_sends_nothing_and_uses_no_attempt(fake_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import sc_server
+    from renardo_loop_agent.music import sc_server
 
     monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: False)
     model = ScriptedModel(responses=[build_main_plan(), section_submit(BUILD_CODE)])
@@ -2045,7 +2046,7 @@ def test_server_down_sends_nothing_and_uses_no_attempt(fake_runner: FakeRunner, 
 
 
 def test_server_down_in_loop_mode_keeps_the_proposal(fake_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import sc_server
+    from renardo_loop_agent.music import sc_server
 
     monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: False)
     model = ScriptedModel(responses=[submit()])

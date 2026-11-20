@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import llm
-from renardo_loop_agent.llm import (
+from renardo_loop_agent.core import llm
+from renardo_loop_agent.core.llm import (
     LLMConfigError,
     embed_texts,
     get_chat_model,

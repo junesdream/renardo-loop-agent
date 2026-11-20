@@ -9,9 +9,10 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import export, tools
-from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
-from renardo_loop_agent.export import (
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.music import export
+from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
+from renardo_loop_agent.music.export import (
     build_export_json,
     build_export_py,
     save_arrangement,

@@ -12,13 +12,14 @@ import pytest
 from helpers import GOOD_CODE, ScriptedModel, ai, call, provider_error, submit
 from langchain_core.messages import AIMessage, ToolMessage
 
-from renardo_loop_agent import llm, settings, tools
-from renardo_loop_agent.code_guard import check_code
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.core import llm, settings
 from renardo_loop_agent.evaluation import __main__ as eval_cli
 from renardo_loop_agent.evaluation import metrics, preflight, report, runner
 from renardo_loop_agent.evaluation.cases import EvalCase, load_cases
 from renardo_loop_agent.memory import loops, openings, recent, sessions
 from renardo_loop_agent.rag.search import SoundHit
+from renardo_loop_agent.security.code_guard import check_code
 
 KICK_HATS = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("-.-.", dur=1/2)'
 CASE = EvalCase(id="hypnotic_kick_hats", prompt="Hypnotic techno with kick and hats", style="hypnotic", instruments=["kick", "hihat"])
@@ -238,8 +239,8 @@ def test_judge_wrapper_parses_json_into_the_schema() -> None:
     pytest.importorskip("deepeval")
     from pydantic import BaseModel
 
+    from renardo_loop_agent.core.usage import UsageTracker
     from renardo_loop_agent.evaluation import judge
-    from renardo_loop_agent.usage import UsageTracker
 
     class Score(BaseModel):
         score: float
@@ -258,8 +259,8 @@ def test_judge_wrapper_parses_json_into_the_schema() -> None:
 
 def test_judge_wrapper_respects_the_budget() -> None:
     pytest.importorskip("deepeval")
+    from renardo_loop_agent.core.usage import BudgetExceededError, UsageTracker
     from renardo_loop_agent.evaluation import judge
-    from renardo_loop_agent.usage import BudgetExceededError, UsageTracker
 
     chat = FakeJudgeChat()
     model = judge.OpenRouterJudge("google/gemini-2.5-pro", UsageTracker("google/gemini-2.5-pro", 0.0), chat=chat)
@@ -270,8 +271,8 @@ def test_judge_wrapper_respects_the_budget() -> None:
 
 def test_geval_metrics_score_a_run_with_the_fake_judge() -> None:
     pytest.importorskip("deepeval")
+    from renardo_loop_agent.core.usage import UsageTracker
     from renardo_loop_agent.evaluation import judge
-    from renardo_loop_agent.usage import UsageTracker
 
     model = judge.OpenRouterJudge("j", UsageTracker("j", 1.0), chat=FakeJudgeChat(score=8))
     run = {"prompt": "Kick and hats", "code": KICK_HATS, "explanation": "Kick and hats.", "start_code": ""}
@@ -557,8 +558,8 @@ def test_blocked_model_run_has_a_clear_error() -> None:
 
 def test_failed_judge_calls_are_marked_as_errors() -> None:
     pytest.importorskip("deepeval")
+    from renardo_loop_agent.core.usage import UsageTracker
     from renardo_loop_agent.evaluation import judge
-    from renardo_loop_agent.usage import UsageTracker
 
     model = judge.OpenRouterJudge("google/gemini-2.5-pro", UsageTracker("google/gemini-2.5-pro", 1.0), chat=PingModel(provider_error(404, BLOCKED)))
     scores = judge.judge_run({"prompt": "p", "code": KICK_HATS, "explanation": "x", "start_code": ""}, judge.build_metrics(model))

@@ -9,10 +9,11 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import code_guard, tools
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.tools import TOOL_REGISTRY, get_tools, sanitize_track_name
+from renardo_loop_agent.music.renardo_runner import RunResult
 from renardo_loop_agent.rag.search import DocHit, RAGIndexError, SoundHit
-from renardo_loop_agent.renardo_runner import RunResult
-from renardo_loop_agent.tools import TOOL_REGISTRY, get_tools, sanitize_track_name
+from renardo_loop_agent.security import code_guard
 
 GOOD_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)'
 BAD_CODE = "import os\nos.system('rm -rf /')"

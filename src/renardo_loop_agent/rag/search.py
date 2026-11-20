@@ -10,7 +10,7 @@ from chromadb.api.models.Collection import Collection
 from chromadb.errors import NotFoundError
 from pydantic import BaseModel
 
-from renardo_loop_agent import llm
+from renardo_loop_agent.core import llm
 from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.rag.indexer import (
     DEFAULT_CHROMA_PATH,

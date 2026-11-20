@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from renardo_loop_agent import settings
+from renardo_loop_agent.core import settings
 
 BUDGET_MESSAGE = (
     "Cost limit reached: this session used about ${cost:.2f} of ${budget:.2f} "

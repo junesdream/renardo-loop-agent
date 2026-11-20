@@ -3,7 +3,7 @@ failed sections, progress and export.
 
 app.py calls render() and passes its own helpers (run the agent, new session, chat history,
 toasts), so this module has no import of app.py. All agent logic goes through
-renardo_loop_agent.session (imported as a module, so tests can monkeypatch it). The user never
+renardo_loop_agent.agent.session (imported as a module, so tests can monkeypatch it). The user never
 edits code here: only decisions, comments and the plan.
 """
 
@@ -18,23 +18,23 @@ from typing import Any, get_args
 import streamlit as st
 from pydantic import ValidationError
 
-from renardo_loop_agent import session as agent
-from renardo_loop_agent import ui_recording
-from renardo_loop_agent.arrangement import (
+from renardo_loop_agent.agent import session as agent
+from renardo_loop_agent.agent.graph import SECTION_FAILED
+from renardo_loop_agent.music.arrangement import (
     MAX_SECTION_BARS,
     MIN_SECTION_BARS,
     SectionName,
     load_templates,
 )
-from renardo_loop_agent.code_guard import KICK_RULES
-from renardo_loop_agent.export import (
+from renardo_loop_agent.music.export import (
     build_export_json,
     build_export_py,
     clock,
     default_name,
 )
-from renardo_loop_agent.graph import SECTION_FAILED
-from renardo_loop_agent.sound_library import INSTRUMENTS
+from renardo_loop_agent.rag.sound_library import INSTRUMENTS
+from renardo_loop_agent.security.code_guard import KICK_RULES
+from renardo_loop_agent.ui import recording as ui_recording
 
 SECTION_NAMES: tuple[str, ...] = get_args(SectionName)
 MIN_MINUTES, MAX_MINUTES, DEFAULT_MINUTES = 3, 10, 6

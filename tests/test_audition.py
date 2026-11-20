@@ -6,9 +6,9 @@ from collections.abc import Iterator
 
 import pytest
 
-from renardo_loop_agent import audition
-from renardo_loop_agent.renardo_runner import RunResult
-from renardo_loop_agent.sound_library import SoundSnippet
+from renardo_loop_agent.devtools import audition
+from renardo_loop_agent.music.renardo_runner import RunResult
+from renardo_loop_agent.rag.sound_library import SoundSnippet
 
 KICK = SoundSnippet(
     id="hypnotic_kick_01",

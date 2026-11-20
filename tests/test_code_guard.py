@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from renardo_loop_agent import code_guard
-from renardo_loop_agent.code_guard import (
+from renardo_loop_agent.security import code_guard
+from renardo_loop_agent.security.code_guard import (
     MAX_CODE_CHARS,
     RenardoNames,
     check_code,
@@ -263,7 +263,7 @@ def test_loading_failure_skips_the_name_checks(
     monkeypatch.setattr(code_guard, "_load_method_names", broken)
     get_renardo_names.cache_clear()
     try:
-        with caplog.at_level("WARNING", logger="renardo_loop_agent.code_guard"):
+        with caplog.at_level("WARNING", logger="renardo_loop_agent.security.code_guard"):
             names = code_guard.get_renardo_names()
         assert names == RenardoNames(scales=None, synths=None, methods=None)
         assert "skipping the scale check" in caplog.text

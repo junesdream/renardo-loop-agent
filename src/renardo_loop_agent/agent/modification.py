@@ -16,14 +16,14 @@ import ast
 import re
 from dataclasses import dataclass
 
-from renardo_loop_agent.arrangement import (
+from renardo_loop_agent.music.arrangement import (
     KICK_WORDS_RE,
     LAYER_PLAYER_PREFIX,
     LAYER_WORDS,
     PREFIX_LAYER,
 )
-from renardo_loop_agent.code_guard import PLAYER_NAME_RE
-from renardo_loop_agent.sound_library import INSTRUMENT_ALIASES
+from renardo_loop_agent.rag.sound_library import INSTRUMENT_ALIASES
+from renardo_loop_agent.security.code_guard import PLAYER_NAME_RE
 
 # A comment that asks for a whole new loop lifts the restriction (English and German)
 FULL_REWRITE_RE = re.compile(

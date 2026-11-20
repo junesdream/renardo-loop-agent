@@ -13,16 +13,16 @@ from langchain_core.messages import AIMessage
 from langgraph.types import Command
 from langsmith import utils as langsmith_utils
 
-from renardo_loop_agent import llm, observability
-from renardo_loop_agent import session as session_mod
-from renardo_loop_agent.graph import initial_arrange_state, initial_state
-from renardo_loop_agent.observability import (
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent.graph import initial_arrange_state, initial_state
+from renardo_loop_agent.agent.session import Session
+from renardo_loop_agent.core import llm, observability
+from renardo_loop_agent.core.observability import (
     APP_TAG,
     merge_config,
     run_config,
     tracing_enabled,
 )
-from renardo_loop_agent.session import Session
 
 
 def tracing(monkeypatch: pytest.MonkeyPatch, flag: str, key: str) -> None:

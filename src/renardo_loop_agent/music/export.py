@@ -11,10 +11,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from renardo_loop_agent import tools
-from renardo_loop_agent.arrangement import ArrangementPlan, section_timing
-from renardo_loop_agent.graph import ARRANGEMENT_DONE, SECTION_FAILED
-from renardo_loop_agent.safe_files import free_stem, inside, sanitize_name, write_new
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.graph import ARRANGEMENT_DONE, SECTION_FAILED
+from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
+from renardo_loop_agent.security.safe_files import (
+    free_stem,
+    inside,
+    sanitize_name,
+    write_new,
+)
 
 SCHEMA_VERSION = 1
 GENERATOR = "renardo-loop-agent"

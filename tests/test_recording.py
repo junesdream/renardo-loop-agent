@@ -14,10 +14,11 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import autoplay, playback, recording, sc_server, tools
-from renardo_loop_agent.autoplay import AutoPlayer
-from renardo_loop_agent.code_guard import check_code
-from renardo_loop_agent.recording import RecordingError, RecordingResult
+from renardo_loop_agent.agent import tools
+from renardo_loop_agent.music import autoplay, playback, recording, sc_server
+from renardo_loop_agent.music.autoplay import AutoPlayer
+from renardo_loop_agent.music.recording import RecordingError, RecordingResult
+from renardo_loop_agent.security.code_guard import check_code
 
 S1 = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
 PLAN = {
@@ -552,7 +553,7 @@ def test_failed_finish_is_logged(folder: Path, monkeypatch: pytest.MonkeyPatch, 
 
 def test_renardo_without_sclang_connection_is_an_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """Renardo prints a failed send on stdout, which the runner does not count as an error."""
-    from renardo_loop_agent.renardo_runner import RunResult
+    from renardo_loop_agent.music.renardo_runner import RunResult
 
     class NoConnection:
         is_running = True

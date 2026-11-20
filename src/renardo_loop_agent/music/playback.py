@@ -15,9 +15,9 @@ from __future__ import annotations
 import logging
 import threading
 
-from renardo_loop_agent.arrangement import stop_lines
-from renardo_loop_agent.code_guard import KickRule
-from renardo_loop_agent.tools import TOOL_REGISTRY, is_error, runner_provider
+from renardo_loop_agent.agent.tools import TOOL_REGISTRY, is_error, runner_provider
+from renardo_loop_agent.music.arrangement import stop_lines
+from renardo_loop_agent.security.code_guard import KickRule
 
 logger = logging.getLogger(__name__)
 

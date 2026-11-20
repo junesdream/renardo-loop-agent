@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from renardo_loop_agent import listening_test
-from renardo_loop_agent.listening_test import (
+from renardo_loop_agent.devtools import listening_test
+from renardo_loop_agent.devtools.listening_test import (
     DEFAULT_BPM,
     STOP_CODE,
     ListeningLoop,
@@ -18,7 +18,7 @@ from renardo_loop_agent.listening_test import (
     select_from,
     with_bpm,
 )
-from renardo_loop_agent.renardo_runner import RunResult
+from renardo_loop_agent.music.renardo_runner import RunResult
 
 GOOD = 'k1 >> play("x...x...x...x...", dur=1/4)'
 BAD = "import os\nos.system('rm -rf /')"
@@ -181,7 +181,7 @@ def test_renardo_error_is_reported_and_the_session_goes_on() -> None:
 def test_main_stops_with_a_clear_message_without_supercollider(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
 ) -> None:
-    from renardo_loop_agent import sc_server
+    from renardo_loop_agent.music import sc_server
 
     monkeypatch.setattr(sc_server, "server_running", lambda *args, **kwargs: False)
     started: list[bool] = []

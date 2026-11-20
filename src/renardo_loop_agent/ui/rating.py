@@ -8,7 +8,7 @@ from typing import Any
 
 import streamlit as st
 
-from renardo_loop_agent import session as agent
+from renardo_loop_agent.agent import session as agent
 
 
 def rating_key(message: dict[str, Any]) -> str:

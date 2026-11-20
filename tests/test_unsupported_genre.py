@@ -11,14 +11,14 @@ from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatResult
 from langgraph.types import Command
 
-from renardo_loop_agent.genres import (
+from renardo_loop_agent.agent.genres import (
     UNSUPPORTED_GENRES,
     supported_styles_text,
     unsupported_genre,
     unsupported_genre_message,
 )
-from renardo_loop_agent.graph import build_graph, initial_state
-from renardo_loop_agent.sound_library import STYLES
+from renardo_loop_agent.agent.graph import build_graph, initial_state
+from renardo_loop_agent.rag.sound_library import STYLES
 
 _ids = itertools.count()
 

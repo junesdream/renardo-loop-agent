@@ -6,12 +6,12 @@ import random
 
 import pytest
 
-from renardo_loop_agent import variation
-from renardo_loop_agent.prompts import (
+from renardo_loop_agent.agent import variation
+from renardo_loop_agent.agent.prompts import (
     VARIATION_INSTRUCTION_INTRO,
     VARIATION_INSTRUCTION_PREFIX,
 )
-from renardo_loop_agent.variation import (
+from renardo_loop_agent.agent.variation import (
     EFFECT_DIRECTIVES,
     KICK_STEADY,
     NOT_THE_KICK,
@@ -142,7 +142,7 @@ def test_kick_steady_mentions_four_on_the_floor() -> None:
 
 def test_kick_examples_are_four_on_the_floor() -> None:
     """Examples in the directives must pass the guard's kick check themselves."""
-    from renardo_loop_agent.code_guard import check_code
+    from renardo_loop_agent.security.code_guard import check_code
 
     assert check_code('k1 >> play("x...x...x...x...", dur=1/4, sample=2)').ok
     assert 'play("x...x...x...x...", dur=1/4, sample=2)' in SOUND_DIRECTIVES[0]
@@ -234,7 +234,7 @@ def test_kick_directives_cover_sample_filter_and_accents() -> None:
 
 
 def test_kick_directive_examples_pass_the_kick_check() -> None:
-    from renardo_loop_agent.code_guard import check_code
+    from renardo_loop_agent.security.code_guard import check_code
 
     for example in (
         'k1 >> play("x...x...x...x...", dur=1/4, sample=3)',

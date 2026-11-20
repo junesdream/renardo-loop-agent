@@ -19,16 +19,15 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from renardo_loop_agent import session as session_mod
-from renardo_loop_agent.graph import (
+from renardo_loop_agent.agent import session as session_mod
+from renardo_loop_agent.agent.graph import (
     ARRANGEMENT_DONE,
     KICK_RESTORED_NOTE,
     MAX_ATTEMPTS,
     REPLY_TOOL_NAME,
     SECTION_FAILED,
 )
-from renardo_loop_agent.memory import sessions as session_index
-from renardo_loop_agent.session import (
+from renardo_loop_agent.agent.session import (
     RECURSION_LIMIT,
     Event,
     Session,
@@ -52,6 +51,7 @@ from renardo_loop_agent.session import (
     section_feedback,
     start_arrangement,
 )
+from renardo_loop_agent.memory import sessions as session_index
 
 # ---------------------------------------------------------------- format_events
 
@@ -801,7 +801,7 @@ def test_parallel_play_section_and_stop_playback_keep_a_consistent_state(monkeyp
 
 
 def test_set_seed_makes_variations_and_sound_sampling_reproducible(monkeypatch: pytest.MonkeyPatch) -> None:
-    from renardo_loop_agent import tools, variation
+    from renardo_loop_agent.agent import tools, variation
 
     monkeypatch.setattr(variation, "variation_rng", variation.variation_rng)  # Restored afterwards
     monkeypatch.setattr(tools, "sound_rng", tools.sound_rng)

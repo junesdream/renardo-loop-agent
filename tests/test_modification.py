@@ -12,15 +12,15 @@ from helpers import ScriptedModel, ai, call
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from renardo_loop_agent import modification, prompts
-from renardo_loop_agent.code_guard import check_code
-from renardo_loop_agent.graph import (
+from renardo_loop_agent.agent import modification, prompts
+from renardo_loop_agent.agent.graph import (
     PLAYERS_RESTORED_NOTE,
     SUBMIT_OK_TEXT,
     build_graph,
     initial_state,
 )
 from renardo_loop_agent.memory.context import LongTermMemory
+from renardo_loop_agent.security.code_guard import check_code
 
 KICK = 'k1 >> play("x...x...x...x...", dur=1/4)'
 HATS = 'h1 >> play("..-...-...-...-.", dur=1/4)'
