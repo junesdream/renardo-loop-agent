@@ -776,3 +776,25 @@ Arrangement mode does not have this bug. It has no chat input; a failed section 
 
 **Learned:** The session index was correct; the thread_ids in the checkpoint DB showed the real cause within minutes. A status check written for "the session is over" (`done`) also caught `failed`, which is only a failed turn. The checkpoints also showed why the turns failed: after the modification hint (Step 36/44) the model, or the restore, produced a loop identical to a recent proposal, and the duplicate check counted that as a failed attempt. That interaction is now listed as a limitation; fixing it is a separate step.
 
+## Step 46: Rename sessions
+
+**What:** Each entry in the sidebar "Sessions" list now has a ✏️ button ("Rename session") next to 🗑. It opens a text input with the current name plus Save / Cancel, for that entry only. Save stores a custom title, and the list shows it instead of the first prompt. For an arrangement it replaces the style and length; the icon (🔁 / 🎼), the arrangement stage and the date stay. Saving an empty input resets the entry to the default label.
+
+Details:
+- **Storage:** `memory/sessions.py` gets a nullable `custom_title` column and `rename()`. Titles are stripped, put on one line and cut to 80 characters. An empty title stores NULL.
+- **Ownership:** the UPDATE has `WHERE thread_id = ? AND user_id = ?`, so another user's session is never changed (`SESSION_NOT_FOUND`).
+- **Order:** renaming does not touch `updated_at`, so the list order stays. The thread and its checkpoints are not touched either.
+- **API:** `agent/session.py` has `rename_session()` (OK / ERROR text for the UI). `session_label()` uses the custom title and escapes Markdown characters (`\ ` * _ [ ] ~ $ < > # |`) in custom titles *and* in first prompts, so a title shows as plain text in the button label.
+- **Migration:** `migrate()` (it runs once per connection) reads `PRAGMA table_info(sessions)` and runs `ALTER TABLE sessions ADD COLUMN custom_title TEXT` only if the column is missing, the same pattern as the `user_id` migration from login. Existing rows get NULL and keep their default label. Nothing is rewritten or deleted.
+- **UI:** the session list moved from `app.py` to `ui/sessions.py` (open, rename, delete), with a small `SessionListHelpers` for what it needs from `app.py`, like the arrangement view's `AppHelpers`.
+
+**Why:** After Step 45 one session is one whole conversation, and the first prompt is often a poor name for it (e.g. "Explain pentatonic scale" for a session that ended up as a full loop). The user should be able to find a session again by a name they chose.
+
+**Alternative:**
+- Overwrite `title` itself. Rejected: the reset to the default label would need the first prompt again, which only the checkpoint has.
+- A separate table for custom titles. Rejected: one row per session already exists; a nullable column is simpler and migrates in one statement.
+- Let the agent suggest a title (LLM). Rejected for now: costs a call per session and the user still needs to be able to edit it.
+- `st.dialog` for the rename form. Rejected: an inline form below the entry matches the delete confirmation, and AppTest covers it more easily.
+
+**Learned:** Escaping belongs where the label is built, not at storage time: the stored title stays exactly what the user typed (minus whitespace), and the same escaping now also protects first prompts, which could contain Markdown too. An additive migration (nullable column, added only if missing) needs no version table, as long as every reader treats NULL as "not set".
+

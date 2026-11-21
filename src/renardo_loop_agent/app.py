@@ -28,6 +28,7 @@ from renardo_loop_agent.ui import help as ui_help
 from renardo_loop_agent.ui import login as ui_login
 from renardo_loop_agent.ui import rating as ui_rating
 from renardo_loop_agent.ui import recording as ui_recording
+from renardo_loop_agent.ui import sessions as ui_sessions
 from renardo_loop_agent.ui import usage as ui_usage
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,6 @@ def init_state() -> None:
         "playing": False,  # True after a successful play, False after Stop / New session
         "notice": None,  # Toast text to show after the next rerun
         "confirm_clear": False,  # True while the "Clear memory" confirmation is shown
-        "confirm_delete": None,  # thread_id whose delete confirmation is shown
         "mode_active": MODES[0],  # Mode of the open session; the radio differs right after a switch
         "pending_mode": None,  # Mode to select before the radio is drawn (after opening a session)
         "infos": [],  # Info events of the last agent run (e.g. kick restored), shown on the section card
@@ -223,51 +223,24 @@ def open_session(thread_id: str, settings: dict[str, Any]) -> None:
     st.rerun()
 
 
+def replace_open_session(settings: dict[str, Any]) -> None:
+    """After deleting the open session: silence its loop and continue in a fresh session."""
+    stop_before_switch()
+    st.session_state.messages = []
+    build_session(settings)
+
+
 def sessions_list(settings: dict[str, Any]) -> None:
-    """Saved sessions, newest first; a click reopens one. Untitled ones (never used) are hidden,
-    except the open session."""
-    st.header("Sessions")
-    current = current_thread_id()
-    entries = [s for s in agent.list_sessions(user_id=user()) if s.title or s.thread_id == current]
-    if not entries:
-        st.caption("No saved sessions yet.")
-        return
-    for entry in entries:
-        is_current = entry.thread_id == current
-        label = agent.session_label(entry)  # Mode and state from the saved checkpoint
-        open_column, delete_column = st.columns([5, 1])
-        if open_column.button(
-            label,
-            key=f"session_{entry.thread_id}",
-            type="primary" if is_current else "secondary",
-            disabled=is_current,
-            help="Open session" if not is_current else "Current session",
-            width="stretch",
-        ):
-            open_session(entry.thread_id, settings)
-        if delete_column.button("🗑", key=f"delete_session_{entry.thread_id}", help="Delete session"):
-            st.session_state.confirm_delete = entry.thread_id
-            st.rerun()
-        if st.session_state.confirm_delete == entry.thread_id:
-            delete_confirmation(entry.thread_id, is_current, settings)
-
-
-def delete_confirmation(thread_id: str, is_current: bool, settings: dict[str, Any]) -> None:
-    """Yes, delete / Cancel below the session. Kept loops and taste stay."""
-    st.warning("Delete this session? Kept loops and your taste stay.")
-    columns = st.columns(2)
-    if columns[0].button("Yes, delete", key=f"delete_yes_{thread_id}", type="primary"):
-        st.session_state.confirm_delete = None
-        if is_current:
-            # Silence its loop and continue in a fresh session
-            stop_before_switch()
-            st.session_state.messages = []
-            build_session(settings)
-        notify(agent.delete_session(thread_id, user_id=user()))
-        st.rerun()
-    if columns[1].button("Cancel", key=f"delete_cancel_{thread_id}"):
-        st.session_state.confirm_delete = None
-        st.rerun()
+    """The sidebar session list (ui/sessions.py): open, rename, delete."""
+    ui_sessions.sessions_list(
+        ui_sessions.SessionListHelpers(
+            user_id=user(),
+            current_thread_id=current_thread_id(),
+            open_session=lambda thread_id: open_session(thread_id, settings),
+            replace_open_session=lambda: replace_open_session(settings),
+            notify=notify,
+        )
+    )
 
 
 def taste_section() -> None:

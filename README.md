@@ -55,7 +55,7 @@ remembers what the user liked.
 | 🛡️ Code guard | AST-based static validation (not a sandbox) of every proposal: imports, files, network, Renardo server access and invented names are rejected |
 | 🎧 Preview, auto-play, recording | Plays through Renardo / SuperCollider; records a loop (30 s) or a whole arrangement to WAV + MP3 (M4A fallback) |
 | 💾 Export | Save / download the loop as `.py`; export an arrangement as JSON and as a commented `.py` with timing |
-| 🧠 Memory + taste | Sessions survive restarts; kept loops, 1-5 star ratings and a taste profile per user |
+| 🧠 Memory + taste | Sessions survive restarts and can be renamed (✏️) or deleted in the sidebar; kept loops, 1-5 star ratings and a taste profile per user |
 | 🌍 Languages | Answers in the language of the user (e.g. English, German, Korean); code comments stay English |
 | ⚙️ Settings | Persona tone, explanation level, help guide; developer settings (model, temperature, max tokens, tool switches, system prompt) behind `DEV_MODE` |
 | 💰 Tokens + budget | Tokens and estimated cost per session; a session budget stops further LLM calls |
@@ -310,7 +310,7 @@ mode for evaluation and no comparison against a run without RAG.
 
 | File (`src/renardo_loop_agent/…`) | Responsibility |
 |---|---|
-| `app.py`, `ui/` (`arrangement.py`, `recording.py`, `dev.py`, `help.py`, `login.py`, `rating.py`, `usage.py`) | Streamlit UI (no agent logic) |
+| `app.py`, `ui/` (`arrangement.py`, `sessions.py`, `recording.py`, `dev.py`, `help.py`, `login.py`, `rating.py`, `usage.py`) | Streamlit UI (no agent logic) |
 | `ui/save_dialog.py` | Native macOS "Save as" dialog (osascript) for recordings; browser download fallback |
 | `cli.py` | Command line front end (loop and `--arrange`) |
 | `agent/session.py` | Front-end independent session API: create / reopen sessions, run until the next interrupt, help, ratings, usage |

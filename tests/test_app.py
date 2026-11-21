@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -50,6 +51,7 @@ class FakeAgent:
         self.taste = TasteProfile()  # What taste_profile returns
         self.cleared = 0  # clear_memory calls
         self.deleted: list[str] = []  # delete_session calls
+        self.renamed: list[tuple[str, str | None]] = []  # rename_session calls
         self.values: dict[str, Any] = {}  # Graph state values (arrangement_values)
         self.played_sections: list[int] = []  # play_section calls
         self.users: list[str] = []  # user_id of every per-user call (sessions, taste, memory)
@@ -77,6 +79,13 @@ class FakeAgent:
         self.cleared += 1
         self.taste = TasteProfile()
         return "OK: memory cleared (2 kept loops, 5 recent proposals)."
+
+    def rename_session(self, thread_id: str, title: str | None, user_id: str = "default") -> str:
+        self.users.append(user_id)
+        self.renamed.append((thread_id, title))
+        custom = " ".join(str(title or "").split())[:80] or None
+        self.sessions = [dataclasses.replace(s, custom_title=custom) if s.thread_id == thread_id else s for s in self.sessions]
+        return "OK: session renamed." if custom else "OK: session name reset."
 
     def delete_session(self, thread_id: str, user_id: str = "default") -> str:
         self.users.append(user_id)
@@ -154,6 +163,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "taste_profile",
         "clear_memory",
         "delete_session",
+        "rename_session",
         "arrangement_values",
         "play_section",
     ):
@@ -743,6 +753,43 @@ def test_opening_a_session_stops_playback_first(fake: FakeAgent) -> None:
     assert not at.exception
     assert fake.log == ["stop", "create", "restore"]
     assert any("Session finished" in s.value for s in at.success)
+
+
+def test_rename_button_input_save_shows_the_new_title(fake: FakeAgent) -> None:
+    fake.sessions = [T2, T1]
+    at = start_app()
+    at.button(key="rename_session_t1").click().run()
+
+    field = at.text_input(key="rename_input_t1")
+    assert field.value == "Hypnotic loop with kick and snare"  # Starts with the current name
+    assert "rename_input_t2" not in {w.key for w in at.text_input}  # Only for that entry
+    field.set_value("Late night **hypnotic**").run()
+    at.button(key="rename_save_t1").click().run()
+
+    assert not at.exception
+    assert fake.renamed == [("t1", "Late night **hypnotic**")]
+    assert fake.users[-1] == TEST_USER  # Only the logged-in user's session
+    buttons = session_buttons(at)
+    assert list(buttons) == ["t2", "t1"]  # Order unchanged
+    assert buttons["t1"].label.startswith(r"🔁 Late night \*\*hypnotic\*\* · ")  # Escaped
+    assert "rename_input_t1" not in {w.key for w in at.text_input}  # Form closed
+    assert fake.created == []  # No session opened or created
+
+
+def test_rename_cancel_and_empty_save(fake: FakeAgent) -> None:
+    fake.sessions = [dataclasses.replace(T1, custom_title="Old name")]
+    at = start_app()
+    at.button(key="rename_session_t1").click().run()
+    at.button(key="rename_cancel_t1").click().run()
+    assert fake.renamed == []
+    assert session_buttons(at)["t1"].label.startswith("🔁 Old name · ")
+
+    at.button(key="rename_session_t1").click().run()
+    assert at.text_input(key="rename_input_t1").value == "Old name"
+    at.text_input(key="rename_input_t1").set_value("").run()
+    at.button(key="rename_save_t1").click().run()
+    assert fake.renamed == [("t1", "")]
+    assert session_buttons(at)["t1"].label.startswith("🔁 Hypnotic loop with kick and snare · ")  # Default again
 
 
 def test_new_session_creates_a_new_thread(fake: FakeAgent) -> None:

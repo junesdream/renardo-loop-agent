@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Sequence
@@ -481,23 +482,59 @@ def arrangement_stage(values: dict[str, Any]) -> str:
     return f"{stage} failed" if status == SECTION_FAILED else stage
 
 
+# Characters Streamlit renders as Markdown in a button label (bold, italics, code, links,
+# colored text [..], strikethrough, LaTeX, HTML): escaped, so a title shows as plain text
+_LABEL_MARKDOWN_RE = re.compile(r"([\\`*_\[\]~$<>#|])")
+
+
+def escape_label(text: str) -> str:
+    """`text` with Markdown characters escaped for a button label."""
+    return _LABEL_MARKDOWN_RE.sub(r"\\\1", text)
+
+
 def session_label(info: SessionInfo, values: dict[str, Any] | None = None) -> str:
     """List label with mode and state, e.g. '🎼 hypnotic · 3 min · section 3/6 · 17.11.' or
-    '🔁 Make a raw techno kick · 18.11.'. `values` default to the saved state."""
+    '🔁 Make a raw techno kick · 18.11.'. A custom title (rename) replaces the first prompt of a
+    loop session and the style / length of an arrangement; the icon, the arrangement stage and
+    the date stay. Titles are Markdown-escaped. `values` default to the saved state."""
     if values is None:
         values = session_values(info.thread_id)
     day = _day(info.updated_at)
+    custom = escape_label(info.custom_title) if info.custom_title else None
     if values.get("mode") == "arrange":
         source = values.get("plan") or values.get("arrange_request") or {}
-        parts = [f"🎼 {source.get('style') or 'arrangement'}"]
-        if source.get("minutes"):
-            parts.append(f"{float(source['minutes']):g} min")
+        if custom:
+            parts = [f"🎼 {custom}"]
+        else:
+            parts = [f"🎼 {source.get('style') or 'arrangement'}"]
+            if source.get("minutes"):
+                parts.append(f"{float(source['minutes']):g} min")
         parts.append(arrangement_stage(values))
+    elif custom:
+        parts = [f"🔁 {custom}"]
     else:
-        parts = [f"🔁 {shorten(info.title, LABEL_TITLE_CHARS) if info.title else 'New session'}"]
+        title = escape_label(shorten(info.title, LABEL_TITLE_CHARS)) if info.title else "New session"
+        parts = [f"🔁 {title}"]
     if day:
         parts.append(day)
     return " · ".join(parts)
+
+
+def rename_session(thread_id: str, title: str | None, user_id: str = DEFAULT_USER) -> str:
+    """Give a saved session of `user_id` a custom title (stripped, at most 80 characters); an
+    empty title resets it to the default label. Thread, history and list order stay. Another
+    user's session is not renamed (SESSION_NOT_FOUND).
+
+    Returns 'OK: ...' or 'ERROR: ...' for the UI.
+    """
+    try:
+        renamed = session_index.rename(thread_id, title, user_id=user_id)
+    except sqlite3.Error as exc:
+        logger.exception("Renaming session %s failed", thread_id)
+        return f"ERROR: could not rename session: {exc}"
+    if not renamed:
+        return SESSION_NOT_FOUND
+    return "OK: session renamed." if session_index.clean_custom_title(title) else "OK: session name reset."
 
 
 def delete_session(thread_id: str, user_id: str = DEFAULT_USER) -> str:

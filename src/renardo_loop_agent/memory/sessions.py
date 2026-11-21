@@ -6,6 +6,10 @@ was created and last used. All SQL for the index lives here.
 
 Every session belongs to one user: lists, opening and deleting only see the user's own sessions.
 Rows from before login existed get user_id 'default' (column added by migration, no data loss).
+
+A user can rename a session (Step 46): the custom title is a separate nullable column, so the
+first prompt (title) stays and NULL means "show the default label". Renaming never changes
+updated_at, so the list order stays.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from renardo_loop_agent.memory import db
 from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 
 TITLE_CHARS = 60
+CUSTOM_TITLE_CHARS = 80
 DEFAULT_LIMIT = 30
 
 _SCHEMA = """
@@ -28,12 +33,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     title      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    user_id    TEXT NOT NULL DEFAULT 'default'
+    user_id    TEXT NOT NULL DEFAULT 'default',
+    custom_title TEXT
 )
 """
 # Tables from before login have no user_id column: add it, old rows become the default user's
 _MIGRATE_USER = "ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'"
 _USER_INDEX = "CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id, updated_at)"
+# Tables from before Step 46 have no custom_title column: add it, old rows get NULL (default label)
+_MIGRATE_CUSTOM_TITLE = "ALTER TABLE sessions ADD COLUMN custom_title TEXT"
 
 _lock = threading.Lock()  # Guards _connections and every statement on them
 _connections: dict[Path, sqlite3.Connection] = {}
@@ -48,6 +56,7 @@ class SessionInfo:
     created_at: str
     updated_at: str
     user_id: str = DEFAULT_USER
+    custom_title: str | None = None  # Set by the user (rename); None: the default label
 
 
 def _now() -> str:
@@ -76,11 +85,15 @@ def _connection(path: str | Path | None) -> sqlite3.Connection:
 
 
 def migrate(conn: sqlite3.Connection) -> bool:
-    """Add the user_id column to a table from before login (old rows: 'default'); True if added."""
+    """Add the columns an older table lacks, each only if it is missing: user_id (from before
+    login, old rows: 'default') and custom_title (from before Step 46, old rows: NULL). True if
+    user_id was added. Safe to run on every connection."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
     added = "user_id" not in columns
     if added:
         conn.execute(_MIGRATE_USER)
+    if "custom_title" not in columns:
+        conn.execute(_MIGRATE_CUSTOM_TITLE)
     conn.execute(_USER_INDEX)
     return added
 
@@ -92,7 +105,31 @@ def _row_to_info(row: sqlite3.Row) -> SessionInfo:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         user_id=row["user_id"],
+        custom_title=row["custom_title"],
     )
+
+
+def clean_custom_title(title: str | None) -> str | None:
+    """One line, stripped, at most CUSTOM_TITLE_CHARS characters; None for an empty title."""
+    flat = " ".join(str(title or "").split())
+    return flat[:CUSTOM_TITLE_CHARS] or None
+
+
+def rename(
+    thread_id: str, title: str | None, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
+) -> bool:
+    """Set the custom title of a session of `user_id` (an empty title resets it to the default
+    label). True if the session exists and belongs to the user; another user's session is never
+    changed. updated_at stays, so the list order does not change."""
+    custom = clean_custom_title(title)
+    with _lock:
+        conn = _connection(db_path)
+        changed = conn.execute(
+            "UPDATE sessions SET custom_title = ? WHERE thread_id = ? AND user_id = ?",
+            (custom, thread_id, check_user_id(user_id)),
+        ).rowcount
+        conn.commit()
+    return changed > 0
 
 
 def create(
