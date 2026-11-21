@@ -918,3 +918,27 @@ The generic `allowed_params` path (whole-line restore after one hint) stays for 
 
 **Learned:** A restore that works per line is too coarse once the allowed change is smaller than a line: it throws away the right change together with the wrong one. AST positions are precise enough for value-level edits, as long as UTF-8 byte offsets are converted to characters (a comment with "ä" before a value would shift them). An explanation that has to match the code should come from the code; the LLM's text is a remark at best.
 
+## Step 51: Sidebar and playback controls tidy-up
+
+**What:** UI-only changes; no agent logic was touched.
+1. **Sessions expander.** The sidebar session list is now an `st.expander` "Sessions (N)" (`ui/sessions.py`).
+   - It is collapsed when a session is open, and expanded when none is (first visit, after login) so the user can pick one.
+   - It shows the 8 newest entries. A "Show all (N)" toggle appears only above 8 and shows the rest.
+   - The open session is always visible, highlighted and disabled as before, even when it is older than the first 8.
+   - ✏️ rename and 🗑 delete work unchanged (each entry is now `session_entry()`).
+2. **Playback bar in the main area** (`ui/playback.py`). Stop and Play again moved out of the sidebar into one bordered bar directly above the chat input (at the end of the view in arrangement mode). The ⏺ Record loop controls moved into the same bar.
+   - **When it shows:** a loop is playing, a loop was played in this session (`played_once`, set by every successful play of the app and reset by a new or opened session), a recording runs, or the Renardo runtime is up. The last one covers plays that run through the graph, e.g. a section preview.
+   - **Unchanged:** keys `stop` / `play_again` and the behaviour (Stop also ends auto-play and recordings; Play again only when play_code is on, there is code and nothing is playing). The labels are now "■ Stop playback" / "▶ Play again".
+3. **What stays in the sidebar:** login, mode, persona, help, New session, the sessions expander, taste, usage, track (Save / Download) and the developer settings.
+4. `app.py` only wires the helpers (`playback_helpers()`). The help guide's quickstart and app description name the new places, so "Ask the guide" does not point to the old sidebar buttons.
+
+**Why:** After Steps 45-46 a user collects many sessions, and the long list pushed taste, usage and track far down the sidebar. Stop sat in the sidebar far from the music: in the main area it is next to the proposal and the chat, where the user listens and decides. A Stop button that shows when nothing ever played only adds noise.
+
+**Alternative:**
+- **Paginate the session list (pages of 8).** Rejected: a toggle is one click and keeps the open session's place. A search box is a later option if lists get long.
+- **Always show the playback bar.** Rejected: an inactive Stop / Play again before the first loop confuses more than it helps.
+- **`st.bottom` / a fixed footer.** Rejected: the chat input is already pinned to the bottom, and a second pinned element covers the proposal card on small screens. The bar sits right above it in the flow instead.
+- **Key the visibility only on `playing`.** Rejected: after Stop, Play again must stay reachable.
+
+**Learned:** Moving widgets is safe when their keys stay the same: the existing Play-again tests only needed the "visible before any play" assumption removed. Visibility needs a second source besides the app's own flags: plays inside the graph (section previews, auto-play) never pass through `app.play()`, so the runtime state is the reliable "something played" signal. Help texts that describe the UI are part of the UI and have to move with it.
+

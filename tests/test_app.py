@@ -257,8 +257,9 @@ def test_sidebar_settings_tools_and_buttons(fake: FakeAgent) -> None:
     for name in ("search_sounds", "search_docs", "validate_code", "play_code", "save_track"):
         assert at.checkbox(key=f"tool_{name}").value is True
 
-    for key in ("new_session", "stop", "save"):
+    for key in ("new_session", "save"):
         assert at.button(key=key) is not None
+    assert "stop" not in button_keys(at)  # Playback bar only after a play (Step 51)
     assert at.button(key="save").disabled  # No code yet
     assert at.title[0].value == "Renardo Loop Agent"
 
@@ -697,7 +698,7 @@ def test_sidebar_lists_saved_sessions(fake: FakeAgent) -> None:
     buttons = session_buttons(at)
     assert list(buttons) == ["t2", "t1"]  # Newest first; never-used untitled sessions are hidden
     assert buttons["t1"].label.startswith("🔁 Hypnotic loop with kick and snare · ")  # Loop session
-    assert any(h.value == "Sessions" for h in at.sidebar.header)
+    assert [e.label for e in at.sidebar.expander if e.label.startswith("Sessions")] == ["Sessions (2)"]
 
 
 def test_sidebar_without_sessions_shows_hint(fake: FakeAgent) -> None:
@@ -881,6 +882,103 @@ def test_rate_limited_reject_keeps_the_code_card(fake: FakeAgent) -> None:
     assert card_button(at, "reject") is not None
     assert [m.markdown[0].value for m in at.chat_message] == chat_before
     assert at.session_state["status"] == "awaiting_confirm"
+
+
+# ---------------------------------------------------------------- Step 51: sidebar and playback bar
+
+
+def many_sessions(count: int) -> list[SessionInfo]:
+    """`count` titled sessions, newest first (s00 is the newest)."""
+    return [
+        SessionInfo(f"s{i:02d}", f"Loop {i:02d}", "2026-11-20T09:00:00+00:00", f"2026-11-21T{23 - i:02d}:00:00+00:00")
+        for i in range(count)
+    ]
+
+
+def sessions_expander(at: AppTest) -> Any:
+    [expander] = [e for e in at.sidebar.expander if e.label.startswith("Sessions")]
+    return expander
+
+
+def test_sessions_are_in_an_expander_expanded_without_an_open_session(fake: FakeAgent) -> None:
+    fake.sessions = [T2, T1]
+    at = start_app()
+    expander = sessions_expander(at)
+    assert expander.label == "Sessions (2)"
+    assert expander.proto.expanded is True  # No open session yet
+    assert set(session_buttons(at)) == {"t2", "t1"}
+
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    send(at, "Make a raw techno kick")  # Now a session is open
+    assert sessions_expander(at).proto.expanded is False
+
+
+def test_eight_newest_sessions_then_show_all(fake: FakeAgent) -> None:
+    fake.sessions = many_sessions(11)
+    at = start_app()
+    assert sessions_expander(at).label == "Sessions (11)"
+    assert list(session_buttons(at)) == [f"s{i:02d}" for i in range(8)]
+    toggle = at.toggle(key="sessions_show_all")
+    assert toggle.label == "Show all (11)"
+
+    toggle.set_value(True).run()
+    assert list(session_buttons(at)) == [f"s{i:02d}" for i in range(11)]
+    # Rename and delete still work for an entry beyond the first eight
+    at.button(key="rename_session_s10").click().run()
+    at.text_input(key="rename_input_s10").set_value("Old jam").run()
+    at.button(key="rename_save_s10").click().run()
+    assert fake.renamed == [("s10", "Old jam")]
+    at.button(key="delete_session_s09").click().run()
+    at.button(key="delete_yes_s09").click().run()
+    assert fake.deleted == ["s09"]
+
+
+def test_no_show_all_toggle_for_eight_or_fewer(fake: FakeAgent) -> None:
+    fake.sessions = many_sessions(8)
+    at = start_app()
+    assert len(session_buttons(at)) == 8
+    assert not [t for t in at.toggle if t.key == "sessions_show_all"]
+
+
+def test_open_session_beyond_the_first_eight_stays_visible_and_highlighted(fake: FakeAgent) -> None:
+    fake.sessions = many_sessions(10)
+    fake.restored["s09"] = RestoredSession(messages=[{"role": "user", "text": "Loop 09"}], status="done")
+    at = start_app()
+    at.toggle(key="sessions_show_all").set_value(True).run()
+    session_buttons(at)["s09"].click().run()
+    at.toggle(key="sessions_show_all").set_value(False).run()
+
+    buttons = session_buttons(at)
+    assert list(buttons) == [*(f"s{i:02d}" for i in range(8)), "s09"]
+    assert buttons["s09"].disabled and buttons["s09"].proto.type == "primary"
+
+
+def test_playback_bar_is_hidden_until_something_played(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    assert "stop" not in button_keys(at) and "play_again" not in button_keys(at)
+
+    card_button(at, "play").click().run()
+    assert "stop" in button_keys(at)
+    assert "stop" not in {b.key for b in at.sidebar.button}  # In the main area, not the sidebar
+    assert "record_loop" in button_keys(at)  # The loop recorder is part of the bar
+
+    at.button(key="stop").click().run()
+    assert {"stop", "play_again"} <= button_keys(at)  # A loop was played: the bar stays
+
+
+def test_playback_bar_shows_while_the_runtime_is_up(fake: FakeAgent) -> None:
+    """E.g. after a section preview that played through the graph."""
+    fake.runtime = True
+    at = start_app()
+    assert "stop" in button_keys(at)
+    assert "play_again" not in button_keys(at)  # No loop yet
+
+
+def test_playback_bar_is_reset_by_a_new_session(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    at.button(key="new_session").click().run()
+    assert "stop" not in button_keys(at)
 
 
 def test_new_session_creates_a_new_thread(fake: FakeAgent) -> None:

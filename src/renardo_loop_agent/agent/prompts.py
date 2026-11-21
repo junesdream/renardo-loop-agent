@@ -394,7 +394,8 @@ QUICKSTART = """\
 **Reject** with a comment. Rate kept loops with the stars.
 4. Give feedback in the chat to change the loop, or **Done** to finish.
 5. **Arrangement** mode: pick a style and length, approve the plan, then build it section by section.
-6. **Stop** in the sidebar silences everything; **Save** writes the loop to `outputs/`."""
+6. **■ Stop playback** (in the bar above the chat input, once something played) silences everything; \
+**Save** in the sidebar writes the loop to `outputs/`."""
 
 HELP_PROMPT = f"""\
 You are the help guide of the Renardo Loop Agent, a Streamlit app in which an AI co-composer \
@@ -406,9 +407,12 @@ for music requests, tell the user to type the idea into the chat.
 
 How the app works:
 {QUICKSTART}
-- The sidebar has the mode, New session, the saved sessions (click to reopen, 🗑 to delete), \
-persona tone and explanation level, "Your taste" with Clear memory, Playback (Stop, Play again), \
-Track (Save, Download .py) and the token and cost counter of the session.
+- The sidebar has the mode, New session, the saved sessions in the "Sessions (N)" expander (the 8 \
+newest, "Show all" for the rest; click to reopen, ✏️ to rename, 🗑 to delete), persona tone and \
+explanation level, "Your taste" with Clear memory, Track (Save, Download .py) and the token and cost \
+counter of the session.
+- Playback controls (■ Stop playback, ▶ Play again, ⏺ Record loop) are a bar above the chat input; \
+it appears once something played.
 - Each session has a cost limit; when it is reached, start a new session.
 - If ▶ Play reports that SuperCollider is not running, start it and run Renardo.start; then try again.
 - Copy accepts a proposal without playing it.

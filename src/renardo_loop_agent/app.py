@@ -27,6 +27,7 @@ from renardo_loop_agent.ui import arrangement as ui_arrangement
 from renardo_loop_agent.ui import dev as ui_dev
 from renardo_loop_agent.ui import help as ui_help
 from renardo_loop_agent.ui import login as ui_login
+from renardo_loop_agent.ui import playback as ui_playback
 from renardo_loop_agent.ui import rating as ui_rating
 from renardo_loop_agent.ui import recording as ui_recording
 from renardo_loop_agent.ui import sessions as ui_sessions
@@ -116,6 +117,8 @@ def play(code: str) -> str:
     """Play code through the session layer and remember whether it is playing."""
     result = agent.play_code(code)
     st.session_state.playing = not agent.is_error(result)
+    if st.session_state.playing:
+        ui_playback.mark_played()  # The control bar stays for this session (Step 51)
     return result
 
 
@@ -198,6 +201,7 @@ def stop_before_switch() -> None:
     if st.session_state.session is not None or st.session_state.playing:
         notify(agent.stop_playback())
     st.session_state.playing = False
+    ui_playback.reset()
 
 
 def new_session(settings: dict[str, Any]) -> bool:
@@ -395,7 +399,7 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
 
 
 def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
-    """User functions only (mode, persona, help, sessions, taste, usage, playback, track); the
+    """User functions only (mode, persona, help, sessions, taste, usage, track); the
     developer settings come in as `dev` (ui_dev). Returns the settings for the next session."""
     with st.sidebar:
         ui_login.logout_section(stop_before_switch)
@@ -437,28 +441,8 @@ def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
         taste_section()
         ui_usage.usage_section(st.session_state.session)
 
-        st.header("Playback")
+        # Playback controls (Stop, Play again, record) are a bar in the main area (ui/playback.py)
         code = current_code()
-        if st.button("Stop", key="stop", width="stretch"):
-            ui_recording.stop()  # Also auto-play and a running recording
-            st.session_state.playing = False
-            notify(agent.stop_playback())
-            st.rerun()
-        play_allowed = bool(applied and applied["play_enabled"])
-        if (
-            play_allowed
-            and code
-            and not st.session_state.playing
-            and st.button("Play again", key="play_again", width="stretch")
-        ):
-            result = play(code)
-            if agent.is_error(result):  # e.g. SuperCollider not running: shown as an error
-                st.session_state.play_error = result
-            else:
-                st.session_state.play_error = None
-                notify(result)
-            st.rerun()
-
         st.header("Track")
         name = st.text_input("Track name", value="loop", key="track_name")
         save_tools = applied["tools"] if applied is not None else settings["tools"]
@@ -567,6 +551,18 @@ def feedback_panel() -> None:
                 run_agent(agent.feedback_resume(action.message))
 
 
+def playback_helpers(loop_mode: bool) -> ui_playback.PlaybackHelpers:
+    """What the playback control bar needs from the app."""
+    applied = st.session_state.applied_settings
+    return ui_playback.PlaybackHelpers(
+        code=current_code(),
+        play_allowed=bool(applied and applied["play_enabled"]),
+        play=play,
+        notify=notify,
+        loop_mode=loop_mode,
+    )
+
+
 def main() -> None:
     st.set_page_config(page_title="Renardo Loop Agent", page_icon="🎛️")
     init_state()
@@ -601,6 +597,7 @@ def main() -> None:
             run=run_agent, new_session=lambda: new_session(settings), add_message=add_message, notify=notify
         )
         ui_arrangement.render(settings, helpers)
+        ui_playback.control_bar(playback_helpers(loop_mode=False))
         return
 
     for message in st.session_state.messages:
@@ -620,10 +617,11 @@ def main() -> None:
         feedback_panel()
     elif st.session_state.status == "done":
         st.success("Session finished. Type to continue here, or start a New session.")
-    if st.session_state.playing or st.session_state.get("perf_recording") is not None:
-        ui_recording.loop_controls()  # Record the playing loop (30 s)
-    elif st.session_state.status == "failed":
+    recording_shown = st.session_state.playing or st.session_state.get("perf_recording") is not None
+    if not recording_shown and st.session_state.status == "failed":
         st.error(f"The agent stopped: {st.session_state.last_error or 'unknown error'}")
+    # Stop / Play again / record loop, directly above the chat input (Step 51)
+    ui_playback.control_bar(playback_helpers(loop_mode=True))
 
     blocked = budget_reached()
     if blocked:

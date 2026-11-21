@@ -34,6 +34,7 @@ from renardo_loop_agent.music.export import (
 )
 from renardo_loop_agent.rag.sound_library import INSTRUMENTS
 from renardo_loop_agent.security.code_guard import KICK_RULES
+from renardo_loop_agent.ui import playback as ui_playback
 from renardo_loop_agent.ui import recording as ui_recording
 
 SECTION_NAMES: tuple[str, ...] = get_args(SectionName)
@@ -315,6 +316,7 @@ def done_card(index: int, code: str, ui: AppHelpers) -> None:
         st.session_state.playing = not failed
         st.session_state.arr_error = result if failed else None  # e.g. SuperCollider not running
         if not failed:
+            ui_playback.mark_played()  # The playback bar stays (Step 51)
             ui.notify(result)
         st.rerun()
 

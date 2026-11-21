@@ -49,6 +49,7 @@ remembers what the user liked.
 | Feature | What it does |
 |---|---|
 | 🔁 Loop mode | Describe a loop, preview it (▶ Play), Keep / Reject with a comment, refine it in the chat |
+| 🖥️ UI layout | Sidebar: login, mode, persona, help, New session, a collapsible "Sessions (N)" list (8 newest, "Show all"), taste, usage, track, developer settings. Main area: chat, proposal cards and a playback bar (■ Stop playback, ▶ Play again, ⏺ Record loop) above the chat input, shown once something played |
 | 🎚️ Mix review | A deterministic mixing stage (plugin): gain, low end, dry kick / bass, centered low end, masking and scale clashes; "🎚️ Mix" or *"fix the mix"* lets the agent fix only mix parameters |
 | 🎼 Arrangement mode | Plan a 3-10 minute track (style, tempo, sections), approve / edit / reject the plan, build it section by section |
 | 🔎 Agentic RAG | Searches the sound library (187 snippets auditioned, 183 kept) and the Renardo tutorials before writing code |
