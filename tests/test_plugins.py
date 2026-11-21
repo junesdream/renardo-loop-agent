@@ -17,7 +17,13 @@ from renardo_loop_agent import plugins
 from renardo_loop_agent.agent import tools
 from renardo_loop_agent.agent.graph import build_graph, initial_state
 from renardo_loop_agent.plugins import PluginSpec, load_plugins
-from renardo_loop_agent.plugins.scale_notes import direct_answer, scale_notes_tool
+from renardo_loop_agent.plugins.scale_notes import (
+    HINT_PREFIX,
+    direct_answer,
+    prompt_hint,
+    scale_notes_tool,
+)
+from renardo_loop_agent.security.code_guard import check_code
 
 PREFIX = "renardo_loop_agent.plugins."
 
@@ -222,7 +228,7 @@ def test_unknown_root_and_missing_scale_are_errors() -> None:
 @pytest.mark.parametrize(
     ("message", "start"),
     [
-        ("which notes are in the dorian scale?", "C dorian: C D D# F G A A# (Scale.dorian). In a player use scale degrees 0-6"),
+        ("which notes are in the dorian scale?", "C dorian: C D D# F G A A# (Scale.dorian). Minor with a raised 6th"),
         ("Minor scale notes", "C minor: C D D# F G G# A#"),
         ("What is the D dorian scale?", "D dorian: D E F G A B C"),
         ("notes in the dorian scale in D", "D dorian: D E F G A B C"),
@@ -241,7 +247,8 @@ def test_direct_answer_for_scale_questions(message: str, start: str) -> None:
 def test_direct_answer_explains_degrees_not_semitones() -> None:
     """Live test: listed semitones were used as degrees with scale= and jumped octaves."""
     assert direct_answer("which notes are in the dorian scale?") == (
-        "C dorian: C D D# F G A A# (Scale.dorian). In a player use scale degrees 0-6, "
+        "C dorian: C D D# F G A A# (Scale.dorian). Minor with a raised 6th: dark but less sad than minor, "
+        "common in deep and Detroit techno. In a player use scale degrees 0-6, "
         "e.g. bass([0, 2, 4], scale=Scale.dorian); 7 is the next octave."
     )
     assert direct_answer("What is the D dorian scale?").endswith(
@@ -257,7 +264,6 @@ def test_direct_answer_explains_degrees_not_semitones() -> None:
         "make a dorian bassline",
         "make a loop with notes in the dorian scale",
         "add a phrygian synth",
-        "notes in the polka scale",  # Not a Renardo scale
         "what is my dark dorian scale",
         "hypnotic techno with a rolling kick",
         "",
@@ -271,6 +277,165 @@ def test_scale_notes_registers_its_hook() -> None:
     assert tools.PLUGINS["scale_notes"].direct_answer is direct_answer
     assert ("scale_notes", direct_answer) in tools.plugin_direct_answers({"scale_notes"})
     assert tools.plugin_direct_answers({"search_sounds"}) == []  # Switched off: not asked
+    assert tools.PLUGINS["scale_notes"].prompt_hint is prompt_hint
+    assert ("scale_notes", prompt_hint) in tools.plugin_prompt_hints({"scale_notes"})
+    assert tools.plugin_prompt_hints({"search_sounds"}) == []
+
+
+# ---------------------------------------------------------------- explain phrasing and aliases (Step 43)
+
+PENTATONIC_HEADER = (
+    '"pentatonic" means 2 scales in Renardo: Scale.majorPentatonic and Scale.minorPentatonic '
+    "(there is no Scale.pentatonic)."
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Explain the dorian scale",
+        "explain dorian",
+        "What is the dorian scale?",
+        "what's dorian",
+        "Tell me about the dorian scale",
+        "Which notes are in dorian?",
+        "notes of the dorian scale",
+        "Explain the dorian mode to me",
+    ],
+)
+def test_explain_phrasings_for_dorian(message: str) -> None:
+    answer = direct_answer(message)
+    assert answer is not None and answer.startswith("C dorian: C D D# F G A A# (Scale.dorian). Minor with a raised 6th")
+    assert answer.endswith("e.g. bass([0, 2, 4], scale=Scale.dorian); 7 is the next octave.")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Explain pentatonic scale",  # Live test: built a loop with Scale.dorian
+        "Explain mir pentatonic scale",  # Live test, mixed German / English
+        "explain the pentatonic scale",
+        "What is the pentatonic scale?",
+        "which notes are in the pentatonic scale?",
+        "Tell me about pentatonic",
+    ],
+)
+def test_plain_pentatonic_answers_major_and_minor(message: str) -> None:
+    answer = direct_answer(message)
+    assert answer is not None
+    header, major, minor = answer.split("\n")
+    assert header == PENTATONIC_HEADER
+    assert major.startswith("- C majorPentatonic: C D E G A (Scale.majorPentatonic). Five notes without half steps")
+    assert minor.startswith("- C minorPentatonic: C D# F G A# (Scale.minorPentatonic). Five notes without half steps")
+    assert major.endswith("bass([0, 2, 4], scale=Scale.majorPentatonic); 5 is the next octave.")
+    assert minor.endswith("bass([0, 2, 4], scale=Scale.minorPentatonic); 5 is the next octave.")
+
+
+@pytest.mark.parametrize(
+    ("message", "start"),
+    [
+        ("Explain the minor pentatonic scale", "C minorPentatonic: C D# F G A# (Scale.minorPentatonic)."),
+        ("what is the pentatonic minor scale", "C minorPentatonic: C D# F G A#"),
+        ("notes of the major pentatonic scale", "C majorPentatonic: C D E G A"),
+        ("explain A minor pentatonic", "A minorPentatonic: A C D E G"),
+        ("explain the natural minor scale", "C minor: C D D# F G G# A#"),
+        ("what is the ionian mode", "C major: C D E F G A B"),
+        ("explain the harmonic minor scale", "C harmonicMinor: C D D# F G G# B"),
+        ("what is the half diminished scale", "C halfDim:"),
+        ("explain the super locrian scale", "C altered:"),
+        ("explain dorian in D", "D dorian: D E F G A B C"),
+    ],
+)
+def test_aliases_map_to_renardo_names(message: str, start: str) -> None:
+    answer = direct_answer(message)
+    assert answer is not None and answer.startswith(start)
+
+
+@pytest.mark.parametrize(
+    ("message", "start"),
+    [
+        ("Erkläre die Pentatonik", '"Pentatonik" means 2 scales in Renardo: Scale.majorPentatonic and Scale.minorPentatonic'),
+        ("Was ist die Moll-Tonleiter?", "C minor: C D D# F G G# A# (Scale.minor)."),
+        ("Was ist eine dorische Tonleiter?", "C dorian:"),
+        ("Erkläre mir die Moll-Pentatonik", "C minorPentatonic:"),
+        ("Welche Töne sind in der Molltonleiter?", "C minor:"),
+        ("Was ist die D-Dur-Tonleiter?", "D major: D E F# G A B C#"),
+    ],
+)
+def test_german_questions(message: str, start: str) -> None:
+    answer = direct_answer(message)
+    assert answer is not None and answer.startswith(start)
+
+
+@pytest.mark.parametrize(
+    "message", ["explain the polka scale", "notes in the polka scale", "What is the zorbatonic scale?"]
+)
+def test_unknown_scale_in_a_question_lists_the_available_scales(message: str) -> None:
+    answer = direct_answer(message)
+    assert answer is not None
+    assert answer.startswith('Renardo has no scale called "')
+    assert "Available scales: aeolian, altered," in answer
+    assert "minorPentatonic" in answer and "majorPentatonic" in answer and "dorian" in answer
+    assert ">>" not in answer  # No code
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "make a pentatonic bassline",
+        "loop with dorian synth",
+        "explain how to play the pentatonic scale",  # "play": a request for the agent
+        "Mach eine Bassline in Moll",
+        "what is the best scale for acid?",  # Not a scale name
+        "what is dur=1/4?",  # Renardo's dur, not German "Dur"
+        "explain the blues",  # A genre, not "the blues scale"
+        "what is acid techno",
+        "explain this loop",
+    ],
+)
+def test_build_requests_and_other_questions_get_no_direct_answer(message: str) -> None:
+    assert direct_answer(message) is None
+
+
+def test_explain_question_is_answered_without_llm_call() -> None:
+    graph, config = run_graph(FailingModel(), "Explain pentatonic scale")
+    state = graph.get_state(config).values
+    assert state["reply"].startswith(PENTATONIC_HEADER)
+    assert state["code"] == "" and state["attempts"] == 0
+    assert state["status"] == "awaiting_feedback"
+
+
+def test_unknown_scale_question_is_answered_without_llm_call() -> None:
+    graph, config = run_graph(FailingModel(), "explain the polka scale")
+    reply = graph.get_state(config).values["reply"]
+    assert reply.startswith('Renardo has no scale called "polka". Available scales:')
+
+
+# ---------------------------------------------------------------- prompt_hint (scale_notes)
+
+
+def test_prompt_hint_names_the_real_renardo_scales() -> None:
+    hint = prompt_hint("make a pentatonic bassline")
+    assert hint is not None and hint.startswith(HINT_PREFIX)
+    assert '"pentatonic" = Scale.majorPentatonic (5 notes: degrees 0-4, 5 = next octave) or ' in hint
+    assert "Scale.minorPentatonic (5 notes: degrees 0-4, 5 = next octave)" in hint
+    assert "scale degrees (0 = root), not semitones" in hint
+    assert '"dorian" = Scale.dorian (7 notes: degrees 0-6, 7 = next octave)' in prompt_hint("loop with dorian synth")
+    assert '"minor pentatonic" = Scale.minorPentatonic (' in prompt_hint("a minor pentatonic riff")
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["a minor bassline with acid", "hypnotic techno with a rolling kick", "a custom loop", "dur=1/4 please", ""],
+)
+def test_no_prompt_hint_without_a_scale(message: str) -> None:
+    assert prompt_hint(message) is None
+
+
+def test_hinted_scale_names_pass_the_code_guard() -> None:
+    for name in ("majorPentatonic", "minorPentatonic", "dorian"):
+        assert check_code(f"b1 >> bass([0, 2, 4], dur=1/2, scale=Scale.{name})").ok
+    assert not check_code("b1 >> bass([0, 2, 4], dur=1/2, scale=Scale.pentatonic)").ok  # Does not exist
 
 
 # ---------------------------------------------------------------- direct_answer in the graph
@@ -340,6 +505,57 @@ def test_build_request_still_goes_to_the_agent() -> None:
     graph, config = run_graph(model, "make a dorian bassline")
     assert len(model.received) == 1
     assert graph.get_state(config).values["code"] == GOOD_CODE
+
+
+def hint_messages(model: ScriptedModel, call_index: int = 0) -> list[str]:
+    return [str(m.content) for m in model.received[call_index] if str(m.content).startswith(HINT_PREFIX)]
+
+
+def test_build_request_sends_the_scale_hint_to_the_llm() -> None:
+    code = 'k1 >> play("x...x...x...x...", dur=1/4)\nb1 >> bass([0, 2, 4, 3], dur=1/2, scale=Scale.minorPentatonic)'
+    model = ScriptedModel(responses=[submit(code=code)])
+    graph, config = run_graph(model, "make a pentatonic bassline")
+    assert len(model.received) == 1  # Not a direct answer: the agent builds the loop
+    assert hint_messages(model) == [prompt_hint("make a pentatonic bassline")]
+    state = graph.get_state(config).values
+    assert state["code"] == code and state["status"] == "awaiting_confirmation"
+    assert not any(str(m.content).startswith(HINT_PREFIX) for m in state["messages"])  # Transient
+
+
+def test_scale_hint_stays_during_retries_of_the_turn() -> None:
+    model = ScriptedModel(responses=[ai(content="no tool call"), submit()])
+    run_graph(model, "make a pentatonic bassline")
+    assert len(model.received) == 2  # Reminder round
+    assert hint_messages(model, 1) == [prompt_hint("make a pentatonic bassline")]
+
+
+# Two tests, not one: both runs submit GOOD_CODE, and a second run in the same test shares the
+# test's memory DB, so the repeat check rejects the code as "identical to a recent one" (correct).
+def test_no_scale_hint_when_the_plugin_is_off() -> None:
+    model = ScriptedModel(responses=[submit()])
+    run_graph(model, "make a pentatonic bassline", enabled_tools={"search_sounds"})
+    assert len(model.received) == 1
+    assert hint_messages(model) == []
+
+
+def test_no_scale_hint_when_no_scale_is_named() -> None:
+    model = ScriptedModel(responses=[submit()])
+    run_graph(model, "Make a raw techno kick")
+    assert len(model.received) == 1
+    assert hint_messages(model) == []
+
+
+def test_prompt_hint_exception_is_logged_and_the_turn_goes_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(message: str) -> str | None:
+        raise RuntimeError("hint exploded")
+
+    monkeypatch.setitem(tools.PLUGINS, "scale_notes", tools.PLUGINS["scale_notes"].model_copy(update={"prompt_hint": broken}))
+    model = ScriptedModel(responses=[submit()])
+    graph, config = run_graph(model, "make a pentatonic bassline")
+    assert graph.get_state(config).values["code"] == GOOD_CODE
+    assert any("prompt_hint of plugin scale_notes failed" in r.getMessage() and r.exc_info for r in caplog.records)
 
 
 def test_scale_question_beats_the_unsupported_genre_check() -> None:

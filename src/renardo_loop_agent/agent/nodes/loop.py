@@ -33,6 +33,7 @@ from renardo_loop_agent.agent.nodes.common import (
 )
 from renardo_loop_agent.agent.state import (
     MAX_DIRECT_ANSWER_CHARS,
+    MAX_PROMPT_HINT_CHARS,
     PLUGIN_ANSWER_CALL_PREFIX,
     REPLY_TOOL_NAME,
     UNSUPPORTED_GENRE_CALL_PREFIX,
@@ -53,10 +54,42 @@ def new_user_text(state: AgentState) -> str | None:
     if not messages or not isinstance(messages[-1], HumanMessage):
         return None
     text = str(messages[-1].content)
+    return None if is_graph_text(text) else text
+
+
+def is_graph_text(text: str) -> bool:
+    """True for the HumanMessages the graph writes itself (reminder, reject without comment,
+    play error), which are no user input."""
     play_error_start = prompts.PLAY_ERROR_TEMPLATE.split("{", 1)[0]
-    if text in (prompts.REMINDER, prompts.REJECT_WITHOUT_COMMENT) or text.startswith(play_error_start):
-        return None
-    return text
+    return text in (prompts.REMINDER, prompts.REJECT_WITHOUT_COMMENT) or text.startswith(play_error_start)
+
+
+def latest_user_text(state: AgentState) -> str | None:
+    """The newest message the user wrote in this session (also during tool rounds and retries of
+    the turn), or None."""
+    for message in reversed(state.get("messages") or []):
+        if isinstance(message, HumanMessage) and not is_graph_text(str(message.content)):
+            return str(message.content)
+    return None
+
+
+def plugin_hint_texts(text: str, hooks: Sequence[tuple[str, Callable[[str], str | None]]]) -> list[str]:
+    """The prompt hints of the enabled plugins for a user message (plugins: prompt_hint). A hook
+    that raises or returns something else than text is logged and skipped."""
+    hints: list[str] = []
+    for name, hook in hooks:
+        try:
+            hint = hook(text)
+        except Exception:  # Plugin code must never break a turn
+            logger.exception("prompt_hint of plugin %s failed; continuing without it", name)
+            continue
+        if hint is None:
+            continue
+        if not isinstance(hint, str) or not hint.strip():
+            logger.error("prompt_hint of plugin %s returned %r, not text; ignored", name, type(hint).__name__)
+            continue
+        hints.append(hint.strip()[:MAX_PROMPT_HINT_CHARS])
+    return hints
 
 
 def is_first_request(state: AgentState) -> bool:
@@ -110,7 +143,7 @@ def language_message(code: str) -> str:
 def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[str, Any]]:
     """The agent node, bound to the graph's model, memory, prompt settings and plugin hooks."""
     explanation, tone, style_info, mem = ctx.explanation, ctx.tone, ctx.style_info, ctx.mem
-    direct_hooks, bound_model = ctx.direct_hooks, ctx.bound_model
+    direct_hooks, hint_hooks, bound_model = ctx.direct_hooks, ctx.hint_hooks, ctx.bound_model
     auto_style_lookup, call_llm = ctx.auto_style_lookup, ctx.call_llm
 
     def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
@@ -118,7 +151,8 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
         Loop mode: before the first call of a user turn, a style named in the user's message is
         looked up once per session (auto style lookup; arrangement: the planner does it).
         Before that, without any LLM call: a direct answer of an enabled plugin (every user turn),
-        else for the first request an unsupported genre gets a fixed reply."""
+        else for the first request an unsupported genre gets a fixed reply. Plugin prompt hints
+        about the latest user message go along with every LLM call (transient, loop mode)."""
         if not is_arrange(state):
             text = new_user_text(state)
             # Plugins first (every user turn), so "notes in the blues scale" is a scale question,
@@ -152,6 +186,10 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
         directives = state.get("variations") or []
         if directives:
             transient.append(HumanMessage(content=variation.variation_message(directives)))
+        # Plugin hints about the user's latest message (e.g. Renardo's real scale names), loop mode
+        latest = None if is_arrange(state) else latest_user_text(state)
+        if latest is not None:
+            transient += [HumanMessage(content=hint) for hint in plugin_hint_texts(latest, hint_hooks)]
         looked_up: list[AnyMessage] = []
         style_update: dict[str, Any] = {}
         if not is_arrange(state):

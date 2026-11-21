@@ -131,7 +131,7 @@ CLI and Streamlit behave the same.
 | `play_code` | graph / app, never the LLM | Plays checked code in the Renardo runtime |
 | `stop_playback` | app | Silences all players |
 | `save_track` | app | Saves a loop to `outputs/` (never overwrites) |
-| `scale_notes` (plugin) | LLM (agent); graph via `direct_answer` | Notes of a Renardo scale from a root note and how to use its degrees in a player, offline (example plugin) |
+| `scale_notes` (plugin) | LLM (agent); graph via `direct_answer` and `prompt_hint` | Notes of a Renardo scale from a root note, a short explanation and how to use its degrees in a player, offline (example plugin) |
 
 ### Plugins: how to add a tool
 
@@ -142,7 +142,11 @@ error, bad name, name of a core tool) is skipped and logged, the app still start
 package code with the same trust as the app: the loader never imports from outside the package.
 Optional `direct_answer(message) -> str | None`: in loop mode the graph asks every enabled plugin
 before the LLM; a text is the reply (no LLM call, no attempt, the loop stays), `None` passes the
-message on. `scale_notes` uses it for questions like *"which notes are in the dorian scale?"*.
+message on. `scale_notes` uses it for questions like *"which notes are in the dorian scale?"*,
+*"Explain pentatonic scale"* or *"Was ist die Moll-Tonleiter?"*. Optional
+`prompt_hint(message) -> str | None`: a text added to the agent's LLM call (transient, like the
+memory context); `scale_notes` uses it to give Renardo's real scale names for a build request
+(*"make a pentatonic bassline"* → `Scale.minorPentatonic` / `Scale.majorPentatonic`).
 
 ```python
 # src/renardo_loop_agent/plugins/my_tool.py
@@ -562,6 +566,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 
 - **The model never chose `scale_notes` or `lookup_style_info` by itself** (LangSmith): *"which notes are in the dorian scale?"* built a loop. Both now have deterministic paths: the graph calls `lookup_style_info` once per style, and `scale_notes` answers clear scale questions through `direct_answer` ([Step 35](docs/decisions.md#step-35-deterministic-style-lookup), [Step 40](docs/decisions.md#step-40-plugin-system-for-tools)).
 - **Semitones are not scale degrees:** after `scale_notes` answered "semitones 0 2 3 5 7 9 10", the LLM wrote `bass([0, 2, 3, 5, 7, 9, 10, 7], scale=Scale.dorian)` and jumped octaves (with `scale=` the numbers are degrees, 0-6 = one octave); the answer now explains degrees and shows semitones only labelled ([Step 40](docs/decisions.md#step-40-plugin-system-for-tools)).
+- **"Explain pentatonic scale" built a loop with `Scale.dorian`** (fixed): `direct_answer` knew no "explain" phrasing and Renardo has no scale called "pentatonic" (only `majorPentatonic` / `minorPentatonic`), so the agent built a loop and copied the dorian bassline from the user's kept loops. Now explain / what is / which notes / German questions and aliases are answered without an LLM call (plain "pentatonic" → both scales, unknown names → the list of scales), and build requests get the real names as a prompt hint ([Step 43](docs/decisions.md#step-43-scale-questions--aliases-and-explain-phrasing)).
 - **Follow-up comments changed more than asked** in the evaluation ("Make the bass darker." also changed the kick). With the modification policy, the live test on 20.11.2026 kept kick and hi-hat and restored an unrequested hi-hat change ([Step 36](docs/decisions.md#step-36-chatgpt-critique--modification-policy)).
 - **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).

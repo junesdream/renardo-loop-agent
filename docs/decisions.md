@@ -691,3 +691,26 @@ All decisions made by me, 2026-11-10.
 **Alternative:** Keep the closures and only move the module-level helpers out. Rejected: `build_graph` would still be about 700 lines. Pass the context with `functools.partial` instead of factories. Rejected: the node functions would lose their own names, and with them the clear link to the LangSmith run names.
 
 **Learned:** Closures hide their dependencies; writing them down as `NodeContext` fields showed exactly what a node needs from build time (only 4 of 15 nodes need anything). Monkeypatch targets survive such a split if the code calls through the module (`variation.pick_variations`, `memory_context.default_memory`) instead of importing the function. Node names are part of every checkpoint, so a refactoring must never rename them; comparing the compiled graph before and after (nodes, edges, branches, channels) is a cheap check for that.
+
+## Step 43: Scale questions – aliases and explain phrasing
+
+**What:** *"Explain pentatonic scale"* built a loop with `Scale.dorian` instead of explaining the scale. There were two causes. First, `direct_answer` of `scale_notes` only knew "notes in the X scale", "X scale notes" and "what is the X scale", so the "explain" phrasing was not recognised. Second, Renardo has no scale called `pentatonic`, only `majorPentatonic` and `minorPentatonic`, so even "what is the pentatonic scale?" fell through. The agent then treated the message as a loop request and copied the bassline `bass([0, 2, 3, 5, 7, 9, 10, 7], scale=Scale.dorian)` from the user's kept loops (long-term memory from the Step 40 live test). The checkpoint of the session shows it.
+
+Fix in `plugins/scale_notes.py`:
+- New question patterns: explain / describe / tell me about / what is / which notes are in / notes of, plus simple German ("erkläre (mir)", "was ist", "welche Töne sind in"). A scale word (scale, mode, Tonleiter, Skala) is optional, and the root can come before or after the name ("D dorian", "dorian in D").
+- `ALIASES` map common names to Renardo's names. Plain "pentatonic" / "Pentatonik" maps to both pentatonic scales; there are also "pentatonic minor", "natural minor", "ionian", "half diminished", "super locrian", the German mode names, "Moll" and "Dur", and German adjective endings ("dorische").
+- Answers add a one-sentence explanation per common scale.
+- An unknown name with a scale word ("the polka scale") gets the list of Renardo's scales.
+- Build words (make, loop, synth, bass, play, mach, …) still return `None`.
+- Names that are also everyday or Renardo words ("dur", "blues", "custom", "major", "minor") count only before a scale word.
+
+New optional plugin hook `PluginSpec.prompt_hint(message)`. In loop mode, the agent node adds the hint for the latest user message to every LLM call, as a transient message like the memory context. `scale_notes` uses it for build requests: *"make a pentatonic bassline"* gets "pentatonic = Scale.majorPentatonic … or Scale.minorPentatonic …, degrees not semitones". The code guard accepts both names, and `Scale.pentatonic` is still rejected with "Did you mean: minorPentatonic, majorPentatonic?". Tests cover dorian, pentatonic and minor pentatonic in all phrasings, aliases, German, unknown scales, build requests without a direct answer, the hint in the LLM call (also during a reminder round, off when the plugin is switched off), and a failing hint hook.
+
+**Why:** A question the app can answer exactly should never reach a code generator that always ends with `submit_code`. The wrong scale also showed that the agent fills a gap with whatever is in memory: without the real name, "pentatonic" turned into dorian.
+
+**Alternative:**
+- Let the LLM answer scale questions with `reply_only`. Rejected: the model is prompted to compose and did not choose the reply (or `scale_notes`) in live tests.
+- Put "pentatonic = minorPentatonic" into the system prompt. Rejected: it would grow with every alias, cost tokens on every call and live outside the plugin that owns the scale knowledge.
+- Fuzzy matching of any word against the scale list. Rejected: too many false positives ("custom loop", `dur=1/4`).
+
+**Learned:** A deterministic shortcut needs to cover how people actually ask: "explain", German, and names that differ from the library's API names. The checkpoint and the long-term store explained the "dorian" exactly; without them it would have looked like a random model choice. A plugin can own both sides of its knowledge: the direct answer for questions, and the prompt hint for requests that still go to the LLM.

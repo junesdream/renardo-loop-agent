@@ -41,6 +41,7 @@ from renardo_loop_agent.agent.tools import (
     kick_rule_from_state,
     plugin_direct_answers,
     plugin_llm_tool_names,
+    plugin_prompt_hints,
 )
 from renardo_loop_agent.core import llm
 from renardo_loop_agent.core.usage import UsageTracker
@@ -67,6 +68,7 @@ class NodeContext:
     style_info: bool  # lookup_style_info is switched on (adds the style rule to the prompts)
     style_tool: BaseTool | None
     direct_hooks: list[tuple[str, Callable[[str], str | None]]]
+    hint_hooks: list[tuple[str, Callable[[str], str | None]]]  # Plugin prompt hints
     bound_model: Any  # The chat model bound to the agent tools, submit_code and reply_only
 
     def auto_style_lookup(
@@ -133,6 +135,7 @@ def build_context(
     style_tool = next((tool for tool in llm_tools if tool.name == STYLE_INFO_TOOL_NAME), None)
     # Direct answers of the ENABLED plugins (a switched-off plugin is never asked)
     direct_hooks = plugin_direct_answers({tool.name for tool in get_tools(enabled_tools)})
+    hint_hooks = plugin_prompt_hints({tool.name for tool in get_tools(enabled_tools)})
     bound_model = model.bind_tools([*llm_tools, submit_code_tool, reply_only_tool])
 
     return NodeContext(
@@ -148,6 +151,7 @@ def build_context(
         style_info=style_info,
         style_tool=style_tool,
         direct_hooks=direct_hooks,
+        hint_hooks=hint_hooks,
         bound_model=bound_model,
     )
 

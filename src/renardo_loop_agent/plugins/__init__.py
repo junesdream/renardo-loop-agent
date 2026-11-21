@@ -1,7 +1,8 @@
 """Plugin system for tools: drop a module into this package, and its tool joins the app.
 
 A plugin is one module in `renardo_loop_agent/plugins/` with a function `register() -> PluginSpec`
-(name, description, the LangChain tool, llm_tool, default_enabled, optional direct_answer). At
+(name, description, the LangChain tool, llm_tool, default_enabled, optional direct_answer and
+prompt_hint). At
 import of `tools.py`,
 load_plugins() discovers the modules of THIS package with pkgutil.iter_modules (modules starting
 with "_" are skipped), imports them with importlib and validates their specs. Valid plugins are
@@ -17,6 +18,11 @@ plugin switched on). A str is shown as the reply, without an LLM call; None lets
 For questions a plugin can answer exactly, because the model does not reliably choose a tool by
 itself (live test: "which notes are in the dorian scale?" built a loop, scale_notes was never
 called). Exceptions in a hook are logged and ignored by the graph.
+
+prompt_hint (optional): a hook the graph calls with the latest user message on every agent LLM call
+(loop mode, plugin switched on). A str is added as a transient context message (never stored),
+like the memory context; None adds nothing. For facts the LLM gets wrong, e.g. scale names that
+do not exist in Renardo ("pentatonic" -> Scale.minorPentatonic). Exceptions are logged and ignored.
 
 Trust: plugins are local package code with the same trust as the app itself (they run in the app
 process, like every other module). The loader never imports anything from outside this package:
@@ -55,6 +61,8 @@ class PluginSpec(BaseModel):
     default_enabled: bool = True  # Switch state without developer settings
     # Optional: answers a user message directly (str) or passes it on (None); see the module doc
     direct_answer: Callable[[str], str | None] | None = None
+    # Optional: extra context for the agent's LLM call about the user's message (str) or None
+    prompt_hint: Callable[[str], str | None] | None = None
 
     @model_validator(mode="after")
     def _tool_name_matches(self) -> PluginSpec:

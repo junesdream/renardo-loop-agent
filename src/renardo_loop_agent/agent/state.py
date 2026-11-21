@@ -39,6 +39,7 @@ UNSUPPORTED_GENRE_CALL_PREFIX = "unsupported_genre_"
 # Call id prefix of the reply_only call for a plugin's direct answer (plugins: direct_answer)
 PLUGIN_ANSWER_CALL_PREFIX = "plugin_answer_"
 MAX_DIRECT_ANSWER_CHARS = 2000
+MAX_PROMPT_HINT_CHARS = 1000  # Per plugin prompt hint (plugins: prompt_hint)
 MAX_PLAN_TOOL_ROUNDS = 8  # Search rounds per planner turn before it must submit
 MAX_PLAN_ATTEMPTS = MAX_ATTEMPTS  # Failed plans before the style template is used instead
 PLAN_ACTIONS = ("approve", "edit", "reject")

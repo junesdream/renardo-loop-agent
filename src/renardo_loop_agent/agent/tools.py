@@ -661,6 +661,15 @@ def plugin_direct_answers(enabled: set[str] | frozenset[str]) -> list[tuple[str,
     ]
 
 
+def plugin_prompt_hints(enabled: set[str] | frozenset[str]) -> list[tuple[str, Callable[[str], str | None]]]:
+    """(name, hook) of the enabled plugins that add context to the agent's LLM call, in load order."""
+    return [
+        (name, spec.prompt_hint)
+        for name, spec in PLUGINS.items()
+        if spec.prompt_hint is not None and name in enabled
+    ]
+
+
 def plugin_llm_tool_names() -> frozenset[str]:
     """Plugin tools that are offered to the LLM (llm_tool=True)."""
     return frozenset(name for name, spec in PLUGINS.items() if spec.llm_tool)
