@@ -213,6 +213,11 @@ BLOCKED_ATTRIBUTES = {
     "set_buffer_manager",
     "set_effect_manager",
     "set_synth_dict",
+    # String formatting reads attributes and items named inside the string, where the "_"
+    # check on attributes cannot see them: "{0.__class__.__init__.__globals__}".format(p1)
+    # (Step 47; found while testing obfuscated injection payloads). Loops never need it.
+    "format",
+    "format_map",
 }
 
 # Renardo only pre-creates two-character players: a-z followed by a-z or 0-9 (d1, p1, hh).

@@ -57,7 +57,7 @@ from renardo_loop_agent.agent.tools import (
 )
 from renardo_loop_agent.agent.tools import is_code_error as _is_code_error
 from renardo_loop_agent.agent.tools import is_error as _is_error
-from renardo_loop_agent.core import llm, observability, settings
+from renardo_loop_agent.core import llm, observability, rate_limit, settings
 from renardo_loop_agent.core.usage import UsageTracker
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import db as memory_db
@@ -359,12 +359,38 @@ def traced_config(session: Session, graph_input: Any) -> dict[str, Any]:
     return observability.merge_config(session.config, trace)
 
 
+def is_user_turn(session: Session, graph_input: Any) -> bool:
+    """True if `graph_input` is a user turn for the rate limit (Step 47): a new prompt (start or
+    continue input), chat / section feedback, a Reject (with or without comment), a plan
+    approve / edit / reject, a section retry, and in arrangement mode Keep / Copy (they start the
+    next section). Play, loop-mode Keep / Copy and Done start no LLM call and are not counted."""
+    if not isinstance(graph_input, Command):
+        return graph_input is not None
+    resume = graph_input.resume
+    if not isinstance(resume, dict):
+        return True
+    if resume.get("done"):
+        return False
+    decision = resume.get("decision")
+    if decision is None:
+        return True  # feedback, plan action, section retry
+    if decision == "reject":
+        return True
+    if decision in ("keep", "copy"):
+        return run_mode(session, graph_input) == "arrange"
+    return False  # play
+
+
 def run_until_interrupt(
     session: Session,
     graph_input: Any,
     on_event: Callable[[Event], None] | None = None,
 ) -> tuple[list[Event], dict[str, Any] | None]:
     """Stream the graph until it pauses or ends.
+
+    A user turn is checked against the per-user rate limit first (core/rate_limit.py): over the
+    limit, RateLimitExceededError is raised before the graph runs, so nothing reaches the LLM
+    and the session state stays as it was.
 
     Returns all events and the interrupt payload (None when the graph has ended).
     `on_event` is called for each event as soon as it happens (for live output).
@@ -374,6 +400,8 @@ def run_until_interrupt(
     the traced run, and LangSmith then marks the run as failed. The first interrupt payload is
     kept; chunks after it (none in practice) are read but ignored, as before.
     """
+    if is_user_turn(session, graph_input):
+        rate_limit.check_turn(getattr(session, "user_id", DEFAULT_USER))
     events: list[Event] = []
     payload: dict[str, Any] | None = None
     interrupted = False

@@ -16,6 +16,7 @@ import httpx
 import pytest
 from langsmith import utils as langsmith_utils
 
+from renardo_loop_agent.core import rate_limit
 from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.db import DB_ENV_VAR
@@ -29,6 +30,14 @@ def fake_embed(texts: list[str]) -> list[list[float]]:
         digest = hashlib.sha256(text.encode()).digest()
         vectors.append([b / 255 + 0.01 for b in digest[:8]])
     return vectors
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The per-user rate limit (Step 47) is off in tests: many tests run several turns of the
+    same user within a second. Rate limit tests switch it on with their own limiter."""
+    monkeypatch.setenv(rate_limit.RATE_LIMIT_ENV_VAR, "0")
+    rate_limit.limiter.reset()
 
 
 @pytest.fixture(autouse=True)

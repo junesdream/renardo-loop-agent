@@ -43,6 +43,7 @@ from renardo_loop_agent.agent.session import (
 from renardo_loop_agent.agent.state import ARRANGEMENT_DONE, SECTION_FAILED
 from renardo_loop_agent.core.auth import AuthError, validate_username
 from renardo_loop_agent.core.llm import LLMConfigError
+from renardo_loop_agent.core.rate_limit import RateLimitExceededError
 from renardo_loop_agent.core.usage import BudgetExceededError
 from renardo_loop_agent.memory.db import DEFAULT_USER
 from renardo_loop_agent.music import autoplay, recording
@@ -283,13 +284,30 @@ def print_summary(progress: dict[str, Any]) -> None:
         print(code)
 
 
+def run_turn(session: Session, graph_input: Any) -> tuple[list[Any], dict[str, Any] | None]:
+    """run_until_interrupt with the rate limit (Step 47): over the limit, print the message,
+    wait the given seconds (Ctrl+C stops) and send the same turn again. Nothing reaches the LLM
+    while waiting."""
+    while True:
+        try:
+            return run_until_interrupt(session, graph_input, on_event=print_event)
+        except RateLimitExceededError as exc:
+            print(f"\n{exc}")
+            time.sleep(exc.retry_after)
+
+
 def run_arrangement(session: Session, style: str, minutes: float, bpm: int | None, play: bool) -> int:
     """Plan (approve / reject / quit), then build section by section; 0 when all are done."""
-    try:
-        _, payload = start_arrangement(session, style, minutes, bpm=bpm, play_enabled=play, on_event=print_event)
-    except ValidationError as exc:
-        print(f"Invalid arrangement request: {exc.errors()[0]['msg']}", file=sys.stderr)
-        return 2
+    while True:
+        try:
+            _, payload = start_arrangement(session, style, minutes, bpm=bpm, play_enabled=play, on_event=print_event)
+            break
+        except ValidationError as exc:
+            print(f"Invalid arrangement request: {exc.errors()[0]['msg']}", file=sys.stderr)
+            return 2
+        except RateLimitExceededError as exc:  # Same as run_turn: wait, then plan again
+            print(f"\n{exc}")
+            time.sleep(exc.retry_after)
     try:
         while payload is not None:
             graph_input: Any
@@ -307,7 +325,7 @@ def run_arrangement(session: Session, style: str, minutes: float, bpm: int | Non
                 graph_input = Command(resume=answer_section_feedback())
             else:
                 graph_input = Command(resume=answer(payload))
-            _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+            _, payload = run_turn(session, graph_input)
     except QuitRequested:
         stop_playback()  # Silence first, the export prompt may wait
         state = session.graph.get_state(session.config).values
@@ -444,7 +462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             graph_input: Any = initial_state(ask("What should we build? (q = quit) "), play_enabled=args.play)
             while True:
-                _, payload = run_until_interrupt(session, graph_input, on_event=print_event)
+                _, payload = run_turn(session, graph_input)
                 if payload is None:
                     break
                 graph_input = Command(resume=answer(payload))

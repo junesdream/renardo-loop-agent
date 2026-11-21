@@ -549,6 +549,8 @@ def test_alias_of_server_does_not_help() -> None:
         's = Clock\ns.record("x")',
         'pluck.code = "unixCmd"\npluck.load()',  # sclang interprets the synth code
         "Main.inspect",  # Module reachable as an attribute
+        "s = '{0.__class__.__init__.__globals__}'.format(p1)",  # Step 47: attributes inside the string
+        "s = '{a.__class__}'.format_map({'a': p1})",
     ],
 )
 def test_dangerous_attributes_are_blocked_on_any_object(code: str) -> None:

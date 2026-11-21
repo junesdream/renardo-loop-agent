@@ -21,6 +21,7 @@ from renardo_loop_agent.agent import session as agent
 from renardo_loop_agent.agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
 from renardo_loop_agent.agent.tools import sanitize_track_name
 from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
+from renardo_loop_agent.core.rate_limit import RateLimitExceededError
 from renardo_loop_agent.core.usage import BudgetExceededError
 from renardo_loop_agent.ui import arrangement as ui_arrangement
 from renardo_loop_agent.ui import dev as ui_dev
@@ -81,6 +82,8 @@ def init_state() -> None:
         "pending_mode": None,  # Mode to select before the radio is drawn (after opening a session)
         "infos": [],  # Info events of the last agent run (e.g. kick restored), shown on the section card
         "play_error": None,  # Error of the sidebar's Play again (e.g. SuperCollider not running)
+        "rate_notice": None,  # Rate limit message to show once after the next rerun (Step 47)
+        "turn_start": None,  # Chat length before the messages of the turn about to run
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -99,6 +102,8 @@ def add_message(role: str, text: str, code: str | None = None) -> None:
     message: dict[str, Any] = {"role": role, "text": text}
     if code:
         message["code"] = code
+    if st.session_state.turn_start is None:  # First message of the next turn (rolled back if refused)
+        st.session_state.turn_start = len(st.session_state.messages)
     st.session_state.messages.append(message)
 
 
@@ -199,6 +204,7 @@ def new_session(settings: dict[str, Any]) -> bool:
     """Stop the music and start a fresh session in the current mode."""
     stop_before_switch()
     st.session_state.messages = []
+    st.session_state.turn_start = None
     st.session_state.infos = []
     st.session_state.plan_editing = False
     return build_session(settings)
@@ -216,6 +222,7 @@ def open_session(thread_id: str, settings: dict[str, Any]) -> None:
         st.session_state.mode_active = mode
         st.session_state.infos = []
         st.session_state.messages = list(restored.messages)
+        st.session_state.turn_start = None
         st.session_state.payload = restored.payload
         st.session_state.status = restored.status
         st.session_state.last_error = restored.last_error
@@ -227,6 +234,7 @@ def replace_open_session(settings: dict[str, Any]) -> None:
     """After deleting the open session: silence its loop and continue in a fresh session."""
     stop_before_switch()
     st.session_state.messages = []
+    st.session_state.turn_start = None
     build_session(settings)
 
 
@@ -293,9 +301,18 @@ def run_agent(graph_input: Any) -> None:
     session = st.session_state.session
     payload: dict[str, Any] | None = None
     error: str | None = None
+    turn_start, st.session_state.turn_start = st.session_state.turn_start, None
     with st.status("Agent is working...", expanded=True) as box:
         try:
             events, payload = agent.run_until_interrupt(session, graph_input, on_event=render_event)
+        except RateLimitExceededError as exc:
+            # Refused before the graph ran: no LLM call, the card / feedback state stays as it
+            # was; the chat lines of this turn are taken back, so the user can simply send again
+            box.update(label="Rate limit reached", state="error", expanded=False)
+            if turn_start is not None:
+                del st.session_state.messages[turn_start:]
+            st.session_state.rate_notice = str(exc)
+            st.rerun()
         except GraphRecursionError:
             events, error = [], "too many steps without a result"
         except BudgetExceededError as exc:  # Raised before the LLM call: nothing was sent
@@ -568,6 +585,9 @@ def main() -> None:
         st.error(st.session_state.play_error)
     if budget_reached():
         st.error(agent.budget_message(st.session_state.session))
+    if st.session_state.rate_notice:  # Shown once (Step 47)
+        st.warning(st.session_state.rate_notice)
+        st.session_state.rate_notice = None
 
     if st.session_state.mode_active == MODES[1]:
         helpers = ui_arrangement.AppHelpers(

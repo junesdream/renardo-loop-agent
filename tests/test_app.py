@@ -13,6 +13,7 @@ from streamlit.testing.v1 import AppTest
 from renardo_loop_agent.agent import session as session_mod
 from renardo_loop_agent.agent.session import Event, RestoredSession
 from renardo_loop_agent.core.llm import LLMConfigError
+from renardo_loop_agent.core.rate_limit import RateLimitExceededError
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.music.arrangement import load_templates
@@ -109,6 +110,8 @@ class FakeAgent:
 
     def run_until_interrupt(self, session: Any, graph_input: Any, on_event: Any = None) -> Any:
         self.inputs.append(graph_input)
+        if isinstance(self.results[0], BaseException):  # e.g. the rate limit: raised before the graph runs
+            raise self.results.pop(0)
         if session is not None:
             self.ran.add(id(session))
         events, payload, state = self.results.pop(0)
@@ -139,6 +142,10 @@ class FakeAgent:
         self.stops += 1
         self.log.append("stop")
         return "OK: playback stopped."
+
+    def queue_error(self, error: BaseException) -> None:
+        """Script the next run_until_interrupt call to raise `error`."""
+        self.results.append(error)  # type: ignore[arg-type]
 
     def queue(self, payload: dict[str, Any] | None, events: list[Event] | None = None, **state: Any) -> None:
         """Script the result of the next run_until_interrupt call."""
@@ -790,6 +797,44 @@ def test_rename_cancel_and_empty_save(fake: FakeAgent) -> None:
     at.button(key="rename_save_t1").click().run()
     assert fake.renamed == [("t1", "")]
     assert session_buttons(at)["t1"].label.startswith("🔁 Hypnotic loop with kick and snare · ")  # Default again
+
+
+# ---------------------------------------------------------------- Step 47: rate limit
+
+
+def test_rate_limited_chat_message_shows_a_warning_and_keeps_the_state(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+    chat_before = [m.markdown[0].value for m in at.chat_message]
+
+    fake.queue_error(RateLimitExceededError(10, 42))
+    send(at, "Add hats")
+
+    assert any("Rate limit reached" in w.value and "42 s" in w.value for w in at.warning)
+    assert not any("Rate limit" in e.value for e in at.error)  # A warning, not a failed session
+    assert [m.markdown[0].value for m in at.chat_message] == chat_before  # "Add hats" taken back
+    assert "try_next_idea" in button_keys(at)  # Still waiting for feedback
+    assert not at.chat_input[0].disabled
+
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)  # Sending again works
+    send(at, "Add hats")
+    assert last_resume(fake) == {"feedback": "Add hats"}
+    assert not any("Rate limit" in w.value for w in at.warning)  # Shown once
+
+
+def test_rate_limited_reject_keeps_the_code_card(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    chat_before = [m.markdown[0].value for m in at.chat_message]
+    fake.queue_error(RateLimitExceededError(10, 5))
+    card_button(at, "reject").click().run()
+
+    assert any("Rate limit reached" in w.value for w in at.warning)
+    assert any(c.value == CODE for c in at.code)  # The proposal is still there
+    assert card_button(at, "reject") is not None
+    assert [m.markdown[0].value for m in at.chat_message] == chat_before
+    assert at.session_state["status"] == "awaiting_confirm"
 
 
 def test_new_session_creates_a_new_thread(fake: FakeAgent) -> None:
