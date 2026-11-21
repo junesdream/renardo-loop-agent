@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMes
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 
-from renardo_loop_agent.agent import prompts, variation
+from renardo_loop_agent.agent import modification, prompts, variation
 from renardo_loop_agent.agent.graph_tools import (
     reply_only_tool,
     submit_code_tool,
@@ -166,12 +166,17 @@ def style_lookup_messages(call_id: str, style: str, result: str) -> list[AnyMess
     ]
 
 
-def new_variations(state: AgentState) -> list[str]:
+def new_variations(state: AgentState, comments: list[str] | None = None) -> list[str]:
     """Variation directives for a new proposal. The kick is varied too until it is fixed: in loop
     mode until the first Keep, in arrangement mode only in section 1 (later sections keep the
-    kick). In arrangement mode the directives follow the section's kick_rule."""
+    kick). In arrangement mode the directives follow the section's kick_rule.
+
+    Loop mode after the first Keep: the directives never vary the kick. If the user's comments of
+    this turn mention the kick, they also do not forbid the change the user asked for."""
     if not is_arrange(state):
         fixed = bool(state.get("kick_fixed", True))
+        if fixed and comments and modification.asks_about_kick(comments):
+            return variation.pick_variations(kick_fixed=True, kick_requested=True)
         return variation.pick_variations(opening=not fixed, kick_fixed=fixed)
     first = state.get("section_index", 0) == 0
     return variation.pick_variations(kick_rule=kick_rule_from_state(state), opening=first, kick_fixed=not first)

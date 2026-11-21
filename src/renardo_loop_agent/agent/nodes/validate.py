@@ -100,9 +100,11 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
         error: str | None = None
         kick_restored = False
         opening_retry = False
-        # Modification policy (loop mode): players of layers the comment did not target
+        # Modification policy (loop mode): players of layers the comment did not target, players
+        # removed unasked, and the kick after the first Keep (Step 44)
         targets = [] if arrange else list(state.get("mod_targets") or [])
-        base = str(state.get("mod_base") or "")
+        base = "" if arrange else str(state.get("mod_base") or "")
+        comments = list(state.get("mod_comments") or [])
         unrequested: list[str] = []
         restored_players: list[str] = []
         hint_now = False
@@ -119,8 +121,10 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 if repaired is not None:
                     args = args.model_copy(update={"code": repaired})
                     kick_restored = True
-            elif targets and base:
-                unrequested = modification.unrequested_changes(base, args.code, targets)
+            elif base:
+                # Missing kick_fixed (checkpoints from before Decision 36): fixed
+                kick_fixed = bool(state.get("kick_fixed", True))
+                unrequested = modification.policy_violations(base, args.code, targets, comments, kick_fixed)
                 if unrequested and state.get("mod_hint_given", False):
                     # The hint was given once and ignored: put those players back from the loop
                     # the comment was about (checked again in full below, like the kick repair)

@@ -124,11 +124,15 @@ class AgentState(TypedDict):
     # default [] (checkpoints from before the auto lookup)
     styles_looked_up: NotRequired[list[str]]
     # Modification policy (loop mode, Step 36): the layers the latest feedback comment targets
-    # (default []: no restriction), the loop that comment was about (default ""), whether
-    # validate already sent its one fix hint for unrequested changes (default False), and the
-    # players validate put back from that loop in the accepted proposal (default []).
+    # (default []: no restriction; "new_layer" for an "add ..." request without an instrument),
+    # the loop that comment was about (default ""; from Step 44 also set without targets, for the
+    # removal guard and the kick after the first Keep), the user's comments of this turn (feedback
+    # and reject comments, default []), whether validate already sent its one fix hint for
+    # unrequested changes (default False), and the players validate put back from that loop in
+    # the accepted proposal (default []).
     mod_targets: NotRequired[list[str]]
     mod_base: NotRequired[str]
+    mod_comments: NotRequired[list[str]]
     mod_hint_given: NotRequired[bool]
     players_restored: NotRequired[list[str]]
 
@@ -165,9 +169,7 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "styles_looked_up": [],
         # A first message about an existing loop (e.g. the evaluation's follow-up case) is a
         # comment on it: the modification policy applies like on a feedback turn
-        "mod_targets": (targets := modification.restriction_for(user_message, code)),
-        "mod_base": code if targets else "",
-        "mod_hint_given": False,
+        **modification.policy_state(user_message, code),
     }
 
 

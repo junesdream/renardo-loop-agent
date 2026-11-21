@@ -142,3 +142,174 @@ def test_first_message_about_an_existing_loop_is_restricted_too() -> None:
     config = {"configurable": {"thread_id": f"mod-{next(_threads)}"}}
     result = graph.invoke(initial_state("Make the bass darker.", code=BASE, play_enabled=False), config)
     assert proposal(result)["code"] == f'{KICK}\n{HATS}\n{DARK_BASS}'
+
+
+# ---------------------------------------------------------------- Step 44: live test bugs
+
+PAD = "a1 >> pads([0, 2], dur=8)"
+PLUCK = "s1 >> pluck([0, 2, 4], dur=1/2)"
+PAD_BASE = f"{KICK}\n{HATS}\n{PAD}\n{PLUCK}"
+SECOND_PLUCK = "s2 >> pluck([4, 7], dur=1/4)"
+SAMPLE_KICK = 'k1 >> play("x...x...x...x...", dur=1/4, sample=2)'
+# Bug 1 + 2: s2 added, but also a new kick and the pad gone
+BUG_ANSWER = f"{SAMPLE_KICK}\n{HATS}\n{PLUCK}\n{SECOND_PLUCK}"
+BUG_COMMENT = "add another pentatoic melodie synth part over the frist melodie line"
+
+
+def turn(base: str, comment: str, *proposals: str, decision: str = "keep") -> tuple[ScriptedModel, Any, dict[str, Any], dict[str, Any]]:
+    """`base` is proposed and kept (or copied), then `comment` is sent as feedback; `proposals`
+    answer it in order. Returns (model, graph, config, result of the feedback run)."""
+    model = ScriptedModel(responses=[submit(base, "The loop."), *(submit(code) for code in proposals)])
+    graph = build_graph(chat_model=model, memory=LongTermMemory(enabled=False))
+    config = {"configurable": {"thread_id": f"mod-{next(_threads)}"}}
+    graph.invoke(initial_state("A loop with kick, hats, pad and pluck", play_enabled=False), config)
+    graph.invoke(Command(resume={"decision": decision}), config)
+    result = graph.invoke(Command(resume={"feedback": comment}), config)
+    return model, graph, config, result
+
+
+@pytest.mark.parametrize(
+    ("comment", "targets"),
+    [
+        (BUG_COMMENT, ["synth"]),  # Typos around a known word
+        ("the sytnh is too loud", ["synth"]),  # Typo in the instrument word itself
+        ("more snaer please", ["percussion"]),
+        ("Füge eine Melodie hinzu", ["synth"]),  # German
+        ("Die Melodie soll heller klingen", ["synth"]),
+        ("noch eine Fläche dazu", ["pad"]),
+        ("bring in a pluck", ["synth"]),
+        ("an arp over the lead", ["synth"]),
+        ("let it rise, shake it up", []),  # Everyday words are no typo of an instrument word
+        ("a sweet chorus feel", []),
+    ],
+)
+def test_typos_aliases_and_german_words(comment: str, targets: list[str]) -> None:
+    assert modification.restriction_for(comment, BASE) == targets
+
+
+@pytest.mark.parametrize(
+    ("comment", "targets"),
+    [
+        ("add something dreamy on top", [modification.NEW_LAYER]),
+        ("Füge etwas Verträumtes hinzu", [modification.NEW_LAYER]),
+        ("add more energy", []),  # "add more ..." changes the loop, it is no new layer
+        ("make it darker", []),  # No instrument, no add: no restriction (documented)
+    ],
+)
+def test_add_request_without_instrument_is_a_new_layer(comment: str, targets: list[str]) -> None:
+    assert modification.restriction_for(comment, BASE) == targets
+
+
+def test_new_layer_allows_new_players_and_protects_every_existing_one() -> None:
+    added = f'{KICK}\nh1 >> play("-.-.", dur=1/4)\n{BASS}\np1 >> pluck([0])\n{SECOND_PLUCK}'
+    with_unknown = f"{BASE}\np1 >> pluck([0])"
+    # h1 changed: flagged; s2 is new: allowed; p1 (unknown layer) existed and is unchanged
+    assert modification.unrequested_changes(with_unknown, added, [modification.NEW_LAYER]) == ["h1"]
+    assert "a new layer" in modification.modification_hint([modification.NEW_LAYER], ["h1"])
+
+
+def test_removed_player_is_flagged_unless_the_user_asked() -> None:
+    without_pad = f"{KICK}\n{HATS}\n{PLUCK}"
+    stopped_pad = f"{KICK}\n{HATS}\na1.stop()\n{PLUCK}"
+    assert modification.removed_players(PAD_BASE, without_pad, ["make it darker"]) == ["a1"]
+    assert modification.removed_players(PAD_BASE, stopped_pad, ["make it darker"]) == ["a1"]
+    assert modification.removed_players(PAD_BASE, without_pad, ["remove the pad"]) == []
+    assert modification.removed_players(PAD_BASE, without_pad, ["Nimm die Fläche raus"]) == []
+    assert modification.removed_players(PAD_BASE, without_pad, ["stop a1"]) == []
+    assert modification.removed_players(PAD_BASE, without_pad, ["remove the hats"]) == ["a1"]  # Other layer
+    restored = modification.restore_players(PAD_BASE, without_pad, ["a1"])
+    assert restored is not None and PAD in restored and check_code(restored).ok
+
+
+def test_kick_is_fixed_after_keep_unless_the_comment_names_it() -> None:
+    new_kick = PAD_BASE.replace(KICK, SAMPLE_KICK)
+    assert modification.kick_changes(PAD_BASE, new_kick, ["add a soft snare"], kick_fixed=True) == ["k1"]
+    assert modification.kick_changes(PAD_BASE, new_kick, ["add a soft snare"], kick_fixed=False) == []
+    assert modification.kick_changes(PAD_BASE, new_kick, ["make the kick harder"], kick_fixed=True) == []
+    assert modification.kick_changes(PAD_BASE, PAD_BASE.replace('"', "'"), ["x"], kick_fixed=True) == []
+
+
+def test_graph_feedback_with_typos_restores_pad_and_kick() -> None:
+    """Bug 1 + 2 as a chat message: only s2 may be added."""
+    _, graph, config, result = turn(PAD_BASE, BUG_COMMENT, BUG_ANSWER, BUG_ANSWER)
+    payload = proposal(result)
+    assert payload["code"] == f"{PAD}\n{KICK}\n{HATS}\n{PLUCK}\n{SECOND_PLUCK}"  # Removed pad back at the top
+    assert check_code(payload["code"]).ok
+    assert graph.get_state(config).values["players_restored"] == ["a1", "k1"]
+    assert "Kept unchanged as you asked only about synth: a1 (pad), k1 (kick)." in payload["explanation"]
+
+
+def test_graph_reject_comment_follows_the_same_policy() -> None:
+    """Bug 1 + 2 as it happened: the comment came with Reject on a proposal of an unrestricted
+    turn, and was ignored by the policy. The rejected proposal is the base now."""
+    model = ScriptedModel(responses=[submit(PAD_BASE, "The loop."), submit(BUG_ANSWER), submit(BUG_ANSWER)])
+    graph = build_graph(chat_model=model, memory=LongTermMemory(enabled=False))
+    config = {"configurable": {"thread_id": f"mod-{next(_threads)}"}}
+    graph.invoke(initial_state("A loop with kick, hats, pad and pluck", play_enabled=False), config)
+    result = graph.invoke(Command(resume={"decision": "reject", "comment": BUG_COMMENT}), config)
+    payload = proposal(result)
+    assert payload["code"] == f"{PAD}\n{KICK}\n{HATS}\n{PLUCK}\n{SECOND_PLUCK}"
+    values = graph.get_state(config).values
+    assert values["mod_targets"] == ["synth"]
+    assert values["mod_base"] == PAD_BASE
+    assert values["players_restored"] == ["a1", "k1"]
+    assert "Kept unchanged" in payload["explanation"]
+    assert len(model.received) == 3  # Proposal, ignored hint, restored proposal
+
+
+def test_graph_add_request_without_instrument_keeps_every_existing_player() -> None:
+    changed_hats = f'{KICK}\nh1 >> play("-.-.", dur=1/4)\n{BASS}\n{PLUCK}'
+    _, graph, config, result = turn(BASE, "add something dreamy", changed_hats, changed_hats)
+    assert proposal(result)["code"] == f"{BASE}\n{PLUCK}"  # Hats back, the new pluck stays
+    values = graph.get_state(config).values
+    assert values["mod_targets"] == [modification.NEW_LAYER]
+    assert values["players_restored"] == ["h1"]
+
+
+def test_graph_unrequested_removal_is_restored_without_targets() -> None:
+    darker = f"{KICK}\n{HATS}\ns1 >> pluck([0, 2, 4], dur=1/2, lpf=800)"
+    _, graph, config, result = turn(PAD_BASE, "make it darker", darker, darker)
+    payload = proposal(result)
+    assert PAD in payload["code"] and "lpf=800" in payload["code"]
+    assert graph.get_state(config).values["players_restored"] == ["a1"]
+    assert "Kept unchanged as you did not ask to change or remove them: a1 (pad)." in payload["explanation"]
+
+
+def test_graph_explicit_remove_the_pad_is_allowed() -> None:
+    without_pad = f"{KICK}\n{HATS}\n{PLUCK}"
+    model, graph, config, result = turn(PAD_BASE, "remove the pad", without_pad)
+    assert proposal(result)["code"] == without_pad  # Accepted on the first submit
+    assert graph.get_state(config).values["players_restored"] == []
+    assert len(model.received) == 2
+
+
+def test_graph_kick_stays_after_keep_on_a_request_without_the_kick() -> None:
+    """Bug 3: 'add a soft snare' after Keep changed the kick sample."""
+    snare = 'c1 >> play("....u.......u...", dur=1/4, amp=0.6)'
+    answer = f"{PAD_BASE.replace(KICK, SAMPLE_KICK)}\n{snare}"
+    _, graph, config, result = turn(PAD_BASE, "add a soft snare", answer, answer)
+    assert proposal(result)["code"] == f"{PAD_BASE}\n{snare}"
+    assert graph.get_state(config).values["players_restored"] == ["k1"]
+
+
+def test_graph_kick_stays_after_keep_also_without_targets() -> None:
+    answer = PAD_BASE.replace(KICK, SAMPLE_KICK).replace(PLUCK, "s1 >> pluck([0, 2, 4], dur=1/2, lpf=800)")
+    _, graph, config, result = turn(PAD_BASE, "make it darker", answer, answer)
+    assert KICK in proposal(result)["code"] and "lpf=800" in proposal(result)["code"]
+    assert graph.get_state(config).values["players_restored"] == ["k1"]
+
+
+def test_graph_make_the_kick_harder_is_allowed_after_keep() -> None:
+    harder = PAD_BASE.replace(KICK, 'k1 >> play("X...X...X...X...", dur=1/4)')
+    model, graph, config, result = turn(PAD_BASE, "make the kick harder", harder)
+    assert proposal(result)["code"] == harder
+    assert graph.get_state(config).values["players_restored"] == []
+    assert len(model.received) == 2
+
+
+def test_graph_kick_may_change_before_the_first_keep() -> None:
+    """Decision 35: the kick varies until the first Keep (Copy does not fix it)."""
+    answer = PAD_BASE.replace(KICK, SAMPLE_KICK)
+    model, _, _, result = turn(PAD_BASE, "make it darker", answer, decision="copy")
+    assert proposal(result)["code"] == answer
+    assert len(model.received) == 2

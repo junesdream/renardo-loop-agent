@@ -8,19 +8,27 @@ player of a layer the comment did not target that changed (new, removed or edite
 unrequested change. The first time, validate sends one fix hint; after that the lines of those
 players are put back from the previous loop (like the kick auto-repair in arrangement mode).
 Players whose prefix is no known layer (e.g. p1) are not judged.
+
+Step 44 (live test): layer words in English and German, small typos (difflib, instrument words
+only), an "add ..." request without an instrument as a new layer (all existing players stay),
+no unrequested removal of a player, and the kick unchanged after the first Keep unless the user
+mentions it. The Reject comment follows the same policy as a chat message (hitl.py).
 """
 
 from __future__ import annotations
 
 import ast
+import difflib
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from renardo_loop_agent.music.arrangement import (
     KICK_WORDS_RE,
     LAYER_PLAYER_PREFIX,
     LAYER_WORDS,
     PREFIX_LAYER,
+    active_players,
 )
 from renardo_loop_agent.rag.sound_library import INSTRUMENT_ALIASES
 from renardo_loop_agent.security.code_guard import PLAYER_NAME_RE
@@ -33,12 +41,67 @@ FULL_REWRITE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Target of an "add ..." request that names no instrument: new players of any layer are
+# allowed, every existing player stays unchanged (Step 44)
+NEW_LAYER = "new_layer"
+
+# Loop-mode layer words on top of LAYER_WORDS (which arrangement mode shares and keeps as it is):
+# English synonyms and German words. Matched as whole words, lower case.
+LOOP_LAYER_ALIASES: dict[str, tuple[str, ...]] = {
+    "kick": ("kick", "kicks", "kickdrum", "bassdrum"),
+    "hihat": ("hihat", "hihats", "hi-hat", "hi-hats", "hat", "hats", "hh", "openhat", "ride", "cymbal", "cymbals", "becken"),
+    "percussion": (
+        "percussion", "perc", "percs", "perkussion", "snare", "snares", "clap", "claps", "klatschen", "rim",
+        "rims", "rimshot", "shaker", "shakers", "tom", "toms", "conga", "congas", "bongo", "bongos", "cowbell",
+    ),
+    "bass": ("bass", "bassline", "basslines", "basslinie", "sub", "subbass", "bässe", "baesse"),
+    "synth": (
+        "synth", "synths", "synthesizer", "lead", "leads", "stab", "stabs", "arp", "arps", "arpeggio", "arpeggios",
+        "arpeggiated", "arpeggiator", "pluck", "plucks", "melody", "melodies", "melodic", "melodie", "melodien",
+        "melodisch", "riff", "riffs",
+    ),
+    "pad": ("pad", "pads", "chord", "chords", "akkord", "akkorde", "fläche", "flächen", "strings", "drone", "drones"),
+    "fx": ("fx", "effect", "effects", "effekt", "effekte", "sweep", "sweeps", "riser", "risers", "noise", "rauschen"),
+}
+# Small typos ("sytnh", "melodei", "snaer"): only words of at least FUZZY_MIN_LENGTH letters,
+# only against instrument words with the same first letter, and at least FUZZY_CUTOFF similar
+# (difflib ratio; a swapped pair of letters in a five-letter word is 0.8). Everyday words that
+# would otherwise match an instrument word are excluded.
+FUZZY_MIN_LENGTH = 4
+FUZZY_CUTOFF = 0.8
+FUZZY_STOPWORDS = frozenset({
+    "rise", "rises", "shake", "chorus", "leading", "leader", "sweet", "stable", "effective", "riffle", "ridge",
+    "rider", "basis",
+})
+
+# "add ..." requests (English and German); "add more ..." is a change, not a new layer
+ADD_REQUEST_RE = re.compile(
+    r"\b(add(?!\s+(?:some\s+)?more\b)|adds|adding|one more|an extra|on top|layer (?:on|in)|bring in|put in|"
+    r"füg\w*|hinzu\w*|dazu|zusätzlich\w*|noch eine?[nm]?)\b",
+    re.IGNORECASE,
+)
+# Words that ask to remove or stop something (English and German)
+REMOVE_REQUEST_RE = re.compile(
+    r"\b(remov\w*|delet\w*|stop\w*|mut\w*|without|take (?:out|away)|get rid|leave out|cut out|"
+    r"drop (?:the|it)|no more|kill|entfern\w*|lösch\w*|weg|ohne|stopp\w*|raus|streich\w*|kein\w*)\b",
+    re.IGNORECASE,
+)
+_WORD_RE = re.compile(r"[a-zäöüß][a-zäöüß_-]*")
+_PLAYER_WORD_RE = re.compile(r"\b[a-z]{1,2}\d+\b", re.IGNORECASE)
+
 MODIFICATION_HINT_TEMPLATE = (
     "The user asked only about: {targets}. You also changed {players}, which the user did not "
     "ask for. Keep these player lines exactly as they are in the current loop and change only "
     "the requested instruments, then call submit_code again with the complete loop."
 )
+MODIFICATION_HINT_UNTARGETED = (
+    "You also changed or removed {players}, which the user did not ask for: a player is only "
+    "removed when the user asks for it, and after the user kept a loop the kick stays as it is "
+    "unless the user mentions it. Keep these player lines exactly as they are in the current loop "
+    "and change only what the user asked for, then call submit_code again with the complete loop."
+)
 RESTORED_NOTE_TEMPLATE = "Kept unchanged as you asked only about {targets}: {players}."
+RESTORED_NOTE_UNTARGETED = "Kept unchanged as you did not ask to change or remove them: {players}."
 
 
 @dataclass(frozen=True)
@@ -60,10 +123,35 @@ def wants_full_rewrite(comment: str | None) -> bool:
     return bool(comment and FULL_REWRITE_RE.search(comment))
 
 
+def _alias_layers() -> dict[str, str]:
+    """Every layer word (sound library aliases and LOOP_LAYER_ALIASES) -> its layer."""
+    words = {alias: name for alias, name in INSTRUMENT_ALIASES.items() if name in LAYER_PLAYER_PREFIX}
+    for layer, aliases in LOOP_LAYER_ALIASES.items():
+        words.update(dict.fromkeys(aliases, layer))
+    return words
+
+
+ALIAS_LAYER: dict[str, str] = _alias_layers()
+_FUZZY_WORDS: tuple[str, ...] = tuple(w for w in ALIAS_LAYER if len(w) >= FUZZY_MIN_LENGTH and w.isalpha())
+
+
+def word_layer(word: str) -> str | None:
+    """The layer of one lower-case word: exact layer word, else a close match (small typo) of a
+    layer word with the same first letter; None for every other word."""
+    if word in ALIAS_LAYER:
+        return ALIAS_LAYER[word]
+    if len(word) < FUZZY_MIN_LENGTH or word in FUZZY_STOPWORDS:
+        return None
+    candidates = [w for w in _FUZZY_WORDS if w[0] == word[0]]
+    match = difflib.get_close_matches(word, candidates, n=1, cutoff=FUZZY_CUTOFF)
+    return ALIAS_LAYER[match[0]] if match else None
+
+
 def target_layers(comment: str | None) -> list[str]:
     """Layers a comment targets, in LAYER_PLAYER_PREFIX order; [] if none (no restriction).
 
-    Kick words are matched first and cut out, so 'bass drum' counts as kick, not as bass."""
+    Kick words are matched first and cut out, so 'bass drum' counts as kick, not as bass. Then
+    the layer patterns, then every word on its own (English / German aliases, small typos)."""
     if not comment:
         return []
     found: set[str] = set()
@@ -74,11 +162,25 @@ def target_layers(comment: str | None) -> list[str]:
     for layer, pattern in LAYER_WORDS.items():
         if layer != "kick" and re.search(pattern, text, re.IGNORECASE):
             found.add(layer)
-    words = set(re.findall(r"[a-z][a-z_-]*", text.lower()))
-    for alias, instrument in INSTRUMENT_ALIASES.items():
-        if alias in words and instrument in LAYER_PLAYER_PREFIX:
-            found.add(instrument)
+    for word in set(_WORD_RE.findall(text.lower())):
+        layer = word_layer(word)
+        if layer is not None:
+            found.add(layer)
     return [layer for layer in LAYER_PLAYER_PREFIX if layer in found]
+
+
+def is_add_request(comment: str | None) -> bool:
+    """True if the comment asks to add something ('add a pluck', 'füge ... hinzu')."""
+    return bool(comment and ADD_REQUEST_RE.search(comment))
+
+
+def comment_targets(comment: str | None) -> list[str]:
+    """The layers a comment targets; an "add ..." request without any layer word targets
+    [NEW_LAYER] (all existing players stay); [] = no restriction ('make it darker')."""
+    layers = target_layers(comment)
+    if layers:
+        return layers
+    return [NEW_LAYER] if is_add_request(comment) else []
 
 
 def restriction_for(comment: str | None, code: str) -> list[str]:
@@ -86,7 +188,43 @@ def restriction_for(comment: str | None, code: str) -> list[str]:
     (no loop yet, no target detected, or a whole new loop requested)."""
     if not code.strip() or wants_full_rewrite(comment):
         return []
-    return target_layers(comment)
+    return comment_targets(comment)
+
+
+def policy_state(comment: str, code: str) -> dict[str, Any]:
+    """The modification policy state for a new user comment on `code` (feedback turn, or the
+    first message of a session that starts with code). Without a loop or for a whole new loop:
+    no policy at all. Otherwise `code` is the base, also without targets: the removal guard and
+    the kick after the first Keep apply to every comment."""
+    if not code.strip() or wants_full_rewrite(comment):
+        return {"mod_targets": [], "mod_base": "", "mod_comments": [], "mod_hint_given": False}
+    return {
+        "mod_targets": comment_targets(comment),
+        "mod_base": code,
+        "mod_comments": [comment],
+        "mod_hint_given": False,
+    }
+
+
+def asks_about_kick(comments: list[str]) -> bool:
+    """True if one of the user's comments talks about the kick (also German / small typos)."""
+    return any("kick" in target_layers(comment) for comment in comments)
+
+
+def removal_allowed(player: str, comments: list[str]) -> bool:
+    """True if a comment asks to remove / stop this player: a remove word plus its layer or its
+    name, or a remove word without any layer or player ('strip it down, remove something')."""
+    layer = PREFIX_LAYER.get(player[0])
+    for comment in comments:
+        if not REMOVE_REQUEST_RE.search(comment):
+            continue
+        layers = target_layers(comment)
+        named = {name.lower() for name in _PLAYER_WORD_RE.findall(comment)}
+        if player.lower() in named or (layer is not None and layer in layers):
+            return True
+        if not layers and not named:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- players
@@ -148,10 +286,16 @@ def player_statements(code: str) -> dict[str, list[PlayerStatement]] | None:
     return result
 
 
-def _protected(player: str, targets: list[str]) -> bool:
-    """True for a player of a known layer that the comment did not target."""
+def _protected(player: str, targets: list[str], existed: bool) -> bool:
+    """True for a player the comment did not target: an existing player of an untargeted layer
+    (with NEW_LAYER also an existing player of an unknown layer), or a new player of an
+    untargeted known layer unless NEW_LAYER allows new players."""
     layer = PREFIX_LAYER.get(player[0])
-    return layer is not None and layer not in targets
+    if not existed:
+        return layer is not None and layer not in targets and NEW_LAYER not in targets
+    if layer is None:
+        return NEW_LAYER in targets
+    return layer not in targets
 
 
 def unrequested_changes(previous_code: str, code: str, targets: list[str]) -> list[str]:
@@ -165,13 +309,52 @@ def unrequested_changes(previous_code: str, code: str, targets: list[str]) -> li
         return []
     changed = []
     for player in sorted(set(before) | set(after)):
-        if not _protected(player, targets):
+        if not _protected(player, targets, player in before):
             continue
         old = [s.normalized for s in before.get(player, [])]
         new = [s.normalized for s in after.get(player, [])]
         if old != new:
             changed.append(player)
     return changed
+
+
+def removed_players(previous_code: str, code: str, comments: list[str]) -> list[str]:
+    """Players that play in `previous_code` but no longer in `code` (missing or stopped) and
+    that no comment asked to remove, sorted; [] if either code does not parse."""
+    if player_statements(previous_code) is None or player_statements(code) is None:
+        return []
+    playing = set(active_players(code))
+    return sorted(
+        player for player in active_players(previous_code)
+        if player not in playing and not removal_allowed(player, comments)
+    )
+
+
+def kick_changes(previous_code: str, code: str, comments: list[str], kick_fixed: bool) -> list[str]:
+    """After the first Keep (kick_fixed): kick players (prefix k) that `code` adds, removes or
+    edits compared to `previous_code`, unless a comment mentions the kick; sorted."""
+    if not kick_fixed or asks_about_kick(comments):
+        return []
+    before = player_statements(previous_code)
+    after = player_statements(code)
+    if before is None or after is None:
+        return []
+    kicks = [p for p in sorted(set(before) | set(after)) if PREFIX_LAYER.get(p[0]) == "kick"]
+    return [
+        p for p in kicks
+        if [s.normalized for s in before.get(p, [])] != [s.normalized for s in after.get(p, [])]
+    ]
+
+
+def policy_violations(
+    previous_code: str, code: str, targets: list[str], comments: list[str], kick_fixed: bool
+) -> list[str]:
+    """All players `code` must not change compared to `previous_code` (the loop the comments are
+    about): untargeted layers, unrequested removals and the kick after the first Keep; sorted."""
+    found = set(unrequested_changes(previous_code, code, targets))
+    found.update(removed_players(previous_code, code, comments))
+    found.update(kick_changes(previous_code, code, comments, kick_fixed))
+    return sorted(found)
 
 
 def restore_players(previous_code: str, code: str, players: list[str]) -> str | None:
@@ -209,8 +392,8 @@ def restore_players(previous_code: str, code: str, players: list[str]) -> str | 
 
 
 def layer_text(layers: list[str]) -> str:
-    """'bass, hihat' for the hint and the note."""
-    return ", ".join(layers)
+    """'bass, hihat' for the hint and the note; NEW_LAYER reads 'a new layer'."""
+    return ", ".join("a new layer" if layer == NEW_LAYER else layer for layer in layers)
 
 
 def players_text(players: list[str]) -> str:
@@ -219,7 +402,10 @@ def players_text(players: list[str]) -> str:
 
 
 def modification_hint(targets: list[str], players: list[str]) -> str:
-    """The one fix hint validate sends for unrequested changes."""
+    """The one fix hint validate sends for unrequested changes (without targets: only removals
+    and the kick after the first Keep)."""
+    if not targets:
+        return MODIFICATION_HINT_UNTARGETED.format(players=players_text(players))
     return MODIFICATION_HINT_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
 
 
@@ -234,5 +420,8 @@ def explanation_without_players(explanation: str, players: list[str], targets: l
     combined = re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
     sentences = [part.strip() for part in _SENTENCE_END_RE.split(explanation.strip()) if part.strip()]
     kept = [s for s in sentences if combined is None or not combined.search(s)]
-    note = RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
+    if targets:
+        note = RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
+    else:
+        note = RESTORED_NOTE_UNTARGETED.format(players=players_text(players))
     return " ".join([*kept, note]).strip()

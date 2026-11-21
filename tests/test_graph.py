@@ -2077,7 +2077,9 @@ def test_first_loop_proposal_varies_the_kick_until_the_first_keep(
     variation.set_seed(3)
     assert initial_state("Make a hypnotic techno loop")["variations"] == state["variations"]  # Seeded
 
-    model = ScriptedModel(responses=[submit(), submit(SECOND_CODE), submit(GOOD_CODE + "\nh1 >> play('-')")])
+    # The reject comment targets the kick (modification policy, Step 44), so the answer changes only the kick
+    other_kick = 'k1 >> play("X...X...X...X...", dur=1/4)'
+    model = ScriptedModel(responses=[submit(), submit(other_kick), submit(other_kick + "\nh1 >> play('-')")])
     graph, config, _ = start(model)
     resume(graph, config, {"decision": "reject", "comment": "other kick"})
     assert graph.get_state(config).values["variations"][0] in variation.KICK_DIRECTIVES  # Not kept yet

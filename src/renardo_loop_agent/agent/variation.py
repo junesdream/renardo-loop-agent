@@ -159,6 +159,11 @@ SOUND_DIRECTIVES_FIXED_KICK: tuple[str, ...] = (
     f"snippets or docs. {KICK_FIXED}"),
 )
 EFFECT_DIRECTIVES_FIXED_KICK = _with_note(EFFECT_DIRECTIVES, KICK_STEADY, KICK_FIXED)
+# The kick is fixed, but the user asked about it (Step 44): the directive does not forbid that
+KICK_BY_REQUEST = (
+    "The user asked about the kick: change the kick only as the user asked; apply this "
+    "directive to another player."
+)
 
 EFFECT_CHANCE = 0.5  # Probability of adding one EFFECT directive
 
@@ -172,12 +177,15 @@ def pick_variations(
     *,
     opening: bool = False,
     kick_fixed: bool = False,
+    kick_requested: bool = False,
 ) -> list[str]:
     """Always 1 SOUND + 1 RHYTHM directive, plus 1 EFFECT directive with EFFECT_CHANCE.
 
     kick_rule picks the directive set (see DIRECTIVES_BY_KICK_RULE); the default is the loop
     mode's four-on-the-floor set. opening=True adds one KICK directive first (not for a section
-    without kick). kick_fixed=True uses the four-on-the-floor set without kick changes. Uses the
+    without kick). kick_fixed=True uses the four-on-the-floor set without kick changes;
+    kick_requested=True (loop mode, the user's comment mentions the kick) replaces its "the kick
+    is fixed" note with KICK_BY_REQUEST, so no directive forbids the requested change. Uses the
     module-level variation_rng unless an rng is given (set_seed() makes it reproducible).
     """
     rng = rng or variation_rng
@@ -188,6 +196,8 @@ def pick_variations(
     picked += [rng.choice(sound), rng.choice(rhythm)]
     if rng.random() < EFFECT_CHANCE:
         picked.append(rng.choice(effect))
+    if kick_requested:
+        picked = [directive.replace(KICK_FIXED, KICK_BY_REQUEST) for directive in picked]
     return picked
 
 

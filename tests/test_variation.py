@@ -266,3 +266,13 @@ def test_set_seed_makes_picks_reproducible(monkeypatch: pytest.MonkeyPatch) -> N
     first = [pick_variations(opening=True) for _ in range(5)]
     variation.set_seed(11)
     assert [pick_variations(opening=True) for _ in range(5)] == first
+
+
+def test_kick_request_after_keep_replaces_the_fixed_kick_note() -> None:
+    """Step 44: 'make the kick harder' after a Keep: no directive varies the kick or forbids the request."""
+    for seed in range(20):
+        picked = variation.pick_variations(random.Random(seed), kick_fixed=True, kick_requested=True)
+        assert not any(variation.KICK_FIXED in d for d in picked)
+        assert not any(d in variation.KICK_DIRECTIVES for d in picked)
+        plain = variation.pick_variations(random.Random(seed), kick_fixed=True)
+        assert [d.replace(variation.KICK_FIXED, variation.KICK_BY_REQUEST) for d in plain] == picked

@@ -714,3 +714,39 @@ New optional plugin hook `PluginSpec.prompt_hint(message)`. In loop mode, the ag
 - Fuzzy matching of any word against the scale list. Rejected: too many false positives ("custom loop", `dur=1/4`).
 
 **Learned:** A deterministic shortcut needs to cover how people actually ask: "explain", German, and names that differ from the library's API names. The checkpoint and the long-term store explained the "dorian" exactly; without them it would have looked like a random model choice. A plugin can own both sides of its knowledge: the direct answer for questions, and the prompt hint for requests that still go to the LLM.
+
+## Step 44: Modification Policy – fallback, removals, kick after Keep
+
+**What:** A live test on 21.11.2026 found three bugs in the loop-mode modification policy (Step 36):
+
+1. The Reject comment *"add another pentatoic melodie synth part over the frist melodie line"* added `s2`, but also changed the kick (`V` → `x`, other sample), the hi-hat sample and the snare pattern, and no "Kept unchanged …" note appeared.
+2. In the same turn the existing pad `a1` disappeared.
+3. After the first Keep, the kick sample changed on several requests that did not name the kick ("add a soft snare …"): 4 → 3 → 2 → 1.
+
+Causes:
+1. Not the typos. The comment contains "synth", and `target_layers` found `["synth"]`. The cause was the Reject path. `restriction_after_reject` only widened an existing restriction of the feedback turn. If the turn had none (the first proposal of a session, or a comment like "make it darker"), it returned "no restriction" and ignored the comment. A chat message went through `restriction_for`, a Reject comment did not. The Streamlit chat input is disabled while a proposal waits, so comments on a proposal always come through the Reject path. The typo hypothesis was still a real gap: "Melodie" alone, "sytnh" or "Fläche" were not recognised.
+2. Same cause. A removal was only detected as a change of an *untargeted* layer, so without a restriction nothing protected the pad.
+3. The "kick is fixed after the first Keep" rule (Decision 36) existed only in the variation directives (`KICK_FIXED`, a prompt text). The directives themselves were correct: after Keep they never ask for a kick change. But nothing in code kept the kick, and the modification policy did not apply to the Reject comments (cause 1).
+
+Fix (`agent/modification.py`, `nodes/hitl.py`, `nodes/validate.py`, `nodes/common.py`, `variation.py`, `state.py`), deterministic like Step 36:
+- **Reject = chat message.** In an unrestricted turn, the Reject comment gets its own targets, and the rejected proposal is the base (the comment is about what the user just heard). A restricted turn keeps its base and widens the targets as before.
+- **Layer words.** A loop-mode alias list adds English synonyms (melody, pluck, arp, riff, chords, drone, …) and German words (Melodie, Fläche, Akkorde, Becken, Effekte, …). `LAYER_WORDS` stays unchanged, because arrangement mode shares it.
+- **Typos.** `difflib.get_close_matches` with cutoff 0.8, only for words of four or more letters, only against instrument words with the same first letter, and with a short stop list of everyday words ("rise", "shake", "sweet", "chorus", …).
+- **Fallback without an instrument.** An "add …" request (add, bring in, on top, füge … hinzu, noch ein …; not "add more …") targets `NEW_LAYER`: new players of any layer are allowed, and every existing player stays unchanged (also players with an unknown prefix). Other comments without an instrument ("make it darker") stay unrestricted, as before.
+- **Removal guard.** `mod_base` is now set on every comment, also without targets. A player that played in the base and no longer plays (missing or `.stop()`) counts as an unrequested change. The exception is a comment with a remove word (remove, stop, mute, without, entfernen, raus, ohne, …) that names its layer or player name, or names no layer at all ("strip it down").
+- **Kick after Keep.** With `kick_fixed`, every change of a `k` player (also a new one) is an unrequested change unless one of the turn's comments names the kick (also German / typo).
+- The three checks go into one list (`policy_violations`) and use the existing mechanism: one fix hint, then restore. The note reads "Kept unchanged as you asked only about …" with targets, or "Kept unchanged as you did not ask to change or remove them: …" without.
+- **Variation directives.** After Keep they still never vary the kick. If the comment names the kick, the fixed-kick note in the directives ("do not change the kick player at all") is replaced by `KICK_BY_REQUEST`, so the directive no longer forbids what the user asked for.
+- A full rewrite ("a completely new loop") lifts all three checks.
+- Arrangement mode is unchanged. Its reject and feedback comments both go into `section_comments`, so it has no Reject-path difference, and its kick repair already runs in code. Its layer check uses only the English `LAYER_WORDS`, so an unplanned layer requested as "Melodie" or with a typo is refused with a layer error instead of being added. That is a safe failure, reported here and not fixed.
+
+**Why:** Each bug sat in a path that the Step 36 tests did not cover: the Reject comment after an unrestricted turn, removal without targets, and the kick after Keep without the kick in the comment. The user expects one rule for "a comment on what I hear", whichever button carries it. A prompt rule alone (Decision 36's `KICK_FIXED`) was not enough: the model changed the kick anyway.
+
+**Alternative:**
+- Restore the kick and removed players immediately, without the fix hint (like the arrangement kick repair). Rejected for consistency: one mechanism per policy, and the hint lets the model write an explanation that fits the code.
+- Restrict every comment without an instrument to "no existing player may change". Rejected: "make it darker" must be able to change several players.
+- An LLM classifier for the targets. Rejected: costs a call per comment and is not deterministic.
+- Fuzzy matching on every word. Rejected: too many false positives (the Step 43 experience). Only instrument words, same first letter, a stop list.
+
+**Learned:** "The policy did not apply at all" pointed at the entry path, not at detection. Checking the comment against `target_layers` first ruled out the hypothesis in one step. Two entry points for the same user intent (chat message and Reject comment) need one shared function, or they drift apart. A rule that only lives in the prompt (the fixed kick) is a wish, not a guarantee. The live test also showed two limitations that the policy does not cover: multi-part requests ("a pad AND a third melody") done only in part, and inconsistent scales across players.
+

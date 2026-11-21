@@ -30,14 +30,28 @@ logger = logging.getLogger(__name__)
 
 
 def restriction_after_reject(state: AgentState, comment: str) -> dict[str, Any]:
-    """Loop mode, Reject: the restriction of the feedback turn stays for the new proposal (same
-    loop as base), widened by the layers the reject comment names; a comment that asks for a
-    whole new loop lifts it. The new proposal gets its own fix hint again."""
+    """Loop mode, Reject: the reject comment follows the same policy as a chat message.
+
+    - A comment that asks for a whole new loop lifts the policy.
+    - A restricted turn keeps its base (the loop before the turn), widened by the layers of the
+      comment (Step 36).
+    - An unrestricted turn (no targets so far, e.g. the first proposal or 'make it darker')
+      gets the comment's targets with the rejected proposal as base: the comment is about the
+      proposal the user just heard (Step 44, bug 1: before, the comment was ignored here).
+    - Otherwise the base stays (removal guard and kick after Keep) and the comment is collected.
+    The new proposal gets its own fix hint again."""
+    if modification.wants_full_rewrite(comment):
+        return {"mod_targets": [], "mod_base": "", "mod_comments": [], "mod_hint_given": False}
     targets = list(state.get("mod_targets") or [])
-    if not targets or modification.wants_full_rewrite(comment):
-        return {"mod_targets": [], "mod_base": "", "mod_hint_given": False}
-    extra = [layer for layer in modification.target_layers(comment) if layer not in targets]
-    return {"mod_targets": [*targets, *extra], "mod_hint_given": False}
+    comments = [*(state.get("mod_comments") or []), *([comment] if comment else [])]
+    if targets:
+        extra = [layer for layer in modification.comment_targets(comment) if layer not in targets]
+        return {"mod_targets": [*targets, *extra], "mod_comments": comments, "mod_hint_given": False}
+    rejected = str(state.get("code") or "")
+    new_targets = modification.restriction_for(comment, rejected) if comment else []
+    if new_targets:
+        return {"mod_targets": new_targets, "mod_base": rejected, "mod_comments": comments, "mod_hint_given": False}
+    return {"mod_targets": [], "mod_comments": comments, "mod_hint_given": False}
 
 
 def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[str, Any]]:
@@ -86,7 +100,6 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
             update["attempts"] = 0
             update["last_error"] = None
             update["status"] = "running"
-            update["variations"] = new_variations(state)  # New proposal, new variations
             if comment:  # The comment is also a user message
                 update["reply_language"] = next_language(state, comment)
             if comment and is_arrange(state):
@@ -94,6 +107,8 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
                 update.update(with_section_comment(state, comment))
             if not is_arrange(state):
                 update.update(restriction_after_reject(state, comment))
+            # New proposal, new variations (loop mode: they know whether the user asked about the kick)
+            update["variations"] = new_variations(state, update.get("mod_comments"))
         return update
 
     return hitl
@@ -144,10 +159,9 @@ def feedback(state: AgentState) -> dict[str, Any]:
     if is_arrange(state):
         update = with_section_comment(state, text)
     else:
-        # Modification policy: only the instruments this comment targets may change
-        code = str(state.get("code") or "")
-        targets = modification.restriction_for(text, code)
-        update = {"mod_targets": targets, "mod_base": code if targets else "", "mod_hint_given": False}
+        # Modification policy: only the instruments this comment targets may change, no player
+        # disappears unasked, and after the first Keep the kick stays unless the comment names it
+        update = modification.policy_state(text, str(state.get("code") or ""))
     return update | {
         "messages": [HumanMessage(content=text)],
         "feedback": text,
@@ -156,6 +170,6 @@ def feedback(state: AgentState) -> dict[str, Any]:
         "decision": None,
         "reply": None,
         "reply_language": next_language(state, text),
-        "variations": new_variations(state),  # New proposal, new variations
+        "variations": new_variations(state, [text]),  # New proposal, new variations
         "status": "running",
     }
