@@ -50,7 +50,6 @@ def configure_logging() -> None:
 
 configure_logging()
 
-FINISHED = {"done", "failed"}
 BUDGET_STATUS = "budget_exceeded"  # The session's cost limit stopped the agent; no auto new session
 DECISION_LABELS = {"play": "▶ Play", "copy": "Copy", "keep": "Keep", "reject": "Reject"}
 MODES = ("Loop", "Arrangement")
@@ -375,12 +374,18 @@ def send_prompt(text: str, settings: dict[str, Any]) -> None:
         run_agent(command)
         return
 
-    needs_new = st.session_state.session is None or st.session_state.status in FINISHED
-    if needs_new and not build_session(settings):
+    # One session per conversation (Step 45): a new thread only when none is open. Before, a
+    # failed or finished turn started a new thread here, so every follow-up after a failed turn
+    # became its own session without history or code. Only "New session", a mode switch or
+    # opening another session change the thread.
+    if st.session_state.session is None and not build_session(settings):
         st.rerun()  # Show the config error at the top
     add_message("user", text)
-    applied = st.session_state.applied_settings
-    run_agent(agent.start_input(text, play_enabled=applied["play_enabled"]))
+    graph_input = agent.continue_input(st.session_state.session, text)
+    if graph_input is None:  # Nothing in this thread yet: the first message of the session
+        applied = st.session_state.applied_settings
+        graph_input = agent.start_input(text, play_enabled=applied["play_enabled"])
+    run_agent(graph_input)
 
 
 def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
@@ -614,7 +619,7 @@ def main() -> None:
     elif payload is not None and payload.get("type") == "feedback":
         feedback_panel()
     elif st.session_state.status == "done":
-        st.success("Session finished. Type a new idea to start the next one.")
+        st.success("Session finished. Type to continue here, or start a New session.")
     if st.session_state.playing or st.session_state.get("perf_recording") is not None:
         ui_recording.loop_controls()  # Record the playing loop (30 s)
     elif st.session_state.status == "failed":

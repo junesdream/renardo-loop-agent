@@ -333,3 +333,80 @@ def test_delete_failure_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(session_mod.session_index, "delete_session", broken)
     assert session_mod.delete_session("t1").startswith("ERROR: could not delete session")
+
+
+# ---------------------------------------------------------------- Step 45: one session per conversation
+
+BASS_CODE = SECOND_CODE + "\nb1 >> bass([0, 3], dur=1/2)"
+DARK_BASS_CODE = SECOND_CODE + "\nb1 >> bass([0, 3], dur=1/2, lpf=600)"
+
+
+def user_texts(session: Any) -> list[str]:
+    messages = session.graph.get_state(session.config).values["messages"]
+    return [str(m.content) for m in messages if isinstance(m, HumanMessage)]
+
+
+def test_follow_ups_after_keep_and_a_reject_comment_stay_in_one_session(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit(), submit(SECOND_CODE), submit(BASS_CODE), submit(DARK_BASS_CODE)]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    run_until_interrupt(session, session_mod.confirm_resume("keep"))
+    run_until_interrupt(session, session_mod.feedback_resume("Add hats"))  # The next idea, typed in
+    run_until_interrupt(session, session_mod.confirm_resume("keep"))
+    run_until_interrupt(session, session_mod.feedback_resume("Add a bass"))
+    _, payload = run_until_interrupt(session, session_mod.confirm_resume("reject", "make the bass darker"))
+    assert payload is not None and payload["code"] == DARK_BASS_CODE
+
+    [entry] = session_mod.list_sessions()
+    assert entry.thread_id == session.thread_id
+    assert entry.title == "Make a raw kick"  # The label stays the first prompt
+    assert user_texts(session) == ["Make a raw kick", "Add hats", "Add a bass", "make the bass darker"]
+
+    # Restore (a new session object for the same thread, like opening it from the list)
+    restored = session_mod.restore_session(create_session(thread_id=session.thread_id))
+    texts = [m["text"] for m in restored.messages if m["role"] == "user"]
+    assert all(any(t in text for text in texts) for t in ("Make a raw kick", "Add hats", "Add a bass"))
+    assert restored.payload is not None and restored.payload["code"] == DARK_BASS_CODE
+
+
+def test_message_after_a_failed_turn_continues_the_thread(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit(), *(submit("import os") for _ in range(3)), submit(SECOND_CODE)]
+    session = create_session()
+    run_until_interrupt(session, start_input("Make a raw kick"))
+    run_until_interrupt(session, session_mod.confirm_resume("keep"))
+    _, payload = run_until_interrupt(session, session_mod.feedback_resume("Add hats"))
+    assert payload is None  # Three bad submits: the turn failed and the graph ended
+    values = session.graph.get_state(session.config).values
+    assert values["status"] == "failed"
+
+    graph_input = session_mod.continue_input(session, "Add hats please")
+    assert graph_input is not None
+    _, payload = run_until_interrupt(session, graph_input)
+    assert payload is not None and payload["code"] == SECOND_CODE
+
+    values = session.graph.get_state(session.config).values
+    assert values["kick_fixed"] is True  # The Keep before the failed turn still counts
+    assert values["mod_base"] == GOOD_CODE  # The loop before the turn is still the current one
+    assert values["attempts"] == 0
+    assert user_texts(session) == ["Make a raw kick", "Add hats", "Add hats please"]
+    assert [s.thread_id for s in session_mod.list_sessions()] == [session.thread_id]
+
+
+def test_continue_input_is_none_for_a_fresh_thread(scripted: ScriptedModel) -> None:
+    assert session_mod.continue_input(create_session(), "Make a raw kick") is None
+
+
+# Clearly different from GOOD_CODE: recent proposals and openings are per user, not per session,
+# so the same code in the second session would be rejected as a repeat
+ACID_CODE = 'k1 >> play("V...V...V...V...", dur=1/4, sample=2)\nb1 >> bass([0, 3, 7, 5], dur=1/4, lpf=900)'
+
+
+def test_new_session_gets_its_own_entry(scripted: ScriptedModel) -> None:
+    scripted.responses = [submit(), submit(ACID_CODE)]
+    first = create_session()
+    run_until_interrupt(first, start_input("Make a raw kick"))
+    second = create_session()
+    run_until_interrupt(second, start_input("Make an acid bass"))
+    assert second.thread_id != first.thread_id
+    assert {s.title for s in session_mod.list_sessions()} == {"Make a raw kick", "Make an acid bass"}
+

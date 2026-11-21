@@ -155,14 +155,15 @@ def feedback(state: AgentState) -> dict[str, Any]:
     text = str(answer.get("feedback") or "").strip()
     if not text:
         raise ValueError("Feedback resume value needs 'feedback' text or 'done': true")
-    update: dict[str, Any]
     if is_arrange(state):
-        update = with_section_comment(state, text)
-    else:
-        # Modification policy: only the instruments this comment targets may change, no player
-        # disappears unasked, and after the first Keep the kick stays unless the comment names it
-        update = modification.policy_state(text, str(state.get("code") or ""))
-    return update | {
+        return with_section_comment(state, text) | user_turn_update(state, text)
+    return loop_turn_update(state, text)
+
+
+def user_turn_update(state: AgentState, text: str) -> dict[str, Any]:
+    """The state update for a new user message: the message, a fresh attempt budget, new
+    variations, status running. Code, history and memory flags stay."""
+    return {
         "messages": [HumanMessage(content=text)],
         "feedback": text,
         "attempts": 0,
@@ -173,3 +174,11 @@ def feedback(state: AgentState) -> dict[str, Any]:
         "variations": new_variations(state, [text]),  # New proposal, new variations
         "status": "running",
     }
+
+
+def loop_turn_update(state: AgentState, text: str) -> dict[str, Any]:
+    """Loop mode: a new user message about the current loop. Used by the feedback node and to
+    continue a session whose graph has ended (failed or done, Step 45), so both behave the same.
+    Modification policy: only the instruments this comment targets may change, no player
+    disappears unasked, and after the first Keep the kick stays unless the comment names it."""
+    return modification.policy_state(text, str(state.get("code") or "")) | user_turn_update(state, text)

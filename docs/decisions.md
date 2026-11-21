@@ -750,3 +750,29 @@ Fix (`agent/modification.py`, `nodes/hitl.py`, `nodes/validate.py`, `nodes/commo
 
 **Learned:** "The policy did not apply at all" pointed at the entry path, not at detection. Checking the comment against `target_layers` first ruled out the hypothesis in one step. Two entry points for the same user intent (chat message and Reject comment) need one shared function, or they drift apart. A rule that only lives in the prompt (the fixed kick) is a wish, not a guarantee. The live test also showed two limitations that the policy does not cover: multi-part requests ("a pad AND a third melody") done only in part, and inconsistent scales across players.
 
+## Step 45: One session per conversation
+
+**What:** In a live test (loop mode, 21.11.2026), one conversation showed up as five entries in the sidebar "Sessions" list: "Explain pentatonic scale", "Add a soft snare …", "Add a subtle atmospheric pad …", "add another pentatoic melodie synth part …", plus the session before them. Each entry was titled with a follow-up message.
+
+Cause: it was not a list problem. The session index (`memory/sessions.py`) has one row per `thread_id` and sets the title only once. The app really started a new thread. `send_prompt` in `app.py` built a new session whenever `status` was `done` or `failed`, and sent the chat message as a first request (`start_input` → `initial_state`). The checkpoints show it: every earlier thread ends with `status = failed` after three attempts ("This loop is identical to a recent one", once "next_idea: Field required"), and the next thread starts with the follow-up message. The new thread starts from an empty state, so the agent lost the history (`state["messages"]`), the current loop (`code = ""`), `kick_fixed`, `opening_done` and the modification policy base. The model only rebuilt something similar from the long-term memory context (recent and kept loops). The Reject comment was not the trigger. "add another pentatoic …" became a title because it was typed into the chat after its Reject turn had failed.
+
+Fix:
+- `send_prompt` builds a new session only when none is open. A chat message on an open session goes through `session.continue_input(session, text)`. If the thread already has messages and is a loop session, it returns the same update as a feedback turn (`nodes/hitl.loop_turn_update`, now shared by the feedback node): the message, a fresh attempt budget, new variations, the modification policy for the current code, and status `running`.
+- LangGraph applies this input to the existing thread and starts at START → agent. History, code, Keep state and the session's title stay.
+- A thread without messages (new session, or one created for the help guide) still gets `start_input`.
+- Opening an old session and typing continues that session too, also when it had failed or ended with Done.
+- "New session", a mode switch, opening another session and deleting the open one are still the only ways to change the thread.
+- The "Session finished" note now says "Type to continue here, or start a New session".
+- Old duplicate entries are not merged or deleted. The user can delete them in the list.
+
+Arrangement mode does not have this bug. It has no chat input; a failed section stays in its thread (`section_failed`, Retry), and only "Quit arrangement" or a mode switch start a new session.
+
+**Why:** A session is the user's conversation: one thread from the first prompt until the user starts a new one. A turn that fails is part of that conversation. Starting over silently threw away the context the user was building on, and it also explains the live-test feeling that the agent "forgot" the loop.
+
+**Alternative:**
+- Fix only the list (group entries by time or title). Rejected: the threads really were separate, and the lost state was the bigger problem.
+- Resume the failed turn with a `Command`. Rejected: a failed turn has no pending interrupt; a new input on the same thread is how LangGraph starts the next run.
+- Merge the existing duplicate entries automatically. Rejected: it would change user data without asking, and the checkpoints of the split threads cannot be joined cleanly.
+
+**Learned:** The session index was correct; the thread_ids in the checkpoint DB showed the real cause within minutes. A status check written for "the session is over" (`done`) also caught `failed`, which is only a failed turn. The checkpoints also showed why the turns failed: after the modification hint (Step 36/44) the model, or the restore, produced a loop identical to a recent proposal, and the duplicate check counted that as a failed attempt. That interaction is now listed as a limitation; fixing it is a separate step.
+

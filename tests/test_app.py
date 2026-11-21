@@ -53,6 +53,8 @@ class FakeAgent:
         self.values: dict[str, Any] = {}  # Graph state values (arrangement_values)
         self.played_sections: list[int] = []  # play_section calls
         self.users: list[str] = []  # user_id of every per-user call (sessions, taste, memory)
+        self.ran: set[int] = set()  # id() of the session objects that ran a turn (have history)
+        self.history_threads: set[str] = set()  # Saved threads with a conversation (opened ones)
 
     def create_session(self, **kwargs: Any) -> Any:
         if self.config_error:
@@ -90,8 +92,16 @@ class FakeAgent:
     def start_input(self, text: str, play_enabled: bool = True) -> dict[str, Any]:
         return {"text": text, "play_enabled": play_enabled}
 
+    def continue_input(self, session: Any, text: str) -> dict[str, Any] | None:
+        thread_id = session.config["configurable"]["thread_id"]
+        if id(session) in self.ran or thread_id in self.history_threads:
+            return {"continue": text, "thread_id": thread_id}
+        return None
+
     def run_until_interrupt(self, session: Any, graph_input: Any, on_event: Any = None) -> Any:
         self.inputs.append(graph_input)
+        if session is not None:
+            self.ran.add(id(session))
         events, payload, state = self.results.pop(0)
         self.state.update(state)
         for event in events:
@@ -133,6 +143,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
     for name in (
         "create_session",
         "start_input",
+        "continue_input",
         "run_until_interrupt",
         "final_state",
         "play_code",
@@ -738,6 +749,69 @@ def test_new_session_creates_a_new_thread(fake: FakeAgent) -> None:
     at = start_app()
     at.button(key="new_session").click().run()
     assert fake.created[-1]["thread_id"] is None
+
+
+# ---------------------------------------------------------------- Step 45: one session per conversation
+
+
+def test_chat_after_a_failed_turn_continues_the_same_session(fake: FakeAgent) -> None:
+    """The live-test bug: after a failed turn the next chat message started a new thread."""
+    at = start_app()
+    fake.queue(None, status="failed", last_error="This loop is identical to a recent one.")
+    send(at, "Make a pentatonic bassline")
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    send(at, "Add a soft snare with ghost notes")
+
+    assert len(fake.created) == 1  # No second session
+    assert fake.inputs[0] == {"text": "Make a pentatonic bassline", "play_enabled": True}
+    assert fake.inputs[1] == {"continue": "Add a soft snare with ghost notes", "thread_id": "fake"}
+    assert [m.markdown[0].value for m in at.chat_message][:2] == [
+        "Make a pentatonic bassline",
+        "Add a soft snare with ghost notes",
+    ]
+
+
+def test_chat_after_done_continues_the_same_session(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()  # Real UI flow: Keep appears only after the preview
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+    assert last_resume(fake) == {"decision": "keep"}
+    fake.queue(None, status="done")
+    at.button(key="done").click().run()
+
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    send(at, "Add a subtle pad")
+    assert len(fake.created) == 1
+    assert fake.inputs[-1] == {"continue": "Add a subtle pad", "thread_id": "fake"}
+
+
+def test_opened_failed_session_continues_in_that_session(fake: FakeAgent) -> None:
+    fake.sessions = [T1]
+    fake.history_threads = {"t1"}
+    fake.restored["t1"] = RestoredSession(
+        messages=[{"role": "user", "text": "Kick"}], status="failed", last_error="boom"
+    )
+    at = start_app()
+    session_buttons(at)["t1"].click().run()
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    send(at, "Try again with hats")
+
+    assert [c["thread_id"] for c in fake.created] == ["t1"]
+    assert fake.inputs[-1] == {"continue": "Try again with hats", "thread_id": "t1"}
+
+
+def test_new_session_then_prompt_starts_a_fresh_thread(fake: FakeAgent) -> None:
+    at = start_app()
+    fake.queue(None, status="failed", last_error="boom")
+    send(at, "Make a kick")
+    at.button(key="new_session").click().run()
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    send(at, "Make an acid bass")
+
+    assert len(fake.created) == 2
+    assert fake.created[-1]["thread_id"] is None
+    assert fake.inputs[-1] == {"text": "Make an acid bass", "play_enabled": True}  # A first message again
 
 
 # ---------------------------------------------------------------- your taste / clear memory

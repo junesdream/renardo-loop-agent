@@ -33,6 +33,7 @@ from renardo_loop_agent.agent.graph import (
     initial_state,
 )
 from renardo_loop_agent.agent.nodes.arrangement import section_comments_of
+from renardo_loop_agent.agent.nodes.hitl import loop_turn_update
 from renardo_loop_agent.agent.nodes.planner import validate_plan
 from renardo_loop_agent.agent.prompts import ExplanationLevel, Tone
 from renardo_loop_agent.agent.state import (
@@ -46,6 +47,7 @@ from renardo_loop_agent.agent.state import (
     SECTION_FAILED,
     SUBMIT_OK_TEXT,
     SUBMIT_TOOL_NAME,
+    is_arrange,
 )
 from renardo_loop_agent.agent.tools import (
     TOOL_REGISTRY,
@@ -315,6 +317,22 @@ def set_seed(seed: int | None) -> None:
 def start_input(text: str, play_enabled: bool = True) -> dict[str, Any]:
     """Graph input for the first message of a session."""
     return initial_state(text, play_enabled=play_enabled)
+
+
+def continue_input(session: Session, text: str) -> dict[str, Any] | None:
+    """Graph input for a chat message in a loop session that already has a conversation but no
+    pending feedback question (its graph ended: a failed turn, Done, or an error in the app).
+    The message continues the same thread like a feedback turn: history, code, Keep state and
+    modification policy stay (Step 45). None if the thread has no conversation yet (use
+    start_input) or is an arrangement."""
+    try:
+        values = dict(session.graph.get_state(session.config).values or {})
+    except Exception:  # No readable checkpoint: treat it as a fresh thread
+        logger.warning("Could not read the state of session %s", session.thread_id, exc_info=True)
+        return None
+    if not values.get("messages") or is_arrange(values):
+        return None
+    return loop_turn_update(values, text)
 
 
 def run_mode(session: Session, graph_input: Any) -> str:
