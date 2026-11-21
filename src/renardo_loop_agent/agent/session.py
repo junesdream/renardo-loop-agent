@@ -261,6 +261,12 @@ def tool_enabled(session: Any, name: str) -> bool:
     return tools is None or name in tools
 
 
+def plugin_actions(session: Any) -> list[tuple[str, Any]]:
+    """(name, PluginAction) of the plugins with a feedback-area button that are switched on for
+    this session (e.g. mix_review's 🎚️ Mix, Step 48)."""
+    return tools_module.plugin_actions(getattr(session, "enabled_tools", None))
+
+
 def help_max_tokens(max_tokens: int | None) -> int:
     """Help answers are short: the session's max tokens, at most HELP_MAX_TOKENS."""
     return settings.HELP_MAX_TOKENS if max_tokens is None else min(max_tokens, settings.HELP_MAX_TOKENS)

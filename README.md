@@ -49,6 +49,7 @@ remembers what the user liked.
 | Feature | What it does |
 |---|---|
 | 🔁 Loop mode | Describe a loop, preview it (▶ Play), Keep / Reject with a comment, refine it in the chat |
+| 🎚️ Mix review | A deterministic mixing stage (plugin): gain, low end, dry kick / bass, centered low end, masking and scale clashes; "🎚️ Mix" or *"fix the mix"* lets the agent fix only mix parameters |
 | 🎼 Arrangement mode | Plan a 3-10 minute track (style, tempo, sections), approve / edit / reject the plan, build it section by section |
 | 🔎 Agentic RAG | Searches the sound library (187 snippets auditioned, 183 kept) and the Renardo tutorials before writing code |
 | 🌐 External knowledge | Background on a style (origin, sound, structure, tempo) from Wikipedia, cached for 7 days and treated as untrusted data |
@@ -132,6 +133,7 @@ CLI and Streamlit behave the same.
 | `stop_playback` | app | Silences all players |
 | `save_track` | app | Saves a loop to `outputs/` (never overwrites) |
 | `scale_notes` (plugin) | LLM (agent); graph via `direct_answer` and `prompt_hint` | Notes of a Renardo scale from a root note, a short explanation and how to use its degrees in a player, offline (example plugin) |
+| `mix_review` (plugin) | LLM (agent); graph via `turn_hook`; the 🎚️ Mix button | Mix issues of the current loop by rules R1-R6 (AST, no LLM) with suggested parameter changes; a mix turn may only change mix parameters |
 
 ### Plugins: how to add a tool
 
@@ -147,6 +149,32 @@ message on. `scale_notes` uses it for questions like *"which notes are in the do
 `prompt_hint(message) -> str | None`: a text added to the agent's LLM call (transient, like the
 memory context); `scale_notes` uses it to give Renardo's real scale names for a build request
 (*"make a pentatonic bassline"* → `Scale.minorPentatonic` / `Scale.majorPentatonic`).
+Optional `turn_hook(message, code) -> TurnPlan | None`: like `direct_answer`, but with the current loop
+code; a `TurnPlan` is a direct `reply` (no LLM call) or a `hint` for every LLM call of the turn plus
+optional `allowed_params`, and validate then accepts only player lines that differ in those keyword
+arguments (other changes are restored after one fix hint). Optional `action`: a button in the
+feedback area that sends a fixed message.
+
+**`mix_review`** (Step 48) uses both. The rules read each player's role (by name prefix, like the
+modification policy) and amp, lpf, hpf, pan, room, mix, echo, oct, scale from the AST:
+
+| Rule | Checks (thresholds are named constants in `plugins/mix_review.py`) |
+|---|---|
+| R1 gain staging | Nothing louder than the kick (suggested: kick amp × 0.8); hi-hats / percussion amp ≤ 0.7; pads amp ≤ 0.4; warning if more than 2 players are at amp ≥ 0.9 |
+| R2 low end | Pads and synths need hpf ≥ 150 (suggested 200); the bass needs an lpf (suggested 1200) |
+| R3 dry low end | No room / mix above 0.1 and no echo on kick or bass |
+| R4 center | Kick and bass pan 0, no wide or moving pan |
+| R5 masking | Two melodic players (bass, synth, pad) in the same role and octave need pan apart by ≥ 0.3 or different filters |
+| R6 scale clash | Melodic players with different explicit scales (`Scale.default` counts for players without one) |
+
+"🎚️ Mix" (after Keep) or *"mix it"*, *"fix / check the mix"*, *"mische den Loop"*: no issues → "The mix
+looks balanced." without an LLM call; otherwise the issues go to the agent as a hint. Only the players
+with an issue may change, and only the parameters that fix it. The accepted code is rebuilt from the
+original loop with the proposal's values for exactly those parameters (everything else it changed is
+undone and listed). A proposal that fixes nothing gets one hint, then the suggested values are applied.
+The explanation is built in code, one line per change with rule id and reason (*"R1 c1 (percussion):
+amp 0.8 → 0.7 – percussion ≤ 0.7"*), plus *"Still open: …"* for issues the result still has. Play /
+Keep / Reject as usual.
 
 ```python
 # src/renardo_loop_agent/plugins/my_tool.py
@@ -331,7 +359,7 @@ mode for evaluation and no comparison against a run without RAG.
 | `core/llm.py`, `core/settings.py`, `core/usage.py` | OpenRouter clients, model choices and prices, tokens / cost / budget, provider error messages |
 | `core/observability.py` | LangSmith run names, tags and metadata |
 | `core/auth.py` | Local users (PBKDF2) |
-| `plugins/` | Plugin system: loader (`__init__.py`) and the example plugin `scale_notes.py` |
+| `plugins/` | Plugin system: loader (`__init__.py`), the example plugin `scale_notes.py` and the mix review `mix_review.py` |
 | `evaluation/` | Evaluation runner, metrics, DeepEval judge, preflight, report |
 | `external/wikipedia.py` | Wikipedia summary lookup: style → page mapping, host allowlist, 7-day disk cache, untrusted wrapper |
 | `devtools/audition.py`, `devtools/listening_test.py` | Auditioning snippets by ear; listening test player |
@@ -565,7 +593,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 | **M3** External API tool | ✅ done | `lookup_style_info(style)` calls the Wikipedia REST summary endpoint on one fixed host; the argument is only the style Literal (no URL, no free title); cached 7 days | `external/wikipedia.py`, `tools.py` |
 | **M4** Auth + personalization | ✅ done | Local login (PBKDF2); memory, sessions and searches per user | `auth.py`, `ui/login.py`, `memory/` |
 | **M5** Rating feedback loop | ✅ done | 1-5 star ratings of kept loops → taste profile, sent with every request as a soft preference | `ui/rating.py`, `memory/taste.py`, `memory/context.py` |
-| **M6** Extra tools + switches + plugins | ✅ done | 6 core tools + plugin system: add a tool by dropping a module into `plugins/`; example `scale_notes`; switches in Developer settings ([how to add a plugin](#plugins-how-to-add-a-tool)) | `tools.py`, `plugins/`, `ui/dev.py` |
+| **M6** Extra tools + switches + plugins | ✅ done | 6 core tools + plugin system: add a tool by dropping a module into `plugins/`; plugins `scale_notes` and `mix_review` (mixing stage); switches in Developer settings ([how to add a plugin](#plugins-how-to-add-a-tool)) | `tools.py`, `plugins/`, `ui/dev.py` |
 | **M7** Multi-model support | ✅ done | OpenAI, Anthropic and Google models through OpenRouter, per-model prices; evaluation compares two models | `settings.py`, `llm.py`, `evaluation/` |
 | **M8** Security guard + separate dev settings | ✅ done | AST code guard before every play / save / recording; model, temperature, tool switches and system prompt only with `DEV_MODE=true` | `code_guard.py`, `ui/dev.py` |
 | **H1** Agentic RAG | ✅ done | The LLM decides when to search the sound library, the Renardo docs and the user's kept loops | `rag/`, `tools.py` |
@@ -595,6 +623,8 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **Follow-up comments changed more than asked** in the evaluation ("Make the bass darker." also changed the kick). With the modification policy, the live test on 20.11.2026 kept kick and hi-hat and restored an unrequested hi-hat change ([Step 36](docs/decisions.md#step-36-chatgpt-critique--modification-policy)).
 - **Modification policy gaps in loop mode** (live test 21.11.2026, fixed): (1) a Reject comment *"add another pentatoic melodie synth part …"* added `s2` but also changed kick, hi-hat and snare, with no "Kept unchanged" note; (2) in the same turn the pad `a1` disappeared; (3) after the first Keep the kick sample changed on every request (4 → 3 → 2 → 1) although no request named the kick. Cause: a Reject comment only widened an existing restriction, so after an unrestricted turn (or on the first proposal) it was ignored; removals were only caught for untargeted layers; and the fixed kick after Keep was only a prompt directive. Now the Reject comment follows the same policy as a chat message, English / German layer words and small typos are recognised, "add …" without an instrument keeps every existing player, a player only disappears when the user asks, and after Keep the kick line is restored unless the comment names the kick ([Step 44](docs/decisions.md#step-44-modification-policy--fallback-removals-kick-after-keep)).
 - **One conversation split into several sessions** (live test 21.11.2026, fixed): every follow-up after a failed turn appeared as its own entry in the sidebar, titled with that message. It was not a list problem: the app really started a new thread. When a turn failed (three rejected attempts) or the user pressed Done, the next chat message built a new session and sent it as a first request, so the agent lost the history, the current loop, the Keep state and the modification policy. Now a chat message always continues the open session like a feedback turn; only "New session", a mode switch or opening another session start or switch the thread. Old duplicate entries stay until the user deletes them ([Step 45](docs/decisions.md#step-45-one-session-per-conversation)).
+- **A mix turn stopped with "ERROR: next_idea: Field required"** (live test 21.11.2026, fixed): the model called `submit_code` without `next_idea` three times in a row. Each error did go back to the model, but the error text did not say what to send, and the mix hint did not mention `next_idea`, so the turn used up its three attempts. Now every invalid call of a graph tool (`submit_code`, `submit_plan`, `reply_only`) gets the error plus the full list of required arguments as its tool result and counts as one attempt. `reply_only` is validated too (before, an empty message was shown as an empty reply). The mix hint asks for code, explanation (with rule ids) and next_idea ([Step 49](docs/decisions.md#step-49-invalid-tool-arguments-are-retried-with-guidance)).
+- **Mix turns lost their fixes and explained nothing** (live test 21.11.2026, fixed): a mix proposal changed only the bass amp (no rule asked for it), the R1 fix for the percussion was lost because the whole line was restored, and the explanation was only the restore note. Now only players with an issue may change, values are merged per parameter into the original line, a proposal that fixes nothing gets one hint and then the suggested values, and the explanation lists each change with rule id and what is still open ([Step 50](docs/decisions.md#step-50-mix-turns-merge-per-parameter-and-explain-in-code)).
 - **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **A recording failed silently** (the record command never reached sclang); the start is now confirmed and every failure is shown and logged ([Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).
@@ -604,6 +634,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 ### Limitations
 
 - **Not a sandbox.** The code guard is AST-based static validation with a blocklist; generated code that passes it runs in Renardo's Python runtime (see the threat model).
+- **Mix review in loop mode only:** arrangement sections are not reviewed; the rules are heuristics on code (no audio analysis), they do not know a synth's real frequency range or loudness, and a turn plan replaces the modification policy for that turn (the mix-only rule is stricter, but the kick may get mix-parameter changes after Keep).
 - **Rate limit in memory only:** the per-user counts live in the app process and start at zero after a restart; several processes would each count on their own (a shared store such as Redis would fix that).
 - **sc3-plugins are missing:** `crush`, `dist` and `piano` do not load; a possible cause of the weak industrial sounds (not proven).
 - **External knowledge is thin:** only acid, detroit, minimal and industrial techno have their own Wikipedia article (English only); the evaluation runs without `lookup_style_info`.

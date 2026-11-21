@@ -53,6 +53,7 @@ class FakeAgent:
         self.cleared = 0  # clear_memory calls
         self.deleted: list[str] = []  # delete_session calls
         self.renamed: list[tuple[str, str | None]] = []  # rename_session calls
+        self.actions: list[tuple[str, Any]] = []  # What plugin_actions returns (feedback buttons)
         self.values: dict[str, Any] = {}  # Graph state values (arrangement_values)
         self.played_sections: list[int] = []  # play_section calls
         self.users: list[str] = []  # user_id of every per-user call (sessions, taste, memory)
@@ -98,6 +99,9 @@ class FakeAgent:
     def restore_session(self, session: Any) -> RestoredSession:
         self.log.append("restore")
         return self.restored[session.config["configurable"]["thread_id"]]
+
+    def plugin_actions(self, session: Any) -> list[tuple[str, Any]]:
+        return list(self.actions)
 
     def start_input(self, text: str, play_enabled: bool = True) -> dict[str, Any]:
         return {"text": text, "play_enabled": play_enabled}
@@ -171,6 +175,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "clear_memory",
         "delete_session",
         "rename_session",
+        "plugin_actions",
         "arrangement_values",
         "play_section",
     ):
@@ -797,6 +802,47 @@ def test_rename_cancel_and_empty_save(fake: FakeAgent) -> None:
     at.button(key="rename_save_t1").click().run()
     assert fake.renamed == [("t1", "")]
     assert session_buttons(at)["t1"].label.startswith("🔁 Hypnotic loop with kick and snare · ")  # Default again
+
+
+# ---------------------------------------------------------------- Step 48: mix review
+
+
+def at_feedback(fake: FakeAgent) -> AppTest:
+    """App after Play + Keep: the feedback panel shows."""
+    at = at_code_card(fake)
+    card_button(at, "play").click().run()
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+    return at
+
+
+def test_mix_button_sends_the_mix_message(fake: FakeAgent) -> None:
+    from renardo_loop_agent.plugins import mix_review
+
+    fake.actions = [("mix_review", mix_review.register().action)]
+    at = at_feedback(fake)
+    button = at.button(key="plugin_action_mix_review")
+    assert button.label == "🎚️ Mix"
+
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE)
+    button.click().run()
+    assert not at.exception
+    assert last_resume(fake) == {"feedback": "Check and fix the mix"}
+    assert "Check and fix the mix" in [m.markdown[0].value for m in at.chat_message]
+
+
+def test_mix_chat_phrase_goes_to_the_agent_as_feedback(fake: FakeAgent) -> None:
+    at = at_feedback(fake)
+    fake.queue(FEEDBACK, status="awaiting_feedback", events=[Event("reply", "reply", "The mix looks balanced.")])
+    send(at, "mische den Loop")
+    assert last_resume(fake) == {"feedback": "mische den Loop"}
+    assert "The mix looks balanced." in [m.markdown[0].value for m in at.chat_message]
+
+
+def test_no_mix_button_when_the_plugin_is_off(fake: FakeAgent) -> None:
+    fake.actions = []
+    at = at_feedback(fake)
+    assert "plugin_action_mix_review" not in button_keys(at)
 
 
 # ---------------------------------------------------------------- Step 47: rate limit
@@ -1684,7 +1730,7 @@ def test_developer_settings_hidden_without_dev_mode(fake: FakeAgent, monkeypatch
      # Core tools + plugin tools enabled by default (scale_notes from plugins/)
     assert {
         "search_sounds", "search_docs", "validate_code", "play_code", "save_track", "lookup_style_info", "stop_playback",
-        "scale_notes",
+        "scale_notes", "mix_review",
     } == created["enabled_tools"]
     assert created["play_enabled"] is True
 

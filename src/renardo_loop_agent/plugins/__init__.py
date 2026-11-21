@@ -24,6 +24,21 @@ prompt_hint (optional): a hook the graph calls with the latest user message on e
 like the memory context; None adds nothing. For facts the LLM gets wrong, e.g. scale names that
 do not exist in Renardo ("pentatonic" -> Scale.minorPentatonic). Exceptions are logged and ignored.
 
+turn_hook (optional, Step 48): like direct_answer, but also gets the current loop code (loop mode,
+new user turn, plugin switched on). It returns None (not my turn) or a TurnPlan: a direct `reply`
+(no LLM call, no proposal), or a `hint` for every LLM call of this turn plus optional
+`allowed_params`. With allowed_params, validate accepts only proposals whose player lines differ
+from the loop of the turn in those keyword arguments: other changes, added or removed players are
+restored after one fix hint (like the modification policy). Example: mix_review (only amp, lpf, hpf,
+pan, room, mix, echo may change in a mix turn).
+
+action (optional, Step 48): a button the UI shows in the feedback area while the plugin is switched
+on; a click sends `message` as the user's chat message (e.g. "🎚️ Mix" -> "Check and fix the mix").
+
+TurnPlan.changes and explain_turn (optional, Step 50): with `changes` (player -> param -> suggested
+value) validate keeps only the proposal's values for those pairs, written into the original lines;
+explain_turn(base, accepted) then writes the explanation in code instead of the LLM.
+
 Trust: plugins are local package code with the same trust as the app itself (they run in the app
 process, like every other module). The loader never imports anything from outside this package:
 no paths from settings or users, no entry points of other installed packages. Tool output is plain
@@ -49,6 +64,39 @@ NAME_PATTERN = r"^[a-z][a-z0-9_]{2,31}$"
 GRAPH_TOOL_NAMES = frozenset({"submit_code", "reply_only", "submit_plan"})
 
 
+class TurnPlan(BaseModel):
+    """What a turn_hook returns for a user turn it takes over (see the module doc)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reply: str | None = None  # Shown as the reply without an LLM call; no new proposal
+    hint: str | None = None  # Transient context for every agent LLM call of this turn
+    # Player lines may differ from the turn's loop only in these keyword arguments (None: no limit)
+    allowed_params: frozenset[str] | None = None
+    # Step 50: only these (player -> param -> suggested value source) may change. validate then
+    # rebuilds the accepted code from the turn's loop with the proposal's values for exactly these
+    # pairs (everything else is dropped); a proposal that fixes none of them gets one hint, then
+    # the suggested values are applied. None: allowed_params alone (whole-line restore).
+    changes: dict[str, dict[str, str]] | None = None
+    label: str = ""  # Short name of the turn for hints and notes, e.g. "mix"
+
+    @model_validator(mode="after")
+    def _reply_or_hint(self) -> TurnPlan:
+        if not (self.reply or self.hint):
+            raise ValueError("a TurnPlan needs a reply or a hint")
+        return self
+
+
+class PluginAction(BaseModel):
+    """A button in the feedback area that sends `message` as the user's message."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str = Field(min_length=1, max_length=30)
+    message: str = Field(min_length=1, max_length=200)
+    help: str = Field(default="", max_length=200)
+
+
 class PluginSpec(BaseModel):
     """What a plugin's register() returns."""
 
@@ -63,6 +111,13 @@ class PluginSpec(BaseModel):
     direct_answer: Callable[[str], str | None] | None = None
     # Optional: extra context for the agent's LLM call about the user's message (str) or None
     prompt_hint: Callable[[str], str | None] | None = None
+    # Optional: (message, current code) -> TurnPlan or None; see the module doc
+    turn_hook: Callable[[str, str], TurnPlan | None] | None = None
+    # Optional: a feedback-area button that sends a fixed message
+    action: PluginAction | None = None
+    # Optional (Step 50): (loop of the turn, accepted code) -> the explanation of a turn this plugin
+    # planned, built in code (e.g. the mix changes with rule ids and what is still open)
+    explain_turn: Callable[[str, str], str] | None = None
 
     @model_validator(mode="after")
     def _tool_name_matches(self) -> PluginSpec:

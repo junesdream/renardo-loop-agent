@@ -824,3 +824,97 @@ Details:
 
 **Learned:** A test suite of "obvious" payloads (`import os` in three languages) would have passed and proved little. The obfuscated variants are where a blocklist shows its limits, and `str.format` is a known Python sandbox-escape building block that the "no `_` attributes" rule missed. A global in-memory limiter needs a switch for tests: the existing suite runs hundreds of turns of the same default user within seconds. Where the limit is checked decides what is covered: in the session layer it covers the UI and the CLI, but not the evaluation runner, which is the intended exception.
 
+## Step 48: Mix review plugin
+
+**What:** A deterministic mixing stage for loop mode, built as a plugin (`plugins/mix_review.py`) on the M6 plugin system. It can be switched off in the developer settings, like `scale_notes`.
+
+- **Analysis:** the AST of the loop (never executed). Each player's role comes from its name prefix, as in the modification policy. Its amp, lpf, hpf, pan, room, mix, echo, oct and scale are read from the player call and from attribute lines (`h1.amp = 0.6`). Lists, `var`, `linvar` and similar count as "moving".
+- **Rules** (thresholds as named constants):
+  - **R1 gain staging:** nothing louder than the kick (suggested: kick amp × 0.8); hi-hats / percussion amp ≤ 0.7; pads ≤ 0.4; a warning if more than 2 players are at amp ≥ 0.9.
+  - **R2 low end:** pads and synths need hpf ≥ 150 (suggested 200); the bass needs an lpf (suggested 1200).
+  - **R3 dry low end:** room / mix ≤ 0.1 and no echo on kick or bass.
+  - **R4 center:** kick and bass at pan 0.
+  - **R5 masking:** two melodic players in the same role and octave need pan ≥ 0.3 apart or different filters.
+  - **R6 scale clash:** melodic players with different explicit scales; `Scale.default` counts for players without a scale.
+
+  Each issue has a rule id, the player, a short reason and a suggested change.
+- **Usage:**
+  - The LLM tool `mix_review` returns the issues of the current loop (`InjectedState`) or of the given code.
+  - A user turn "mix it" / "fix the mix" / "check the mix" / "mische den Loop", or the 🎚️ Mix button in the feedback area (it sends "Check and fix the mix"), is taken over by the plugin. Without issues the reply is "The mix looks balanced.", with no LLM call and no proposal. Otherwise the issues go to the agent as a hint on every LLM call of the turn.
+- **Mix-only policy:** validate accepts only proposals whose player lines differ from the loop in amp, lpf, hpf, pan, room, mix, echo (and scale when R6 fired). A changed pattern, notes, synth, dur or sus, or an added or removed player, gets one fix hint, then that player's original line is put back. The note reads "Kept unchanged as this mix turn may only change …". The explanation lists the changes with rule ids ("R2: hpf=200 on a1 to free the low end"). HITL is unchanged.
+- **Generic plugin hooks:** the graph does not know about mixing. `PluginSpec` got two optional hooks: `turn_hook(message, code) -> TurnPlan | None` (a direct `reply`, or a `hint` plus `allowed_params`) and `action` (a feedback button). The agent node stores the plan as `turn_plan` at each new user turn; validate enforces `allowed_params` with `modification.param_violations` (it compares the AST of each player statement without the allowed keyword arguments) and reuses the hint / restore mechanism. In a turn with a plan, that check replaces the modification policy.
+- **Arrangement mode:** not included (documented limitation).
+
+**Why:** The live tests produced loops with every element at full amp, pads in the sub range, reverb on the kick and players in different scales (Step 44 limitation). These are rule-based problems a mix engineer checks first, and they can be found in the code without listening. An LLM asked to "fix the mix" freely tends to rewrite patterns too. The mix-only rule makes a mix turn safe: the music stays, only the balance changes.
+
+**Alternative:**
+- **Let the LLM review the mix (prompt only).** Rejected: not deterministic, costs a call even for a balanced loop, and it rewrote more than asked in earlier tests (Step 36).
+- **Audio analysis (record and measure loudness / spectrum).** Rejected for now: it needs SuperCollider running and a recording per review. The code rules catch the common problems without audio.
+- **Build the mix turn into the graph directly (`if mix_review enabled`).** Rejected: the generic `turn_hook` / `allowed_params` / `action` hooks keep the graph plugin-agnostic, and another plugin, for example a "groove only" stage, can reuse them.
+- **Keep the modification policy in a mix turn and add the mix rule on top.** Rejected: the kick lock after Keep would block R1 / R3 / R4 fixes on the kick, and a mix comment names no instrument. The mix-only rule is stricter for everything except mix parameters.
+
+**Learned:** The modification policy's building blocks (per-player AST statements, one hint then restore, the explanation note) carried over to a new policy with one new comparison function. Making the hooks generic cost little and kept the core free of plugin names. The UI only knows "plugin buttons". Rules on code are useful but blind: they do not know that `pluck` is bright and `pads` is dark, so the thresholds are a starting point, and the user still decides by ear (Play, Keep / Reject).
+
+## Step 49: Invalid tool arguments are retried with guidance
+
+**What:** In a live test (loop mode), "🎚️ Mix" after Keep ended with "The agent stopped: ERROR: next_idea: Field required".
+
+Cause, from the checkpoint: the error was not a crash, and the validation error did go back to the LLM. `validate` catches the `ValidationError` of `SubmitCodeArgs`, sends `validation_error_text()` as the tool result and counts an attempt (`failed_or`). The model then sent `submit_code(code, explanation)` without `next_idea` three times in a row. The third failure reached `MAX_ATTEMPTS`, `status` became `failed`, the graph ended, and the UI showed `last_error`. There were two reasons for the repeat:
+- The error text ("ERROR: next_idea: Field required") said what was missing but not what to send.
+- The mix hint, sent last on every call of the turn, described the code and the explanation but not `next_idea`.
+
+The same error ended a turn in the Step 45 checkpoints.
+
+Fix:
+- **Errors with guidance.** `tools.tool_args_error()` / `required_args_text()` add every required argument of the tool, with its schema description, to the error: "Nothing was accepted. Call submit_code again with ALL required arguments, none left out or empty: code (…); explanation (…); next_idea (…)."
+  - `submit_code`: used in loop mode and for arrangement sections; each invalid call counts as an attempt.
+  - `submit_plan`: in `plan_check`; counted as a failed plan, and after 3 the style template is used, so it never stops.
+  - `reply_only`: newly validated. Missing, non-text or empty `message` goes back to the LLM and counts as an attempt. Before, the reply node used `args.get("message", "")` and could show an empty reply. `route_after_reply` now routes such a turn back to the agent, or to `section_failed` / END after the limit.
+- **Other tools.** The core tools already return `validation_error_text` through `handle_validation_error`. `mix_review` now has its own handler. Errors of normal tools are tool rounds, not attempts; the existing tool-round limit applies.
+- **Mix hint.** It now says to finish with `submit_code` "like every proposal, with ALL three arguments: code, explanation (each change with its rule id) and next_idea".
+- **Retry limit unchanged** (3). A run never stops on invalid arguments before that.
+
+**Why:** A model that repeats the same schema mistake learns nothing from "Field required". The fastest fix is an error message that is also the instruction. The planner showed the right pattern already (its errors list what to fix), and `reply_only` was the one graph tool without any check.
+
+**Alternative:**
+- **Fill a missing `next_idea` with a default** (e.g. "Try another variation"). Rejected: it hides a real model mistake, and the next-idea button would offer a meaningless idea. Arrangement mode keeps `next_idea` optional on purpose (Step 29), loop mode does not.
+- **Do not count schema errors as attempts.** Rejected: a model stuck on the same error would loop until the recursion limit. Three attempts with a clear message is the existing contract.
+- **Repeat the full schema in the system prompt.** Rejected: the schema is already in the tool definition; the error at the moment of the mistake is what changes the next call.
+
+**Learned:** "The run stopped" in the UI does not mean "crashed". The checkpoint showed three identical calls, so the retry worked and the feedback was the weak part. Every transient hint that tells the model how to finish a turn (here the mix hint) has to name all required arguments, or it competes with the tool schema. A graph tool that the graph intercepts itself (`reply_only`) needs the same validation as the others, because the ToolNode's checks never run for it.
+
+## Step 50: Mix turns merge per parameter and explain in code
+
+**What:** In a live test of the mix plugin (after Step 49), the loop had one issue: R1, `c1` amp 0.8 > 0.7 for percussion.
+- **Proposal 1** changed only `b1` amp to `[0.9, 0.6]`, which no rule asked for. `c1` was restored as a whole line, so the R1 fix was lost. The explanation was only "Kept unchanged as this mix turn may only change …: c1 (percussion), h1 (hihat)."
+- **Proposal 2** (after Reject "mix the loop") set `c1` amp=0.7 correctly, but again the only explanation was the restore note.
+
+Causes:
+1. The Step 48 policy allowed the mix parameters on every player, so the `b1` change was legal.
+2. A line with any other change was restored as a whole, which also threw away its legal mix fix.
+3. After a restore, `explanation_without_players` drops every LLM sentence that names a restored player. The LLM's sentences named them all, so only the note was left.
+
+Fix (deterministic; the parameter-level merge was chosen, not the auto-repair-only fallback):
+1. **Only the fixes are allowed.**
+   - Each `Issue` now carries `fixes`, the (player, param, suggested value) pairs that fix it, plus a `short` reason.
+   - `TurnPlan.changes` (player → param → suggested value) tells validate exactly which values may change: only players with an issue, only the parameters that fix it.
+2. **Parameter-level merge.**
+   - `modification.merge_param_changes()` rebuilds the accepted code from the ORIGINAL loop. The proposal's values for the allowed pairs are written into the original lines by text surgery at the positions the AST reports for each keyword value (UTF-8 column offsets converted), or inserted as a new keyword before the call's closing parenthesis. An `amp=` line (`c1.amp = 0.9`) is edited where it is set.
+   - Everything else stays byte for byte: patterns, formatting, comments, `Clock.bpm`. Any other change of the proposal (another player, another parameter, a pattern, an added player, a non-player line) is dropped and listed: "Changes outside the mix fixes were undone on: b1 (bass)."
+   - No fix hint is needed for that, so it costs no attempt. A proposal that fixes nothing (the merge equals the original) gets one hint naming the allowed values ("c1 amp (suggested 0.7)"). If the next proposal still fixes nothing, the suggested values are applied (`apply_param_values`), with a note.
+3. **Explanation in code.**
+   - The new plugin hook `explain_turn(base, accepted)` lists one line per changed value with rule id and reason ("R1 c1 (percussion): amp [0.8, 0.4, 0.5] → 0.7 – percussion ≤ 0.7"), then the notes.
+   - LLM sentences are added only if they name no player, no layer and no rule id. Those could describe changes that were dropped; generic remarks like "The groove stays the same." stay.
+4. **Re-review.** `explain_turn` runs `review()` on the accepted code and lists what remains: "Still open: …".
+
+The generic `allowed_params` path (whole-line restore after one hint) stays for plans without `changes`.
+
+**Why:** The user asked for a mix fix and got either nothing or an unrelated change, with no way to see what happened. A mix turn must apply the fixes that were found, change nothing else, and say exactly what changed. The rules know which value fixes which issue, so the code can enforce and explain it; the LLM's text cannot be trusted to match the code after a merge.
+
+**Alternative:**
+- **Fallback only: after validation, apply every open suggestion automatically (like `kick_repair`).** Kept as the last step, not the main path: it ignores the model's own values (e.g. amp 0.65 instead of 0.7, or keeping an accent list `[0.7, 0.4, 0.5]`). The merge keeps them when they are allowed.
+- **Rebuild the lines with `ast.unparse`.** Rejected: it rewrites the formatting (`1/4` → `1 / 4`, quote style, comments lost), which the user would see as unrequested changes in the code card. Text surgery at AST positions changes only the values.
+- **Ask the LLM again until it only touches the allowed values.** Rejected: costs attempts, and the live test shows the model does not reliably follow it.
+
+**Learned:** A restore that works per line is too coarse once the allowed change is smaller than a line: it throws away the right change together with the wrong one. AST positions are precise enough for value-level edits, as long as UTF-8 byte offsets are converted to characters (a comment with "ä" before a value would shift them). An explanation that has to match the code should come from the code; the LLM's text is a remark at best.
+

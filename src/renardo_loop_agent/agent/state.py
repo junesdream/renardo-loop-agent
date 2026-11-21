@@ -40,6 +40,7 @@ UNSUPPORTED_GENRE_CALL_PREFIX = "unsupported_genre_"
 PLUGIN_ANSWER_CALL_PREFIX = "plugin_answer_"
 MAX_DIRECT_ANSWER_CHARS = 2000
 MAX_PROMPT_HINT_CHARS = 1000  # Per plugin prompt hint (plugins: prompt_hint)
+MAX_TURN_HINT_CHARS = 3000  # The hint of a plugin turn plan (plugins: turn_hook), e.g. the mix issues
 MAX_PLAN_TOOL_ROUNDS = 8  # Search rounds per planner turn before it must submit
 MAX_PLAN_ATTEMPTS = MAX_ATTEMPTS  # Failed plans before the style template is used instead
 PLAN_ACTIONS = ("approve", "edit", "reject")
@@ -133,6 +134,10 @@ class AgentState(TypedDict):
     mod_targets: NotRequired[list[str]]
     mod_base: NotRequired[str]
     mod_comments: NotRequired[list[str]]
+    # A plugin's plan for the current user turn (turn_hook, Step 48), e.g. a mix turn:
+    # {"plugin", "label", "hint", "allowed_params" (sorted list or None), "changes" (player ->
+    # param -> suggested value, or None; Step 50), "base" (the loop of the turn)}; None / missing: no plan. Set by the agent node at every new user turn (loop mode).
+    turn_plan: NotRequired[dict[str, Any] | None]
     mod_hint_given: NotRequired[bool]
     players_restored: NotRequired[list[str]]
 

@@ -72,6 +72,8 @@ def route_after_agent(state: AgentState) -> str:
 
 
 def route_after_reply(state: AgentState) -> str:
+    if state.get("last_error") and state.get("status") in ("running", "failed", SECTION_FAILED):
+        return route_retry(state, "agent")  # Invalid reply_only arguments (Step 49): retry or stop
     return "hitl" if state.get("status") == "awaiting_confirmation" else "feedback"
 
 
@@ -203,7 +205,7 @@ def build_graph(
     builder.add_conditional_edges(
         "agent", route_after_agent, ["tools", "validate", "reply", "remind"]
     )
-    builder.add_conditional_edges("reply", route_after_reply, ["hitl", "feedback"])
+    builder.add_conditional_edges("reply", route_after_reply, ["hitl", "feedback", "agent", "section_failed", END])
     builder.add_edge("tools", "agent")
     builder.add_conditional_edges(
         "remind", lambda s: route_retry(s, "agent"), ["agent", "section_failed", END]

@@ -558,6 +558,13 @@ def feedback_panel() -> None:
     if columns[1].button("Done", key="done"):
         add_message("user", "Done")
         run_agent(agent.feedback_resume("done"))
+    # Buttons of switched-on plugins (e.g. 🎚️ Mix): a click sends the plugin's message
+    actions = agent.plugin_actions(st.session_state.session)
+    if actions:
+        for column, (name, action) in zip(st.columns(len(actions)), actions, strict=True):
+            if column.button(action.label, key=f"plugin_action_{name}", help=action.help or None):
+                add_message("user", action.message)
+                run_agent(agent.feedback_resume(action.message))
 
 
 def main() -> None:

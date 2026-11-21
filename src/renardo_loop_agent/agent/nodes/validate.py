@@ -4,6 +4,8 @@ restore), repeat / opening checks, and retry counting (failed_or)."""
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -29,7 +31,11 @@ from renardo_loop_agent.agent.state import (
     AgentState,
     is_arrange,
 )
-from renardo_loop_agent.agent.tools import kick_rule_from_state, validation_error_text
+from renardo_loop_agent.agent.tools import (
+    PLUGINS,
+    kick_rule_from_state,
+    tool_args_error,
+)
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.openings import too_similar
@@ -43,6 +49,8 @@ from renardo_loop_agent.music.arrangement import (
     restore_kick_line,
 )
 from renardo_loop_agent.security.code_guard import check_code, kick_line
+
+logger = logging.getLogger(__name__)
 
 
 def kick_repair(state: AgentState, code: str) -> str | None:
@@ -70,6 +78,40 @@ def section_layer_errors(state: AgentState, code: str) -> list[str]:
     if not 0 <= index < len(plan.sections):
         return []
     return layer_errors(code, list(plan.sections[index].layers), section_comments_of(state))
+
+
+_RULE_ID_RE = re.compile(r"\bR\d+\b")
+
+
+def merged_explanation(
+    plugin: str, label: str, base: str, code: str, llm_text: str, undone: list[str], auto: bool
+) -> str:
+    """The explanation of a merged turn (Step 50), built in code: the plugin's explain_turn
+    (e.g. the mix changes with rule ids and "Still open"), else one line per changed value; then
+    the notes (suggested values applied, changes undone). LLM sentences are added only when
+    they name no player, no layer and no rule id (they could describe changes that were dropped)."""
+    spec = PLUGINS.get(plugin)
+    explain = spec.explain_turn if spec is not None else None
+    text = ""
+    if explain is not None:
+        try:
+            text = explain(base, code)
+        except Exception:  # Plugin code must never break a turn
+            logger.exception("explain_turn of plugin %s failed; using the plain change list", plugin)
+    if not text:
+        lines = [
+            f"- {player}: {param} {old or 'not set'} → {new or 'removed'}"
+            for player, param, old, new in modification.changed_params(base, code)
+        ]
+        text = "\n".join(lines) or "Nothing changed."
+    notes = []
+    if auto:
+        notes.append(modification.param_auto_note(label))
+    if undone:
+        notes.append(modification.param_undone_note(label, undone))
+    players = sorted(modification.player_statements(base) or {})
+    remarks = [] if auto else [s for s in modification.sentences_without(llm_text, players) if not _RULE_ID_RE.search(s)]
+    return "\n\n".join(part for part in (text, " ".join(notes), " ".join(remarks)) if part)
 
 
 def _with_submit_args(message: AIMessage, call_id: str, code: str, explanation: str) -> AIMessage:
@@ -105,13 +147,28 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
         targets = [] if arrange else list(state.get("mod_targets") or [])
         base = "" if arrange else str(state.get("mod_base") or "")
         comments = list(state.get("mod_comments") or [])
+        # A plugin turn plan with allowed parameters (Step 48, e.g. a mix turn) replaces the
+        # modification policy for this turn: only those keyword arguments may change
+        plan = None if arrange else state.get("turn_plan")
+        param_plan = plan if plan and plan.get("allowed_params") is not None and plan.get("base") else None
+        allowed = frozenset(param_plan["allowed_params"]) if param_plan else frozenset()
+        # Step 50: a plan with `changes` (player -> param -> suggested value) gets a parameter-level
+        # merge instead of the whole-line restore: the accepted code is the turn's loop with the
+        # proposal's values for exactly those pairs
+        merge_plan = param_plan if param_plan and param_plan.get("changes") else None
+        label = str((param_plan or {}).get("label") or "")
+        merge_used = False
+        merge_auto = False
+        nothing_fixed = False
         unrequested: list[str] = []
         restored_players: list[str] = []
         hint_now = False
+        schema = SectionCodeArgs if arrange else SubmitCodeArgs
         try:
-            args = (SectionCodeArgs if arrange else SubmitCodeArgs).model_validate(submit["args"])
+            args = schema.model_validate(submit["args"])
         except ValidationError as exc:
-            error = validation_error_text(exc)
+            # Back to the LLM as the tool result, counted as an attempt (failed_or below)
+            error = tool_args_error(SUBMIT_TOOL_NAME, exc, schema)
         else:
             if arrange:
                 # The kick continues unless the user asked for a change: put the previous kick
@@ -121,10 +178,31 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 if repaired is not None:
                     args = args.model_copy(update={"code": repaired})
                     kick_restored = True
-            elif base:
-                # Missing kick_fixed (checkpoints from before Decision 36): fixed
-                kick_fixed = bool(state.get("kick_fixed", True))
-                unrequested = modification.policy_violations(base, args.code, targets, comments, kick_fixed)
+            elif merge_plan:
+                base = str(merge_plan["base"])
+                changes: dict[str, dict[str, str]] = merge_plan["changes"]
+                merged = modification.merge_param_changes(base, args.code, changes)
+                if merged is not None:  # None: the proposal does not parse, the guard says why
+                    code, undone = merged
+                    if code == base and not state.get("mod_hint_given", False):
+                        nothing_fixed = True  # One hint first (an attempt)
+                    else:
+                        if code == base:
+                            # Hint given and still nothing usable: apply the suggested values
+                            auto = modification.apply_param_values(base, changes)
+                            if auto is not None and auto != base:
+                                code, merge_auto = auto, True
+                        args = args.model_copy(update={"code": code})
+                        restored_players = undone
+                        merge_used = True
+            elif param_plan or base:
+                if param_plan:
+                    base = str(param_plan["base"])
+                    unrequested = modification.param_violations(base, args.code, allowed)
+                else:
+                    # Missing kick_fixed (checkpoints from before Decision 36): fixed
+                    kick_fixed = bool(state.get("kick_fixed", True))
+                    unrequested = modification.policy_violations(base, args.code, targets, comments, kick_fixed)
                 if unrequested and state.get("mod_hint_given", False):
                     # The hint was given once and ignored: put those players back from the loop
                     # the comment was about (checked again in full below, like the kick repair)
@@ -139,9 +217,15 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 # Every planned layer needs its player, unplanned layers need a user comment
                 error = "\n".join(section_layer_errors(state, args.code)) or None
             # Sections may repeat each other (e.g. outro = intro): no repeat check there
+            if error is None and nothing_fixed:
+                error = modification.param_nothing_fixed_hint(label, merge_plan["changes"])  # type: ignore[index]
+                hint_now = True
             if error is None and unrequested:
                 # First time: one fix hint (an attempt, like a guard error); next time: restore
-                error = modification.modification_hint(targets, unrequested)
+                if param_plan:
+                    error = modification.param_hint(str(param_plan.get("label") or ""), allowed, unrequested)
+                else:
+                    error = modification.modification_hint(targets, unrequested)
                 hint_now = True
             if error is None and not arrange and mem.is_recent_duplicate(args.code):
                 error = memory_context.DUPLICATE_ERROR  # Exact repeat of a recent proposal
@@ -175,10 +259,19 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 restored = kick_line(args.code)
                 player = restored.player if restored is not None else ""
                 explanation = explanation_without_kick(explanation, player, KICK_RESTORED_TEXT)
-            if restored_players:
-                explanation = modification.explanation_without_players(explanation, restored_players, targets)
+            if merge_used:
+                explanation = merged_explanation(
+                    str(merge_plan["plugin"]), label, base, args.code, args.explanation, restored_players, merge_auto  # type: ignore[index]
+                )
+            elif restored_players:
+                note = (
+                    modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
+                    if param_plan
+                    else None
+                )
+                explanation = modification.explanation_without_players(explanation, restored_players, targets, note=note)
             messages: list[AnyMessage] = list(tool_messages)
-            if kick_restored or restored_players:
+            if kick_restored or restored_players or merge_used:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
                 # with the explanation the user saw

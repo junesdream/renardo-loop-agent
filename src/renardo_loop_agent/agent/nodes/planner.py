@@ -34,7 +34,7 @@ from renardo_loop_agent.agent.state import (
     AgentState,
     ArrangeRequest,
 )
-from renardo_loop_agent.agent.tools import validation_error_text
+from renardo_loop_agent.agent.tools import required_args_text, validation_error_text
 from renardo_loop_agent.music.arrangement import (
     BAR_STEP,
     BAR_TOLERANCE,
@@ -199,7 +199,8 @@ def plan_check(state: AgentState) -> dict[str, Any]:
     try:
         args = SubmitPlanArgs.model_validate(submit["args"])
     except ValidationError as exc:
-        errors = [validation_error_text(exc).removeprefix("ERROR: ")]
+        # Back to the planner as the tool result, counted as a failed plan (plan_failed below)
+        errors = [validation_error_text(exc).removeprefix("ERROR: "), required_args_text(PLAN_TOOL_NAME, SubmitPlanArgs)]
     else:
         plan = ArrangementPlan.model_validate(args.model_dump(exclude={"explanation"}))
         explanation = args.explanation.strip()

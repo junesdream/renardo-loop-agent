@@ -388,6 +388,292 @@ def restore_players(previous_code: str, code: str, players: list[str]) -> str | 
     return restored if restored != code else None
 
 
+# ---------------------------------------------------------------- parameter-only turns (Step 48)
+
+PARAM_HINT_TEMPLATE = (
+    "In this {label}turn the player lines may only change in these parameters: {params}. You also "
+    "changed {players} in other ways (pattern, notes, synth, dur, sus, another parameter, or a "
+    "player added or removed). Keep those lines exactly as in the current loop apart from {params}, "
+    "then call submit_code again with the complete loop."
+)
+PARAM_NOTE_TEMPLATE = "Kept unchanged as this {label}turn may only change {params}: {players}."
+
+
+class _DropParams(ast.NodeTransformer):
+    """Removes the allowed keyword arguments from every call (k1 >> play("x", amp=0.8) and
+    bass([0]).every(4, "stutter", amp=1) alike)."""
+
+    def __init__(self, allowed: frozenset[str]) -> None:
+        self.allowed = allowed
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        node.keywords = [k for k in node.keywords if k.arg not in self.allowed]
+        return node
+
+
+def _without_params(source: str, allowed: frozenset[str]) -> str | None:
+    """ast.dump of a player statement without the allowed parameters; None for a statement that
+    only sets an allowed parameter (k1.amp = 0.8), which counts as no change at all."""
+    tree = ast.parse(source)
+    statement = tree.body[0]
+    if isinstance(statement, ast.Assign | ast.AugAssign):
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+        if all(isinstance(t, ast.Attribute) and t.attr in allowed for t in targets):
+            return None
+    return ast.dump(_DropParams(allowed).visit(tree))
+
+
+def param_violations(previous_code: str, code: str, allowed: frozenset[str]) -> list[str]:
+    """Players whose lines in `code` differ from `previous_code` in more than the `allowed`
+    keyword arguments, or that are added or removed; sorted. [] if either code does not parse."""
+    before = player_statements(previous_code)
+    after = player_statements(code)
+    if before is None or after is None:
+        return []
+    changed = []
+    for player in sorted(set(before) | set(after)):
+        if player not in before or player not in after:
+            changed.append(player)
+            continue
+        old = [d for d in (_without_params(s.source, allowed) for s in before[player]) if d is not None]
+        new = [d for d in (_without_params(s.source, allowed) for s in after[player]) if d is not None]
+        if old != new:
+            changed.append(player)
+    return changed
+
+
+def _label(label: str) -> str:
+    return f"{label} " if label else ""
+
+
+def param_hint(label: str, allowed: frozenset[str], players: list[str]) -> str:
+    """The one fix hint of a parameter-only turn."""
+    return PARAM_HINT_TEMPLATE.format(
+        label=_label(label), params=", ".join(sorted(allowed)), players=players_text(players)
+    )
+
+
+def param_note(label: str, allowed: frozenset[str], players: list[str]) -> str:
+    """The note after restoring players in a parameter-only turn."""
+    return PARAM_NOTE_TEMPLATE.format(
+        label=_label(label), params=", ".join(sorted(allowed)), players=players_text(players)
+    )
+
+
+# ---------------------------------------------------------------- parameter-level merge (Step 50)
+# A turn plan with `changes` (player -> param -> suggested value, e.g. mix_review) lets only those
+# keyword values change. The accepted code is rebuilt from the ORIGINAL loop: the proposal's values
+# for the allowed (player, param) pairs are written into the original lines by text surgery on the
+# value positions the AST reports (so patterns, formatting and every other line stay byte for
+# byte); everything else the proposal changed is dropped and reported.
+
+PARAM_UNDONE_TEMPLATE = "Changes outside the {label}fixes were undone on: {players}."
+PARAM_NOTHING_FIXED_TEMPLATE = (
+    "Your proposal changes none of the parameters that fix the {label}issues, so nothing of it can be "
+    "used. In this turn only these values may change: {changes}. Keep everything else exactly as in "
+    "the current loop, then call submit_code again with code, explanation and next_idea."
+)
+PARAM_AUTO_NOTE_TEMPLATE = "The proposal fixed none of the {label}issues, so the suggested values were applied."
+OTHER_LINES = "other lines"  # Reported when non-player lines (Clock.bpm, ...) differed
+
+
+@dataclass(frozen=True)
+class ParamValue:
+    """Where one player parameter is set: its source text and absolute offsets in the code."""
+
+    source: str
+    normalized: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class ParamCall:
+    """The synth call of a player's >> line: where new keywords can be inserted."""
+
+    insert_at: int  # Offset of the closing parenthesis
+    empty: bool  # No arguments yet: insert without a leading comma
+
+
+def _line_offsets(code: str) -> list[int]:
+    offsets, total = [0], 0
+    for line in code.splitlines(keepends=True):
+        total += len(line)
+        offsets.append(total)
+    return offsets
+
+
+def _offset(code: str, starts: list[int], lineno: int, col: int) -> int:
+    """Absolute character offset of an AST position (col_offset counts UTF-8 bytes)."""
+    line = code[starts[lineno - 1] : starts[lineno]] if lineno < len(starts) else code[starts[lineno - 1] :]
+    return starts[lineno - 1] + len(line.encode("utf-8")[:col].decode("utf-8", errors="ignore"))
+
+
+def _normalized_value(source: str) -> str:
+    try:
+        return ast.dump(ast.parse(source, mode="eval").body)
+    except SyntaxError:
+        return source
+
+
+def _synth_call_of(node: ast.AST) -> ast.Call | None:
+    """The synth call on the right of >>: bass([0]) in bass([0]).every(4, "stutter")."""
+    while isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name):
+            return node
+        node = node.func.value if isinstance(node.func, ast.Attribute) else None  # type: ignore[assignment]
+    return None
+
+
+def param_sources(code: str) -> tuple[dict[str, dict[str, ParamValue]], dict[str, ParamCall]] | None:
+    """Per player the effective keyword values (a later `p1.amp = x` line wins over the keyword)
+    and where its synth call can take new keywords; None if the code does not parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    starts = _line_offsets(code)
+    values: dict[str, dict[str, ParamValue]] = {}
+    calls: dict[str, ParamCall] = {}
+
+    def value_of(node: ast.AST) -> ParamValue:
+        start = _offset(code, starts, node.lineno, node.col_offset)  # type: ignore[attr-defined]
+        end = _offset(code, starts, node.end_lineno, node.end_col_offset)  # type: ignore[attr-defined]
+        source = code[start:end]
+        return ParamValue(source, _normalized_value(source), start, end)
+
+    for statement in tree.body:
+        player = _statement_player(statement)
+        if player is None:
+            continue
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.BinOp):
+            call = _synth_call_of(statement.value.right)
+            if call is None or call.end_lineno is None or call.end_col_offset is None:
+                continue
+            closing = _offset(code, starts, call.end_lineno, call.end_col_offset) - 1
+            if code[closing : closing + 1] == ")":
+                calls[player] = ParamCall(insert_at=closing, empty=not call.args and not call.keywords)
+            for keyword in call.keywords:
+                if keyword.arg is not None:
+                    values.setdefault(player, {})[keyword.arg] = value_of(keyword.value)
+        elif isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Attribute):
+            values.setdefault(player, {})[statement.targets[0].attr] = value_of(statement.value)
+    return values, calls
+
+
+def apply_param_values(code: str, edits: dict[str, dict[str, str]]) -> str | None:
+    """`code` with the given keyword values set (player -> param -> value source): an existing
+    value is replaced in place, a missing one is added as a keyword of the player's synth call.
+    Everything else stays byte for byte. None if the code does not parse or a value cannot be
+    placed."""
+    parsed = param_sources(code)
+    if parsed is None:
+        return None
+    values, calls = parsed
+    replacements: list[tuple[int, int, str]] = []
+    for player, params in edits.items():
+        inserts: list[str] = []
+        for param, source in params.items():
+            current = values.get(player, {}).get(param)
+            if current is not None:
+                if current.normalized != _normalized_value(source):
+                    replacements.append((current.start, current.end, source))
+            else:
+                inserts.append(f"{param}={source}")
+        if inserts:
+            call = calls.get(player)
+            if call is None:
+                return None
+            prefix = "" if call.empty else ", "
+            replacements.append((call.insert_at, call.insert_at, prefix + ", ".join(inserts)))
+    result = code
+    for start, end, text in sorted(replacements, reverse=True):
+        result = result[:start] + text + result[end:]
+    try:
+        ast.parse(result)
+    except SyntaxError:
+        return None
+    return result
+
+
+def _non_player_lines(code: str) -> list[str]:
+    tree = ast.parse(code)
+    return [ast.dump(s) for s in tree.body if _statement_player(s) is None]
+
+
+def merge_param_changes(
+    previous_code: str, code: str, changes: dict[str, list[str]] | dict[str, dict[str, str]]
+) -> tuple[str, list[str]] | None:
+    """The original loop with the proposal's values for the allowed (player, param) pairs, and
+    the players whose other changes were dropped (sorted; OTHER_LINES for non-player lines).
+    A removed allowed parameter keeps its original value. None if either code does not parse."""
+    before_values = param_sources(previous_code)
+    after_values = param_sources(code)
+    before = player_statements(previous_code)
+    after = player_statements(code)
+    if before_values is None or after_values is None or before is None or after is None:
+        return None
+    edits: dict[str, dict[str, str]] = {}
+    for player, params in changes.items():
+        if player not in before or player not in after:
+            continue
+        new_params = after_values[0].get(player, {})
+        old_params = before_values[0].get(player, {})
+        for param in [p for p in new_params if p in params]:  # Order of the proposal
+            new, old = new_params[param], old_params.get(param)
+            if old is None or old.normalized != new.normalized:
+                edits.setdefault(player, {})[param] = new.source
+    merged = apply_param_values(previous_code, edits)
+    if merged is None:
+        return None
+    merged_statements = player_statements(merged) or {}
+    undone = [
+        player
+        for player in sorted(set(after) | set(before))
+        if [s.normalized for s in after.get(player, [])] != [s.normalized for s in merged_statements.get(player, [])]
+    ]
+    if _non_player_lines(code) != _non_player_lines(previous_code):
+        undone.append(OTHER_LINES)
+    return merged, undone
+
+
+def changed_params(previous_code: str, code: str) -> list[tuple[str, str, str | None, str | None]]:
+    """(player, param, old source or None, new source or None) for every keyword value that
+    differs between the two codes, in player order of `code`."""
+    before = param_sources(previous_code)
+    after = param_sources(code)
+    if before is None or after is None:
+        return []
+    result = []
+    for player, params in after[0].items():
+        old_params = before[0].get(player, {})
+        for param in [*params, *[p for p in old_params if p not in params]]:
+            new, old = params.get(param), old_params.get(param)
+            if (old.normalized if old else None) != (new.normalized if new else None):
+                result.append((player, param, old.source if old else None, new.source if new else None))
+    return result
+
+
+def changes_text(changes: dict[str, dict[str, str]]) -> str:
+    """'c1 amp (suggested 0.7); a1 hpf (suggested 200)' for the hint."""
+    return "; ".join(
+        f"{player} {param} (suggested {value})" for player, params in changes.items() for param, value in params.items()
+    )
+
+
+def param_undone_note(label: str, players: list[str]) -> str:
+    return PARAM_UNDONE_TEMPLATE.format(label=_label(label), players=players_text(players))
+
+
+def param_nothing_fixed_hint(label: str, changes: dict[str, dict[str, str]]) -> str:
+    return PARAM_NOTHING_FIXED_TEMPLATE.format(label=_label(label), changes=changes_text(changes))
+
+
+def param_auto_note(label: str) -> str:
+    return PARAM_AUTO_NOTE_TEMPLATE.format(label=_label(label))
+
+
 # ---------------------------------------------------------------- texts
 
 
@@ -412,16 +698,24 @@ def modification_hint(targets: list[str], players: list[str]) -> str:
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
 
 
-def explanation_without_players(explanation: str, players: list[str], targets: list[str]) -> str:
-    """After a restore: drop the sentences that name a restored player or its layer, then append
-    the note. Only the note if nothing is left."""
+def sentences_without(explanation: str, players: list[str]) -> list[str]:
+    """The sentences of `explanation` that name none of `players` (name or layer word)."""
     patterns = [rf"\b{re.escape(p)}\b" for p in players]
     patterns += [LAYER_WORDS[PREFIX_LAYER[p[0]]] for p in players if p[0] in PREFIX_LAYER]
     combined = re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
     sentences = [part.strip() for part in _SENTENCE_END_RE.split(explanation.strip()) if part.strip()]
-    kept = [s for s in sentences if combined is None or not combined.search(s)]
-    if targets:
-        note = RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
-    else:
-        note = RESTORED_NOTE_UNTARGETED.format(players=players_text(players))
+    return [s for s in sentences if combined is None or not combined.search(s)]
+
+
+def explanation_without_players(
+    explanation: str, players: list[str], targets: list[str], note: str | None = None
+) -> str:
+    """After a restore: drop the sentences that name a restored player or its layer, then append
+    the note. Only the note if nothing is left."""
+    kept = sentences_without(explanation, players)
+    if note is None:  # Else a caller's own note (e.g. param_note of a mix turn)
+        if targets:
+            note = RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
+        else:
+            note = RESTORED_NOTE_UNTARGETED.format(players=players_text(players))
     return " ".join([*kept, note]).strip()

@@ -187,6 +187,7 @@ def test_play_code_is_never_bound() -> None:
         "validate_code",
         "lookup_style_info",
         "scale_notes",  # Example plugin (llm_tool, default_enabled)
+        "mix_review",  # Mix plugin (llm_tool, default_enabled)
         "submit_code",
         "reply_only",
     }
@@ -863,7 +864,7 @@ def test_planner_binding_has_search_style_info_and_submit_plan() -> None:
     # The loop agent also gets LLM plugin tools (scale_notes); the planner does not
     assert set(model.bindings[-1]) == {
         "search_sounds", "search_docs", "validate_code", "lookup_style_info", "submit_code", "reply_only",
-        "scale_notes",
+        "scale_notes", "mix_review",
     }
 
 
@@ -2184,3 +2185,67 @@ def test_arrangement_openings_only_for_section_one() -> None:
     assert "Recent openings" not in text_of(model.received[2])  # Section 2: Decision 31
     assert memory.recorded == [(BUILD_CODE, "hypnotic")]
     assert "context_messages" not in memory.calls
+
+
+# ---------------------------------------------------------------- Step 49: invalid graph tool arguments
+
+
+def test_missing_next_idea_error_names_every_required_argument() -> None:
+    invalid = ai(call("submit_code", code=GOOD_CODE, explanation="Kick"))
+    model = ScriptedModel(responses=[invalid, submit()])
+    graph, config, result = start(model)
+    assert interrupt_value(result)["type"] == "confirm"
+    error = [m for m in model.received[1] if isinstance(m, ToolMessage)][-1]
+    text = str(error.content)
+    assert text.startswith("ERROR: next_idea: Field required")
+    assert "Call submit_code again with ALL required arguments" in text
+    assert all(f"{name} (" in text for name in ("code", "explanation", "next_idea"))
+    assert graph.get_state(config).values["attempts"] == 1
+
+
+@pytest.mark.parametrize("bad_args", [{}, {"message": "   "}, {"message": 42}])
+def test_invalid_reply_only_goes_back_to_the_llm(bad_args: dict[str, Any]) -> None:
+    model = ScriptedModel(responses=[ai(call("reply_only", **bad_args)), reply_only("Hi! Shall we add a bass?")])
+    graph, config, result = start(model)
+
+    assert interrupt_value(result) == {"type": "feedback"}
+    state = graph.get_state(config).values
+    assert state["reply"] == "Hi! Shall we add a bass?"  # Never an empty reply
+    assert state["attempts"] == 1
+    error = [m for m in model.received[1] if isinstance(m, ToolMessage)][-1]
+    assert str(error.content).startswith("ERROR:")
+    assert "Call reply_only again with ALL required arguments" in str(error.content)
+    assert "message (" in str(error.content)  # The required argument is named with its description
+
+
+def test_invalid_reply_only_fails_after_max_attempts_without_a_crash() -> None:
+    model = ScriptedModel(responses=[ai(call("reply_only")) for _ in range(MAX_ATTEMPTS)])
+    graph, config, result = start(model)
+    assert "__interrupt__" not in result
+    state = graph.get_state(config).values
+    assert state["status"] == "failed"
+    assert "reply_only" in state["last_error"]
+    assert len(model.received) == MAX_ATTEMPTS
+
+
+def test_invalid_submit_plan_goes_back_to_the_planner() -> None:
+    broken = plan_args()
+    del broken["sections"]
+    model = ScriptedModel(responses=[submit_plan(**broken), submit_plan()])
+    graph, config, result = start_arrange(model)
+    assert interrupt_value(result)["type"] == "plan"
+    assert graph.get_state(config).values["plan_attempts"] == 1
+    feedback = tool_texts(model.received[1])
+    assert "sections" in feedback
+    assert "Call submit_plan again with ALL required arguments" in feedback
+
+
+def test_invalid_section_submit_goes_back_to_the_agent() -> None:
+    model = ScriptedModel(responses=[build_main_plan(), ai(call("submit_code", explanation="Section done.")), section_submit(BUILD_CODE)])
+    graph = build_graph(chat_model=model)
+    config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
+    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    result = resume(graph, config, {"action": "approve"})
+    assert interrupt_value(result)["code"] == BUILD_CODE
+    assert graph.get_state(config).values["attempts"] == 1
+    assert "Call submit_code again with ALL required arguments" in tool_texts(model.received[-1])

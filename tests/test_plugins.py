@@ -182,7 +182,7 @@ def test_default_settings_include_default_enabled_plugins() -> None:
     from renardo_loop_agent.core import settings
     from renardo_loop_agent.ui import dev as ui_dev
 
-    assert ui_dev.default_settings()["tools"] == (*settings.TOOL_SWITCHES, "scale_notes")
+    assert ui_dev.default_settings()["tools"] == (*settings.TOOL_SWITCHES, "mix_review", "scale_notes")
 
 
 # ---------------------------------------------------------------- scale_notes

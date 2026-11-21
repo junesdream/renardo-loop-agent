@@ -17,8 +17,10 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.runnables import RunnableConfig
+from pydantic import ValidationError
 
 from renardo_loop_agent.agent import genres, prompts, variation
+from renardo_loop_agent.agent.graph_tools import ReplyOnlyArgs
 from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, language_instruction
 from renardo_loop_agent.agent.nodes.arrangement import (
     has_section_proposal,
@@ -34,14 +36,17 @@ from renardo_loop_agent.agent.nodes.common import (
 from renardo_loop_agent.agent.state import (
     MAX_DIRECT_ANSWER_CHARS,
     MAX_PROMPT_HINT_CHARS,
+    MAX_TURN_HINT_CHARS,
     PLUGIN_ANSWER_CALL_PREFIX,
     REPLY_TOOL_NAME,
     UNSUPPORTED_GENRE_CALL_PREFIX,
     AgentState,
     is_arrange,
 )
+from renardo_loop_agent.agent.tools import required_args_text, tool_args_error
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory.openings import request_style
+from renardo_loop_agent.plugins import TurnPlan
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +140,40 @@ def plugin_direct_reply(
     return None
 
 
+def plugin_turn_plan(
+    text: str, code: str, hooks: Sequence[tuple[str, Callable[[str, str], Any]]]
+) -> tuple[str, TurnPlan] | None:
+    """(plugin name, plan) of the first enabled plugin whose turn_hook takes over this user turn
+    (plugins: turn_hook), or None. A hook that raises or returns something else is skipped."""
+    for name, hook in hooks:
+        try:
+            plan = hook(text, code)
+        except Exception:  # Plugin code must never break a turn
+            logger.exception("turn_hook of plugin %s failed; the agent answers instead", name)
+            continue
+        if plan is None:
+            continue
+        if not isinstance(plan, TurnPlan):
+            logger.error("turn_hook of plugin %s returned %r, not a TurnPlan; ignored", name, type(plan).__name__)
+            continue
+        return name, plan
+    return None
+
+
+def turn_plan_state(name: str, plan: TurnPlan, code: str) -> dict[str, Any]:
+    """The plan as plain state values (checkpoints hold only plain types)."""
+    allowed = sorted(plan.allowed_params) if plan.allowed_params is not None else None
+    changes = {player: dict(params) for player, params in plan.changes.items()} if plan.changes else None
+    return {
+        "plugin": name,
+        "label": plan.label,
+        "hint": plan.hint,
+        "allowed_params": allowed,
+        "changes": changes,
+        "base": code,
+    }
+
+
 def language_message(code: str) -> str:
     """The transient per-turn language message, with its marker prefix."""
     return f"{prompts.LANGUAGE_INSTRUCTION_PREFIX} {language_instruction(code)}"
@@ -144,6 +183,7 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
     """The agent node, bound to the graph's model, memory, prompt settings and plugin hooks."""
     explanation, tone, style_info, mem = ctx.explanation, ctx.tone, ctx.style_info, ctx.mem
     direct_hooks, hint_hooks, bound_model = ctx.direct_hooks, ctx.hint_hooks, ctx.bound_model
+    turn_hooks = ctx.turn_hooks
     auto_style_lookup, call_llm = ctx.auto_style_lookup, ctx.call_llm
 
     def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
@@ -152,7 +192,11 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
         looked up once per session (auto style lookup; arrangement: the planner does it).
         Before that, without any LLM call: a direct answer of an enabled plugin (every user turn),
         else for the first request an unsupported genre gets a fixed reply. Plugin prompt hints
-        about the latest user message go along with every LLM call (transient, loop mode)."""
+        about the latest user message go along with every LLM call (transient, loop mode).
+        A plugin turn_hook (Step 48, e.g. a mix turn) can answer the turn without an LLM call or
+        set a turn plan: its hint goes along with every LLM call of the turn, validate enforces
+        its allowed parameters."""
+        turn_update: dict[str, Any] = {}
         if not is_arrange(state):
             text = new_user_text(state)
             # Plugins first (every user turn), so "notes in the blues scale" is a scale question,
@@ -160,8 +204,19 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
             fixed = plugin_direct_reply(text, direct_hooks) if text is not None else None
             if fixed is None and text is not None and is_first_request(state):
                 fixed = unsupported_genre_reply(text)
+            if fixed is None and text is not None:
+                # A new user turn: a plugin may take it over with the current code; otherwise
+                # the plan of an earlier turn ends here
+                code = str(state.get("code") or "")
+                found = plugin_turn_plan(text, code, turn_hooks)
+                turn_update = {"turn_plan": None}
+                if found is not None and found[1].reply:
+                    logger.info("Plugin %s answered the turn directly", found[0])
+                    fixed = graph_reply(PLUGIN_ANSWER_CALL_PREFIX, found[1].reply.strip()[:MAX_DIRECT_ANSWER_CHARS])
+                elif found is not None:
+                    turn_update = {"turn_plan": turn_plan_state(found[0], found[1], code)}
             if fixed is not None:
-                return {"messages": [fixed], "status": "running"}
+                return {"messages": [fixed], "status": "running", "turn_plan": None}
         # The same function builds the developer view of the prompt (ui_dev)
         system = SystemMessage(content=prompts.effective_system_prompt(
             explanation, tone, state.get("code", ""), style_info
@@ -190,6 +245,10 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
         latest = None if is_arrange(state) else latest_user_text(state)
         if latest is not None:
             transient += [HumanMessage(content=hint) for hint in plugin_hint_texts(latest, hint_hooks)]
+        # The turn plan's hint (e.g. the mix issues), on every LLM call of the turn
+        plan = turn_update["turn_plan"] if "turn_plan" in turn_update else state.get("turn_plan")
+        if not is_arrange(state) and plan and plan.get("hint"):
+            transient.append(HumanMessage(content=str(plan["hint"])[:MAX_TURN_HINT_CHARS]))
         looked_up: list[AnyMessage] = []
         style_update: dict[str, Any] = {}
         if not is_arrange(state):
@@ -197,7 +256,7 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
             if text is not None:
                 looked_up, style_update = auto_style_lookup(state, request_style(text), config)
         response, counted = call_llm(bound_model, [system, *state["messages"], *looked_up, *transient, language])
-        return {"messages": [*looked_up, response], "status": "running", **style_update, **counted}
+        return {"messages": [*looked_up, response], "status": "running", **style_update, **counted, **turn_update}
 
     return agent
 
@@ -212,12 +271,36 @@ def remind(state: AgentState) -> dict[str, Any]:
     return failed_or(update, attempts, "running", is_arrange(state))
 
 
+def reply_args_error(args: Any) -> str | None:
+    """Invalid or empty reply_only arguments as tool-result text for the LLM, else None."""
+    try:
+        parsed = ReplyOnlyArgs.model_validate(args)
+    except ValidationError as exc:
+        return tool_args_error(REPLY_TOOL_NAME, exc, ReplyOnlyArgs)
+    if not parsed.message.strip():
+        return f"ERROR: message must not be empty\n{required_args_text(REPLY_TOOL_NAME, ReplyOnlyArgs)}"
+    return None
+
+
 def reply(state: AgentState) -> dict[str, Any]:
-    """reply_only: show the message and wait for the next input; code and attempts unchanged."""
+    """reply_only: show the message and wait for the next input; code and attempts unchanged.
+    Invalid or empty arguments go back to the LLM as the tool result and count as a failed
+    attempt (Step 49), like an invalid submit_code."""
     message = last_ai_message(state)
     assert message is not None
     replies = [c for c in message.tool_calls if c["name"] == REPLY_TOOL_NAME]
     chosen = replies[-1]
+    error = reply_args_error(chosen["args"])
+    if error is not None:
+        answers = [
+            ToolMessage(
+                content=error if call["id"] == chosen["id"] else f"Skipped: {REPLY_TOOL_NAME} was called in the same turn.",
+                tool_call_id=call["id"],
+            )
+            for call in message.tool_calls
+        ]
+        update: dict[str, Any] = {"messages": answers, "last_error": error}
+        return failed_or(update, state.get("attempts", 0) + 1, "running", is_arrange(state))
     tool_messages = [
         ToolMessage(
             content=(
@@ -231,7 +314,7 @@ def reply(state: AgentState) -> dict[str, Any]:
     ]
     # Arrangement with a proposal for this section: back to keep / reject / play for the
     # same proposal (e.g. after the question "what is wrong?"); otherwise wait for feedback
-    update: dict[str, Any] = {
+    update = {
         "messages": tool_messages,
         "reply": str(chosen["args"].get("message", "")).strip(),
         "last_error": None,

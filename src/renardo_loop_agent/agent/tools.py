@@ -224,6 +224,33 @@ def validation_error_text(exc: ValidationError) -> str:
     return f"ERROR: {'; '.join(messages)}"
 
 
+ARG_DESCRIPTION_CHARS = 140  # Per field in required_args_text (the full text is in the tool schema)
+
+
+def required_args_text(tool_name: str, schema: type[BaseModel]) -> str:
+    """'Call submit_code again with ALL required arguments: code (...); explanation (...); ...'
+    from the schema (injected `state` excluded), so the LLM knows exactly what was missing."""
+    fields = []
+    for name, info in schema.model_fields.items():
+        if name == "state" or not info.is_required():
+            continue
+        description = " ".join((info.description or "").split())
+        if len(description) > ARG_DESCRIPTION_CHARS:
+            description = description[: ARG_DESCRIPTION_CHARS - 1] + "…"
+        fields.append(f"{name} ({description})" if description else name)
+    return (
+        f"Nothing was accepted. Call {tool_name} again with ALL required arguments, none left out "
+        f"or empty: {'; '.join(fields)}."
+    )
+
+
+def tool_args_error(tool_name: str, exc: ValidationError, schema: type[BaseModel]) -> str:
+    """Invalid or missing arguments of a graph tool (submit_code, reply_only, submit_plan) as a
+    tool result for the LLM: what was wrong plus every required argument (Step 49). The caller
+    counts it as a failed attempt; it never stops the run by itself."""
+    return f"{validation_error_text(exc)}\n{required_args_text(tool_name, schema)}"
+
+
 def _to_json(items: list[dict[str, Any]]) -> str:
     """Compact JSON for the LLM."""
     return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
@@ -667,6 +694,26 @@ def plugin_prompt_hints(enabled: set[str] | frozenset[str]) -> list[tuple[str, C
         (name, spec.prompt_hint)
         for name, spec in PLUGINS.items()
         if spec.prompt_hint is not None and name in enabled
+    ]
+
+
+def plugin_turn_hooks(
+    enabled: set[str] | frozenset[str],
+) -> list[tuple[str, Callable[[str, str], _plugins.TurnPlan | None]]]:
+    """(name, hook) of the enabled plugins that can take over a user turn (turn_hook), in load order."""
+    return [
+        (name, spec.turn_hook)
+        for name, spec in PLUGINS.items()
+        if spec.turn_hook is not None and name in enabled
+    ]
+
+
+def plugin_actions(enabled: set[str] | frozenset[str] | None) -> list[tuple[str, _plugins.PluginAction]]:
+    """(name, action) of the enabled plugins with a feedback-area button (None: all plugins)."""
+    return [
+        (name, spec.action)
+        for name, spec in PLUGINS.items()
+        if spec.action is not None and (enabled is None or name in enabled)
     ]
 
 

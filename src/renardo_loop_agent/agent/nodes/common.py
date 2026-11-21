@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -42,6 +42,7 @@ from renardo_loop_agent.agent.tools import (
     plugin_direct_answers,
     plugin_llm_tool_names,
     plugin_prompt_hints,
+    plugin_turn_hooks,
 )
 from renardo_loop_agent.core import llm
 from renardo_loop_agent.core.usage import UsageTracker
@@ -70,6 +71,8 @@ class NodeContext:
     direct_hooks: list[tuple[str, Callable[[str], str | None]]]
     hint_hooks: list[tuple[str, Callable[[str], str | None]]]  # Plugin prompt hints
     bound_model: Any  # The chat model bound to the agent tools, submit_code and reply_only
+    # Plugins that can take over a user turn with the current code (turn_hook, Step 48)
+    turn_hooks: list[tuple[str, Callable[[str, str], Any]]] = field(default_factory=list)
 
     def auto_style_lookup(
         self, state: AgentState, style: str | None, config: RunnableConfig
@@ -136,6 +139,7 @@ def build_context(
     # Direct answers of the ENABLED plugins (a switched-off plugin is never asked)
     direct_hooks = plugin_direct_answers({tool.name for tool in get_tools(enabled_tools)})
     hint_hooks = plugin_prompt_hints({tool.name for tool in get_tools(enabled_tools)})
+    turn_hooks = plugin_turn_hooks({tool.name for tool in get_tools(enabled_tools)})
     bound_model = model.bind_tools([*llm_tools, submit_code_tool, reply_only_tool])
 
     return NodeContext(
@@ -153,6 +157,7 @@ def build_context(
         direct_hooks=direct_hooks,
         hint_hooks=hint_hooks,
         bound_model=bound_model,
+        turn_hooks=turn_hooks,
     )
 
 
