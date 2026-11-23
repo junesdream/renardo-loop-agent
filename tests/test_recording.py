@@ -360,7 +360,8 @@ def test_record_arrangement_records_while_auto_playing(
     assert result is not None and not result.cancelled
     assert result.files == [rec.path.with_suffix(".wav")]
     assert ".record(" in renardo.scripts[0] and "stopRecording" in renardo.scripts[-1]
-    assert renardo.sent[1:3] == [S1, autoplay.STOP_ALL]  # Between start and stop script
+    # Between start and stop script; Step 58: the plan's tempo (130) goes out with the first section
+    assert renardo.sent[1:3] == [f"Clock.update_tempo_now(130)\n{S1}", autoplay.STOP_ALL]  # Immediate tempo change
 
 
 def test_cancelled_recording_keeps_the_part_so_far(

@@ -45,6 +45,12 @@ PARAMETER_NAMES_RULE = (
     "language (dur is not the German \"Dur\"), and write them as code in the text, e.g. `dur`, `lpf`."
 )
 
+# Step 58: loop mode has no tempo in the LLM's code; the app sets Clock.bpm itself
+TEMPO_RULE = (
+    "The app sets the tempo itself (from the user's message, e.g. \"135 bpm\", or the style's "
+    "default): never write Clock.bpm or any other tempo line, and leave it out of snippets you copy."
+)
+
 # Step 56: validate cuts the explanation to this many sentences (loop mode, not on mix turns)
 EXPLANATION_SENTENCES_BY_LEVEL: dict[str, int] = {"short": 1, "detailed": 2}
 
@@ -216,6 +222,7 @@ Never invent functions, synths or attributes.
 - The code guard rejects: imports, while loops, def and class, global/nonlocal, names or \
 attributes starting with "_", and any file, network or system access (open, eval, exec, os, sys, \
 subprocess, ...). Write plain player lines like k1 >> play("x...", dur=1/4) instead.
+- {TEMPO_RULE}
 - The explanation is a short summary of the change, without player-by-player text.
 - {PLAYER_NOTES_RULE}
 - Code comments in generated Renardo code stay English.

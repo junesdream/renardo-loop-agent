@@ -212,8 +212,9 @@ def test_restored_players_are_a_payload_field_and_a_history_note() -> None:
     assert payload["explanation"] == "A soft pad for depth."  # No "Kept unchanged ..." sentence
     assert payload["restored_players"] == [{"player": "c1", "instrument": "percussion"}]
     assert graph.get_state(config).values["restored_players"] == payload["restored_players"]
-    [entry] = [m for m in history_from_messages(graph.get_state(config).values["messages"]) if m.get("note")]
-    assert entry["note"] == "🔒 Unchanged (not requested): c1 (percussion)"
+    # Step 58: every loop proposal also has the tempo line; the restore line comes first
+    entry = [m for m in history_from_messages(graph.get_state(config).values["messages"]) if m.get("note")][-1]
+    assert entry["note"] == "🔒 Unchanged (not requested): c1 (percussion)\n⏱ Tempo: 120 BPM - style default"
     assert "Unchanged" not in entry["text"] and "Kept unchanged" not in entry["text"]
 
 
@@ -221,7 +222,8 @@ def test_no_restore_means_no_restored_players() -> None:
     answer = submit(f"{KICK}\n{HATS}\n{DARK_BASS}", "Darker bass.")
     graph, config, payload = feedback_turn(BASE, "Make the bass darker.", answer)
     assert payload["restored_players"] == []
-    assert not any(m.get("note") for m in history_from_messages(graph.get_state(config).values["messages"]))
+    # Step 58: the tempo line is there, but no 🔒 line
+    assert not any("🔒" in m.get("note", "") for m in history_from_messages(graph.get_state(config).values["messages"]))
 
 
 def test_restored_line_format() -> None:

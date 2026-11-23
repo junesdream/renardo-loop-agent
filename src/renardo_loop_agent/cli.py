@@ -49,6 +49,7 @@ from renardo_loop_agent.core.usage import BudgetExceededError
 from renardo_loop_agent.memory.db import DEFAULT_USER
 from renardo_loop_agent.music import autoplay, recording
 from renardo_loop_agent.music.export import save_arrangement
+from renardo_loop_agent.music.tempo import with_tempo
 from renardo_loop_agent.rag.sound_library import STYLES
 
 
@@ -169,7 +170,7 @@ def answer_confirm(payload: dict[str, Any], arrange: bool = False) -> dict[str, 
         if payload.get("next_idea") and not arrange:  # Arrangement: the plan says what comes next
             print(f"Next idea: {payload['next_idea']}")
         print()
-        print(payload.get("code", ""))
+        print(with_tempo(str(payload.get("code", "")), payload.get("tempo")))  # Step 58: tempo on top
         print()
     if payload.get("play_error"):
         print(f"  ✗ {payload['play_error']}")

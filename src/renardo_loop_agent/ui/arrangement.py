@@ -32,6 +32,7 @@ from renardo_loop_agent.music.export import (
     clock,
     default_name,
 )
+from renardo_loop_agent.music.tempo import plan_tempo, tempo_line
 from renardo_loop_agent.rag.sound_library import INSTRUMENTS
 from renardo_loop_agent.security.code_guard import KICK_RULES
 from renardo_loop_agent.ui import playback as ui_playback
@@ -472,6 +473,9 @@ def render(settings: dict[str, Any], ui: AppHelpers) -> None:
         return
 
     progress_bar(progress)
+    line = tempo_line(plan_tempo(progress))
+    if line:  # Step 58: the tempo Renardo plays the sections at
+        st.caption(line)
     section_cards(progress, payload, ui)
     if progress.get("done"):
         st.success("Arrangement finished: all sections are done.")

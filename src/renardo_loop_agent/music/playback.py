@@ -16,8 +16,9 @@ import logging
 import threading
 
 from renardo_loop_agent.agent.tools import TOOL_REGISTRY, is_error, runner_provider
+from renardo_loop_agent.music import sc_server, tempo
 from renardo_loop_agent.music.arrangement import stop_lines
-from renardo_loop_agent.security.code_guard import KickRule
+from renardo_loop_agent.security.code_guard import KickRule, check_code
 
 logger = logging.getLogger(__name__)
 
@@ -45,17 +46,41 @@ def set_last_played(code: str) -> None:
         _last_played = code
 
 
-def play(code: str, kick_rule: KickRule = "four_on_floor", *, stop_previous: bool = False) -> str:
+def _ready_to_play(code: str, kick_rule: KickRule, stops: list[str]) -> bool:
+    """The checks play_code runs before it sends anything (Step 58 fix): the code guard for the
+    code and the stop lines, and the SuperCollider server. Only if all pass may the tempo go out
+    first; otherwise play_code reports the problem and nothing at all is sent."""
+    if not check_code(code, kick_rule=kick_rule).ok:
+        return False
+    if stops and not check_code("\n".join(stops), kick_rule="free").ok:
+        return False
+    return sc_server.server_running()
+
+
+def play(
+    code: str, kick_rule: KickRule = "four_on_floor", *, stop_previous: bool = False, bpm: int | None = None
+) -> str:
     """Play code with the play_code tool and remember it on success.
 
     stop_previous=True first stops the players of the code playing now that `code` does not set
     (arrangement sections); the stop lines go separately to play_code, so a Renardo error names
-    the line in `code`. Returns the tool result ('OK: ...', 'ERROR [code]: ...' or 'ERROR: ...').
+    the line in `code`. bpm (Step 58: the loop tempo, or the plan's tempo for sections):
+    "Clock.update_tempo_now(N)" is sent first as app code, but only after the same checks play_code runs
+    (guard, server); a tempo line in the code is blanked (same line numbers), so the app's tempo
+    wins. Returns the tool result ('OK: ...', 'ERROR [code]: ...' or 'ERROR: ...').
     """
-    with _lock:  # Stop lines, play and update in one step
+    with _lock:  # Tempo, stop lines, play and update in one step
+        if bpm is not None:
+            code = tempo.strip_tempo(code, keep_lines=True)
+        stops = stop_lines(last_played_code(), code) if stop_previous else []
+        if bpm is not None and _ready_to_play(code, kick_rule, stops):
+            sent = send_app_code(tempo.runtime_tempo_code(bpm))
+            if is_error(sent):
+                # Not fatal: the code is still played, and its own result decides what happens next
+                logger.warning("Setting the tempo failed: %s", sent)
         args: dict[str, object] = {"code": code, "kick_rule": kick_rule}
         if stop_previous:
-            args["stop_lines"] = stop_lines(last_played_code(), code)
+            args["stop_lines"] = stops
         # Looked up on every call, so a tool replaced in TOOL_REGISTRY (tests) is used
         result = str(TOOL_REGISTRY["play_code"].invoke(args))
         if not is_error(result):

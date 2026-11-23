@@ -67,6 +67,7 @@ from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.music import playback
 from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
+from renardo_loop_agent.music.tempo import plan_tempo, tempo_bpm, with_tempo
 from renardo_loop_agent.security.code_guard import KickRule
 
 RECURSION_LIMIT = 50  # Upper bound for search/agent loops in one turn
@@ -629,7 +630,9 @@ def history_from_messages(
             for call in message.tool_calls:
                 if call["name"] == SUBMIT_TOOL_NAME and call["id"] in passed:
                     proposals.append(len(history))
-                    entry = {"role": "assistant", "text": _proposal_text(call["args"]), "code": str(call["args"].get("code", ""))}
+                    # Step 58: the code with the tempo it had (stored by validate; none before Step 58)
+                    code = with_tempo(str(call["args"].get("code", "")), call["args"].get("tempo"))
+                    entry = {"role": "assistant", "text": _proposal_text(call["args"]), "code": code}
                     note = "\n".join(player_notes.status_lines(call["args"]))
                     if note:  # Steps 55-56: the 🔒 / 🔧 lines, one per text line, shown small
                         entry["note"] = note
@@ -874,7 +877,8 @@ def play_section(session: Session, index: int) -> str:
         return f"ERROR: section {index + 1} has no accepted code yet."
     code = codes[index]
     kick_rule: KickRule = sections[index].get("kick_rule", "four_on_floor")
-    return playback.play(code, kick_rule, stop_previous=True)
+    # Step 58: the plan's tempo first, so Renardo plays what the section timing assumes
+    return playback.play(code, kick_rule, stop_previous=True, bpm=tempo_bpm(plan_tempo(values)))
 
 
 def final_state(session: Session) -> dict[str, Any]:
@@ -888,12 +892,21 @@ def final_state(session: Session) -> dict[str, Any]:
     }
 
 
-def play_code(code: str, kick_rule: KickRule = "four_on_floor") -> str:
-    """Play code directly (UI preview / play again); kick_rule of the section in arrangement mode.
+def loop_tempo(session: Session) -> dict[str, Any] | None:
+    """The loop tempo of a loop-mode session (state["loop_bpm"], Step 58); None in arrangement
+    mode or for sessions from before Step 58. final_state() leaves it out on purpose (it is the
+    status summary); the app's ▶ Play and Play again need it to send the tempo."""
+    value = (session.graph.get_state(session.config).values or {}).get("loop_bpm")
+    return value if isinstance(value, dict) else None
+
+
+def play_code(code: str, kick_rule: KickRule = "four_on_floor", bpm: int | None = None) -> str:
+    """Play code directly (UI preview / play again); kick_rule of the section in arrangement mode;
+    bpm: the loop tempo, sent before the code (Step 58).
 
     Returns 'OK: ...', 'ERROR [code]: ...' (code error) or 'ERROR: ...' (environment error).
     """
-    return playback.play(code, kick_rule)
+    return playback.play(code, kick_rule, bpm=bpm)
 
 
 def is_error(result: str) -> bool:

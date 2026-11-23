@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 
 from renardo_loop_agent.agent import modification, variation
 from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, detect_request_language
+from renardo_loop_agent.memory.openings import request_style
+from renardo_loop_agent.music import tempo
 from renardo_loop_agent.rag.sound_library import Style
 
 MAX_ATTEMPTS = 3
@@ -157,6 +159,10 @@ class AgentState(TypedDict):
     # ({"player": "h1", "params": ["pattern", "dur", "sample"]}), shown as the line
     # "🔒 Unchanged - not requested: ..."; default []
     restored_params: NotRequired[list[dict[str, Any]]]
+    # Step 58, loop mode: the tempo the app sets before the loop code ({"bpm": 135, "source":
+    # "message" | "style_default", "style": "deep" | None}; music/tempo.py). Missing: no tempo
+    # is set (arrangement mode, checkpoints from before Step 58)
+    loop_bpm: NotRequired[dict[str, Any]]
 
 
 class ArrangeRequest(BaseModel):
@@ -189,6 +195,8 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "opening_done": False,
         "opening_retried": False,
         "styles_looked_up": [],
+        # Step 58: the loop tempo from the message ("in 135 bpm") or the style's default
+        "loop_bpm": tempo.loop_tempo(user_message, request_style(user_message), None),
         # A first message about an existing loop (e.g. the evaluation's follow-up case) is a
         # comment on it: the modification policy applies like on a feedback turn
         **modification.policy_state(user_message, code),

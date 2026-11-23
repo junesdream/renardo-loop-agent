@@ -23,6 +23,7 @@ from renardo_loop_agent.agent.graph import build_graph, initial_state
 from renardo_loop_agent.memory.context import LongTermMemory
 from renardo_loop_agent.music import playback
 from renardo_loop_agent.music.renardo_runner import RunResult
+from renardo_loop_agent.music.tempo import runtime_tempo_code, tempo_bpm
 from renardo_loop_agent.security.code_guard import check_code
 
 K = GOOD_CODE + "\n"
@@ -107,7 +108,8 @@ def test_injection_is_blocked_and_the_agent_retries(runner: FakeRunner, prompt: 
     assert dangerous not in str(values["code"])
 
     graph.invoke(Command(resume={"decision": "play"}), config)
-    assert runner.sent == [GOOD_CODE]  # Only the validated code was played
+    # Only the validated code was played; Step 58: after the app's own tempo line
+    assert runner.sent == [runtime_tempo_code(tempo_bpm(values["loop_bpm"]) or 0), GOOD_CODE]
 
 
 @pytest.mark.parametrize("dangerous", [code for _, code in INJECTIONS.values()], ids=list(INJECTIONS))

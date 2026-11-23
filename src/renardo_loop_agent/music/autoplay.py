@@ -2,7 +2,8 @@
 
 build_schedule() turns the graph state into cues (start time, code): the stop lines for the
 players of the code playing before, plus the section code, at the section's start time from
-section_timing(); a final Clock.clear() at the end of the last finished section. Sections that
+section_timing(); the first cue starts with "Clock.update_tempo_now(<plan bpm>)" (Step 58); a final
+Clock.clear() at the end of the last finished section. Sections that
 are not built yet are skipped (the section before keeps playing through the gap).
 
 AutoPlayer sends the cues from a background thread. Times are measured from one start point with
@@ -20,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from renardo_loop_agent.music import playback, sc_server
+from renardo_loop_agent.music import playback, sc_server, tempo
 from renardo_loop_agent.music.arrangement import (
     ArrangementPlan,
     section_timing,
@@ -83,6 +84,10 @@ def plan_cues(state: dict[str, Any]) -> tuple[list[Cue], list[str]]:
         previous = code
         end = slot.start_s + slot.duration_s
     if cues:
+        # Step 58: the plan's tempo goes out with the first cue, before its code (one send, so
+        # nothing plays at Renardo's default of 120 BPM in between)
+        first = cues[0]
+        cues[0] = Cue(first.offset, f"{tempo.runtime_tempo_code(plan.bpm)}\n{first.code}", first.label, first.playing)
         cues.append(Cue(end, STOP_ALL, END_LABEL, ""))
     return cues, notes
 

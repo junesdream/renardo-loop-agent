@@ -43,6 +43,7 @@ class FakeAgent:
         self.state: dict[str, Any] = {"status": "running", "last_error": None, "code": "", "next_idea": ""}
         self.config_error = False
         self.played: list[str] = []
+        self.played_bpm: list[int | None] = []
         self.play_result = "OK: code is playing."
         self.stops = 0
         self.log: list[str] = []  # Order of create_session / stop_playback calls
@@ -126,10 +127,18 @@ class FakeAgent:
         return events, payload
 
     def final_state(self, session: Any) -> dict[str, Any]:
-        return dict(self.state)
+        # The same keys as session.final_state: a fuller fake hid that the app read loop_bpm
+        # from it (Step 58 bug: ▶ Play sent no tempo)
+        keys = ("status", "last_error", "code", "next_idea")
+        return {key: self.state.get(key, "unknown" if key == "status" else "" if key in ("code", "next_idea") else None) for key in keys}
 
-    def play_code(self, code: str) -> str:
+    def loop_tempo(self, session: Any) -> dict[str, Any] | None:
+        value = self.state.get("loop_bpm")  # Like session.loop_tempo: the state's loop tempo
+        return value if isinstance(value, dict) else None
+
+    def play_code(self, code: str, bpm: int | None = None) -> str:
         self.played.append(code)
+        self.played_bpm.append(bpm)  # Step 58: the loop tempo the app sends first
         return self.play_result
 
     def arrangement_values(self, session: Any) -> dict[str, Any]:
@@ -166,6 +175,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAgent:
         "continue_input",
         "run_until_interrupt",
         "final_state",
+        "loop_tempo",
         "play_code",
         "stop_playback",
         "runtime_running",
@@ -495,6 +505,33 @@ def test_reset_parameters_line_on_the_card_and_in_the_history(fake: FakeAgent) -
     card_button(at, "copy").click().run()
     assert not at.exception
     assert [c.value for c in at.chat_message[1].caption] == lines
+
+
+def test_loop_tempo_on_the_card_in_play_save_and_history(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Step 58: the card shows (and copies) the code with Clock.bpm on top, ▶ Play sends the
+    tempo, Save gets the tempo line, the history keeps both."""
+    saved: list[str] = []
+    monkeypatch.setattr(session_mod, "save_code", lambda code, name, session=None: saved.append(code) or "OK: saved")
+    loop_bpm = {"bpm": 135, "source": "message", "style": "deep"}
+    at = start_app()
+    fake.queue({**CONFIRM, "tempo": loop_bpm}, status="awaiting_confirmation", code=CODE, next_idea=IDEA, loop_bpm=loop_bpm)
+    send(at, "deep techno loop in 135 bpm")
+    with_tempo = f"Clock.bpm = 135\n{CODE}"
+    assert at.code[0].value == with_tempo
+    assert "⏱ Tempo: 135 BPM - from your message" in [c.value for c in at.caption]
+
+    card_button(at, "play").click().run()
+    assert fake.played == [CODE] and fake.played_bpm == [135]  # The tempo goes separately, first
+
+    at.button(key="save").click().run()
+    assert saved == [with_tempo]
+
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "keep").click().run()
+    assert not at.exception
+    proposal = at.chat_message[1]
+    assert proposal.code[0].value == with_tempo
+    assert "⏱ Tempo: 135 BPM - from your message" in [c.value for c in proposal.caption]
 
 
 def test_restored_session_history_shows_the_note_line(fake: FakeAgent) -> None:
@@ -1428,6 +1465,13 @@ def test_section_cards_show_done_current_and_pending(fake: FakeAgent) -> None:
 
     at.button(key="play_section_0").click().run()
     assert fake.played_sections == [0]
+
+
+def test_arrangement_progress_shows_the_plan_tempo(fake: FakeAgent) -> None:
+    """Step 58: the sections play at the plan's tempo; the progress says so."""
+    payload = {**CONFIRM, "code": SECTION_TWO, "explanation": "Hats only.", "played": False}
+    at = at_section(fake, payload, arrangement_values(1, [SECTION_ONE]))
+    assert "⏱ Tempo: 130 BPM - from the plan" in [c.value for c in at.caption]
 
 
 def test_section_keep_and_reject(fake: FakeAgent) -> None:

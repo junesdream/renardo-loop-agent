@@ -47,6 +47,7 @@ from renardo_loop_agent.agent.tools import (
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.openings import too_similar
+from renardo_loop_agent.music import tempo
 from renardo_loop_agent.music.arrangement import (
     ArrangementPlan,
     explanation_without_kick,
@@ -131,6 +132,7 @@ def _with_submit_args(
     restored: list[dict[str, str]] | None = None,
     fixes: list[dict[str, str]] | None = None,
     reset: list[dict[str, Any]] | None = None,
+    loop_tempo: dict[str, Any] | None = None,
 ) -> AIMessage:
     """Copy of `message` (same id) whose submit_code call `call_id` carries `code`,
     `explanation` and, if given, the built player notes (Step 54) and the restored players
@@ -144,6 +146,8 @@ def _with_submit_args(
         update["direction_fixes"] = fixes
     if reset:
         update["restored_params"] = reset
+    if loop_tempo:
+        update["tempo"] = loop_tempo  # Step 58: the history shows the code with this tempo
     calls = [
         {**call, "args": {**call["args"], **update}} if call["id"] == call_id else call for call in message.tool_calls
     ]
@@ -352,6 +356,13 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 )
                 if silence:
                     notes = [{**note, "why": ""} for note in notes]
+            # Step 58: no tempo in the messages and no style named: the style of the proposal's
+            # search_sounds calls gives the default (the style logic of the long-term memory)
+            loop_bpm = None if arrange else state.get("loop_bpm")
+            if isinstance(loop_bpm, dict) and loop_bpm.get("source") == tempo.SOURCE_STYLE and not loop_bpm.get("style"):
+                style = loops.loop_style(state["messages"])
+                if style != loops.UNKNOWN_STYLE:
+                    loop_bpm = tempo.loop_tempo(None, style, loop_bpm)
             messages: list[AnyMessage] = list(tool_messages)
             if kick_restored or restored_players or merge_used or notes is not None:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
@@ -360,7 +371,15 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 messages.insert(
                     0,
                     _with_submit_args(
-                        message, submit["id"], args.code, explanation, notes, restored_info, direction_fixes, restored_params
+                        message,
+                        submit["id"],
+                        args.code,
+                        explanation,
+                        notes,
+                        restored_info,
+                        direction_fixes,
+                        restored_params,
+                        loop_bpm,
                     ),
                 )
             accepted: dict[str, Any] = {
@@ -379,6 +398,8 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 accepted["restored_players"] = restored_info
                 accepted["direction_fixes"] = direction_fixes
                 accepted["restored_params"] = restored_params
+                if loop_bpm is not None:
+                    accepted["loop_bpm"] = loop_bpm
             if opening:
                 style = opening_style(state)
                 if style is None:

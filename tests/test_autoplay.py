@@ -27,6 +27,8 @@ S1 = 'k1 >> play("x...x...x...x...", dur=1/4)\nh1 >> play("..-.", dur=1/4)'
 S2 = 'k1.stop()\nh1 >> play("-.-.", dur=1/4)'
 S3 = 'k1 >> play("x...x...x...x...", dur=1/4)\nb1 >> bass([0, 3], dur=1/2)'
 TIMING = section_timing(ArrangementPlan.model_validate(PLAN))
+# Step 58: the first cue starts with the plan's tempo, then its code (one send)
+FIRST = f"Clock.update_tempo_now(130)\n{S1}"  # Immediate: Clock.bpm = N only schedules for the next bar
 
 
 def state(codes: list[str]) -> dict[str, Any]:
@@ -81,7 +83,7 @@ def test_schedule_uses_section_timing_and_ends_with_a_stop() -> None:
 
 def test_schedule_adds_stop_lines_before_each_section() -> None:
     codes = [code for _, code in build_schedule(state([S1, S2, S3]))]
-    assert codes[0] == S1  # Nothing plays before
+    assert codes[0] == FIRST  # Nothing plays before (Step 58: the plan's tempo first)
     assert codes[1] == S2  # S2 stops k1 itself: no extra stop line
     assert codes[2] == "h1.stop()\n" + S3  # h1 of the breakdown is not in S3
 
@@ -95,7 +97,7 @@ def test_schedule_skips_sections_that_are_not_built() -> None:
 
 def test_schedule_ends_after_the_last_finished_section() -> None:
     schedule = build_schedule(state([S1]))
-    assert schedule == [(0.0, S1), (TIMING[0].duration_s, STOP_ALL)]
+    assert schedule == [(0.0, FIRST), (TIMING[0].duration_s, STOP_ALL)]  # Step 58: tempo in the first cue
 
 
 def test_schedule_without_finished_sections_or_plan_is_empty() -> None:
@@ -134,7 +136,7 @@ def test_cancel_in_the_middle_stops_everything() -> None:
     finished: list[bool] = []
     player.start(build_cues(state([S1, S2, S3])), on_finish=finished.append)
     assert player.wait(5)
-    assert [code for _, code, _ in sender.sent] == [S1, S2, STOP_ALL]
+    assert [code for _, code, _ in sender.sent] == [FIRST, S2, STOP_ALL]  # Step 58: tempo with the first cue
     assert finished == [True]
     assert player.status().cancelled is True
 
@@ -173,7 +175,7 @@ def test_runner_error_stops_the_run() -> None:
     player = make_player(time, sender)
     player.start(build_cues(state([S1, S2])))
     assert player.wait(5)
-    assert [code for _, code, _ in sender.sent] == [S1, STOP_ALL]
+    assert [code for _, code, _ in sender.sent] == [FIRST, STOP_ALL]  # Step 58: tempo with the first cue
     assert player.status().error is not None
 
 
@@ -185,7 +187,7 @@ def test_default_send_uses_the_playback_lock_path(monkeypatch: pytest.MonkeyPatc
     player = AutoPlayer(clock=time.clock, server_check=lambda: True, sleep=time.sleep)
     player.start(build_cues(state([S1])))
     assert player.wait(5)
-    assert calls == [(S1, S1), (STOP_ALL, "")]
+    assert calls == [(FIRST, S1), (STOP_ALL, "")]  # Step 58: tempo first; S1 is what plays
 
 
 # ---------------------------------------------------------------- defense in depth: guard before sending
@@ -214,4 +216,4 @@ def test_player_never_sends_a_skipped_section() -> None:
     player = make_player(time, sender)
     player.start(build_cues(state([S1, OLD_LOOP_SECTION])))
     assert player.wait(5)
-    assert [code for _, code, _ in sender.sent] == [S1, STOP_ALL]
+    assert [code for _, code, _ in sender.sent] == [FIRST, STOP_ALL]  # Step 58: tempo with the first cue

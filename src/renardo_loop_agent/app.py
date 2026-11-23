@@ -24,6 +24,7 @@ from renardo_loop_agent.agent.tools import sanitize_track_name
 from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
 from renardo_loop_agent.core.rate_limit import RateLimitExceededError
 from renardo_loop_agent.core.usage import BudgetExceededError
+from renardo_loop_agent.music import tempo
 from renardo_loop_agent.ui import arrangement as ui_arrangement
 from renardo_loop_agent.ui import dev as ui_dev
 from renardo_loop_agent.ui import help as ui_help
@@ -118,8 +119,9 @@ def notify(text: str) -> None:
 
 
 def play(code: str) -> str:
-    """Play code through the session layer and remember whether it is playing."""
-    result = agent.play_code(code)
+    """Play code through the session layer and remember whether it is playing; the loop tempo
+    goes first (Step 58)."""
+    result = agent.play_code(code, bpm=tempo.tempo_bpm(current_tempo()))
     st.session_state.playing = not agent.is_error(result)
     if st.session_state.playing:
         ui_playback.mark_played()  # The control bar stays for this session (Step 51)
@@ -147,6 +149,14 @@ def current_code() -> str:
     if st.session_state.session is None:
         return ""
     return str(agent.final_state(st.session_state.session).get("code") or "")
+
+
+def current_tempo() -> dict[str, Any] | None:
+    """The loop tempo of the open session (Step 58); None in arrangement mode or without one."""
+    if st.session_state.session is None:
+        return None
+    # Not final_state(): that summary has no loop_bpm, so ▶ Play / Play again sent no tempo
+    return agent.loop_tempo(st.session_state.session)
 
 
 # ---------------------------------------------------------------- agent calls
@@ -394,7 +404,7 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
     add_message(
         "assistant",
         proposal.strip(),
-        code=payload.get("code", ""),
+        code=tempo.with_tempo(str(payload.get("code", "")), payload.get("tempo")),  # Step 58: tempo on top
         note="\n".join(player_notes.status_lines(payload)),
     )
     if decision == "keep":  # Kept loops get stars (stored with the loop in the long-term memory)
@@ -451,7 +461,8 @@ def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
         ui_usage.usage_section(st.session_state.session)
 
         # Playback controls (Stop, Play again, record) are a bar in the main area (ui/playback.py)
-        code = current_code()
+        # Save / Download get the tempo line on top (Step 58), so the file sounds like the app
+        code = tempo.with_tempo(current_code(), current_tempo())
         st.header("Track")
         name = st.text_input("Track name", value="loop", key="track_name")
         save_tools = applied["tools"] if applied is not None else settings["tools"]
@@ -510,7 +521,8 @@ def code_card(payload: dict[str, Any]) -> None:
             st.caption(line)
         if payload.get("next_idea"):
             st.info(f"Next idea: {payload['next_idea']}")
-        st.code(payload.get("code", ""), language="python", wrap_lines=True)
+        # Step 58: shown (and copied) with the loop tempo on top
+        st.code(tempo.with_tempo(str(payload.get("code", "")), payload.get("tempo")), language="python", wrap_lines=True)
         if preview_error:
             st.error(f"Preview failed: {preview['result']}")
         elif payload.get("play_error"):

@@ -150,6 +150,9 @@ def run(answer: AIMessage, comment: str = QUIETER, decision: str = "keep", level
 
 FIX = {"player": "h1", "param": "amp", "old": "[0.5, 1]", "new": "[0.32, 0.64]", "word": "quieter"}
 FIX_LINE = "🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)"
+# Step 58: every loop proposal gets the tempo line last; "A loop with kick, hats and bass" names
+# no style and the scripted LLM searches nothing, so the default of 120 BPM applies
+TEMPO_LINE = "⏱ Tempo: 120 BPM - style default"
 
 
 @pytest.mark.parametrize("decision", ["keep", "reject"])
@@ -162,15 +165,15 @@ def test_graph_fixes_the_live_case_for_chat_messages_and_reject_comments(decisio
     # The bullet's code part shows the fixed value
     assert payload["player_notes"][0]["code"] == "amp [0.4, 0.8] → [0.32, 0.64]"
     assert any(DIRECTION_FIXED_NOTE in str(m.content) for m in values["messages"] if isinstance(m, ToolMessage))
-    [entry] = [m for m in history_from_messages(values["messages"]) if m.get("note")]
-    assert entry["note"] == FIX_LINE
-    assert player_notes.status_lines(payload) == [FIX_LINE]
+    entry = [m for m in history_from_messages(values["messages"]) if m.get("note")][-1]  # The latest proposal
+    assert entry["note"] == f"{FIX_LINE}\n{TEMPO_LINE}"
+    assert player_notes.status_lines(payload) == [FIX_LINE, TEMPO_LINE]
 
 
 def test_graph_right_direction_has_no_fix() -> None:
     _, _, payload = run(submit(with_hats('h1 >> play("-.-.-.-.", dur=1/4, amp=[0.3, 0.6])')))
     assert payload["direction_fixes"] == []
-    assert player_notes.status_lines(payload) == []
+    assert player_notes.status_lines(payload) == [TEMPO_LINE]  # Step 58: only the tempo line
 
 
 def test_graph_without_instrument_has_no_guard() -> None:
@@ -273,11 +276,11 @@ def test_live_case_only_amp_changes(decision: str) -> None:
     assert payload["player_notes"] == [
         {"player": "h1", "instrument": "hihat", "synth": "play", "why": "", "code": "amp [0.4, 0.8] → [0.32, 0.64]"}
     ]
-    assert player_notes.status_lines(payload) == [PARAMS_LINE, LEISER_FIX_LINE]
+    assert player_notes.status_lines(payload) == [PARAMS_LINE, LEISER_FIX_LINE, TEMPO_LINE]
     values = graph.get_state(config).values
     assert values["restored_params"] == payload["restored_params"] and values["attempts"] == 0
-    [entry] = [m for m in history_from_messages(values["messages"]) if m.get("note")]
-    assert entry["note"] == f"{PARAMS_LINE}\n{LEISER_FIX_LINE}"
+    entry = [m for m in history_from_messages(values["messages"]) if m.get("note")][-1]  # The latest proposal
+    assert entry["note"] == f"{PARAMS_LINE}\n{LEISER_FIX_LINE}\n{TEMPO_LINE}"
 
 
 def test_right_direction_without_extra_changes_keeps_the_llm_text() -> None:
@@ -338,7 +341,7 @@ def test_graph_fallback_amp_in_a_direction_only_turn() -> None:
     result = graph.invoke(Command(resume={"feedback": LEISER}), config)
     payload = result["__interrupt__"][0].value
     assert 'h1 >> play("-.-.-.-.", dur=1/4, amp=0.8)' in payload["code"]
-    assert player_notes.status_lines(payload) == ["🔧 Direction fixed: h1 amp not set → 0.8 (leiser)"]
+    assert player_notes.status_lines(payload) == ["🔧 Direction fixed: h1 amp not set → 0.8 (leiser)", TEMPO_LINE]
     assert payload["explanation"] == ""
 
 

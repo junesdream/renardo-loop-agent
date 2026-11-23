@@ -218,7 +218,10 @@ def test_reopening_restores_history_and_pending_code_card(scripted: ScriptedMode
             "role": "assistant",
             "text": 'Kick added.\n\n- **k1 · kick (play)**  \n  *Code:* `play, pattern "x...x...x...x...", dur 1/4`'
             "\n\n*Next idea: Add a bass.*",
-            "code": GOOD_CODE,
+            # Step 58: the code as the user got it, with the loop tempo ("raw" default 135) on
+            # top, and the tempo line below the text
+            "code": f"Clock.bpm = 135\n{GOOD_CODE}",
+            "note": "⏱ Tempo: 135 BPM - style default",
         },
         {"role": "user", "text": "Add hats"},
         # The second proposal is pending: shown by the code card, not in the history
@@ -234,7 +237,8 @@ def test_reopening_restores_pending_feedback(scripted: ScriptedModel) -> None:
     restored = restore_session(create_session(thread_id=session.thread_id))
     assert restored.payload == {"type": "feedback"}
     assert restored.status == "awaiting_feedback"
-    assert restored.messages[-1]["code"] == GOOD_CODE  # Decided proposal is in the history
+    # Decided proposal is in the history (Step 58: with the loop tempo on top)
+    assert restored.messages[-1]["code"] == f"Clock.bpm = 135\n{GOOD_CODE}"
 
 
 def test_reopening_a_finished_session(scripted: ScriptedModel) -> None:

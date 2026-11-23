@@ -229,6 +229,24 @@ def test_confirm_prints_the_reset_parameters_line(monkeypatch: pytest.MonkeyPatc
     ) in out
 
 
+def test_confirm_prints_the_code_with_tempo_and_the_tempo_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Step 58: Copy gets Clock.bpm on top; the ⏱ line below the explanation."""
+    feed(monkeypatch, "c")
+    payload = {
+        "type": "confirm",
+        "code": HATS_ONLY,
+        "explanation": "Hats.",
+        "next_idea": "",
+        "tempo": {"bpm": 135, "source": "message", "style": "deep"},
+    }
+    assert answer_confirm(payload) == {"decision": "copy"}
+    out = capsys.readouterr().out
+    assert "Hats.\n⏱ Tempo: 135 BPM - from your message\n" in out
+    assert f"Clock.bpm = 135\n{HATS_ONLY}" in out
+
+
 def test_confirm_prints_the_direction_fix_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Step 56: own line after the 🔒 line."""
     feed(monkeypatch, "c")
@@ -302,7 +320,8 @@ def test_cli_arrange_play_is_a_preview_then_keep(
     finally:
         tools.set_runner(None)
     out = capsys.readouterr().out
-    assert runner.sent[0] == KICK_AND_HATS
+    # Step 58: the plan's tempo first, as update_tempo_now (Clock.bpm = N would wait for the next bar)
+    assert runner.sent[:2] == ["Clock.update_tempo_now(130)", KICK_AND_HATS]
     # After play, the same section asks again: [p]lay / [k]eep / [r]eject / [q]uit
     assert prompts[1:3] == ["[p]lay / [k]eep / [r]eject / [q]uit: "] * 2
     assert "Playing this section. Keep it, reject it or play it again." in out

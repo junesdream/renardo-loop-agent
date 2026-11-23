@@ -1077,3 +1077,51 @@ C) **Detailed level with player notes.** On both levels the explanation is a sum
 
 **Learned:** A short true explanation is better than a long wrong one. When the code was corrected, the LLM's text is about a different code; showing the facts and nothing else is the honest answer.
 
+
+## Step 58: Tempo in loop mode
+
+**What:** Live, *"deep techno loop with a warm rolling bass and soft hi-hats in 135 bpm"* played slowly, without any tempo in the code, and the Reject comment *"135 bpm i said to you!"* was ignored again.
+
+Analysis:
+- **No mechanism:** nothing in loop mode set a tempo. The prompt never mentioned one; the sound snippets carry none (only the full-loop snippets start with `Clock.bpm = …`); the app sent only the LLM's code.
+- **Not the code guard:** `Clock.bpm = 135` passes `check_code()`; the LLM simply never wrote it.
+- **Default:** Renardo's `TempoClock(bpm=120.0)`, so every loop ran at 120 BPM.
+- **Arrangement mode:** the BPM comes from the request or the style template (`default_bpm` in `data/arrangement_templates.json`) and is used for the section timing and the exported `.py` (`Clock.bpm = N` in `export.py`). Live playback of sections and auto-play sent no tempo either (open point at first; fixed in the follow-up below).
+
+Fix (`music/tempo.py`, deterministic like the other guards):
+- **Detection:** a number from 60 to 200 directly before or after "bpm" (case-insensitive, EN / DE: *"135 bpm"*, *"135BPM"*, *"bei 128 bpm"*, *"BPM: 140"*) in the first message, a chat message or a Reject comment; the newest one wins, values outside the range are ignored. New state field `loop_bpm` = `{"bpm", "source": "message" | "style_default", "style"}`.
+- **Default:** the style's `default_bpm` (the style named in a message, `request_style`; else, in `validate`, the style of the proposal's `search_sounds` calls, `loops.loop_style`), else 120. A tempo from a message is kept until a new one comes.
+- **Playing:** `playback.play(..., bpm=N)` sends `Clock.bpm = N` as app code (`send_app_code`) before the loop code; a tempo line of the LLM is blanked (same line numbers for Renardo errors). Used by the graph's play node (loop mode), ▶ Play on the card and Play again. A failed tempo send is logged and the code is still played (its result decides retries).
+- **Code the user gets:** the card (and so Copy), Save, Download .py, the CLI and the chat history show `Clock.bpm = N` on top (`with_tempo`); loop recordings record what plays, at that tempo. The stored loop code (state, LLM context, modification policy, mix review) stays without the tempo line.
+- **Line:** *⏱ Tempo: 135 BPM - from your message* / *- style default*, last of the small lines (card, history from the stored `submit_code` call, CLI).
+- **Prompt:** `TEMPO_RULE`: the app sets the tempo; never write `Clock.bpm`.
+- Arrangement mode unchanged at first (see the follow-up); the code guard for LLM code unchanged.
+
+**Why:** A tempo in the request is a hard fact, and the user should not have to repeat it. The LLM cannot be trusted with it (it ignored the message twice), and the tempo affects every play path, so the app owns it.
+
+**Alternative:**
+- **The LLM writes `Clock.bpm` itself** (a prompt rule and maybe a validate check): rejected. It would depend on the LLM following the rule, mix the tempo into the code that the modification policy and the mix review compare, and the tempo of a Reject comment would again need a new LLM turn.
+
+**Learned:** Some parts of the result are not "code" but settings of the session. They belong to the app, which applies them on every path the same way, instead of in the LLM's output.
+
+**Follow-up (two fixes):**
+1. **Checks before the tempo** (found by `tests/test_graph.py::test_server_down_in_loop_mode_keeps_the_proposal`, which stays unchanged): with SuperCollider not running, `Clock.bpm = 135` was still sent, because `playback.play` sent the tempo first and the `play_code` tool ran its checks only afterwards. Now `playback.play` runs the same checks as the tool first (code guard for the code and the stop lines, `sc_server.server_running()`); only if all pass do the tempo and then the code go out. If one fails, the tool reports it and nothing at all is sent. This covers every play path: the graph's play node, ▶ Play on the card and Play again (both `session.play_code`), and `play_section`.
+2. **Arrangement tempo** (the open point from the analysis): Renardo played sections at 120 BPM although the plan, the section timing and the auto-play schedule use the plan's BPM. Now the section preview in the graph and `play_section` pass `bpm = plan.bpm` to `playback.play` (same order as in 1), and the first auto-play cue starts with `Clock.bpm = <plan bpm>` before its code (`autoplay.plan_cues`); auto-play and `record_arrangement` both send these cues, after the server check of `AutoPlayer.start`. The export already had the plan's BPM. The arrangement progress shows *⏱ Tempo: N BPM - from the plan*.
+
+**Learned (follow-up):** A new side effect (here: the tempo send) has to sit behind the same checks as the main action, or a check that used to mean "nothing is sent" quietly stops being true. The existing server-down test caught it because it asserted exactly that.
+
+**Bug after the follow-up (live): the tempo did not reach Renardo.** A request *"in 100 bpm"* showed *⏱ Tempo: 100* and `Clock.bpm = 100` in the code, but a BPM detector measured 120, Renardo's default.
+
+Analysis:
+1. **Same runner, same runtime:** yes. `send_app_code` (tempo) and the `play_code` tool (code) both use `tools.runner_provider`, i.e. the one `renardo/runtime/exec_loop.py` subprocess; its exec namespace is a snapshot of `renardo.runtime`'s globals, and `Clock` is shared by reference (`Clock = TempoClock()`, `_Clock = Clock` in `renardo/runtime/__init__.py`), so it is the clock the players are scheduled on. A failed tempo send was only logged as a warning (not visible in the UI) — but here nothing failed: **no tempo was sent at all on the app's play paths.** `app.current_tempo()` read `loop_bpm` from `session.final_state()`, which returns only `status`, `last_error`, `code` and `next_idea`, so ▶ Play on the card and Play again called `play_code(code, bpm=None)`. Save and Download had no tempo line either; only the card showed `Clock.bpm = 100`, because it reads the payload. The graph's play node had the right tempo, but in the app the card's ▶ Play is the preview, so the graph path is rarely used.
+2. **Blanking:** `strip_tempo(keep_lines=True)` only touches the code passed to `playback.play` (the LLM's code); the app's instruction is a separate `send_app_code` block and the first auto-play cue is built after the check, so the app's line is never removed.
+3. **Renardo 1.0.0a22's clock:** `TempoClock.__setattr__` turns `Clock.bpm = N` into `update_tempo(N)`, which **schedules** the change for the next bar (`self.schedule(func, next_bar, is_priority=True)`) and does not set `bpm` at once; reading `Clock.bpm` right after still gives the old value. `Clock.clear()` (Stop, the end of auto-play) empties the scheduling queue and drops a pending change. `update_tempo_now(N)` (also `set_tempo(N, override=True)`) sets the tempo at once.
+4. **Diagnosis:** `devtools/tempo_check.py` starts the real runner, sends the app's instruction, plays a kick on every beat, reads back `Clock.bpm` / `Clock.get_bpm()` after a few seconds and measures the BPM from `Clock.now()`; `--setter` compares with `Clock.bpm = N`.
+
+Fix:
+- `session.loop_tempo(session)` returns the state's `loop_bpm`; `app.current_tempo()` uses it (▶ Play, Play again, Save, Download). `final_state()` stays the status summary.
+- The runtime gets `Clock.update_tempo_now(N)` (`tempo.runtime_tempo_code`) from `playback.play` and in the first auto-play / recording cue; code the user gets (card, Copy, Save, Download, export, history) keeps the portable `Clock.bpm = N`, which in a fresh Renardo run takes effect at the first bar together with the players.
+- Tests: the exact instruction per path (`Clock.update_tempo_now(N)` first, then the code); a test on a real graph state that `final_state()` has no `loop_bpm` and that the app's call chain (`loop_tempo` → `play_code`) sends `Clock.update_tempo_now(100)`; the UI fake's `final_state` now returns the same four keys as the real one (the fuller fake hid the bug).
+
+**Learned (bug):** Fake-runner tests do not prove that Renardo takes over the tempo: they check what is sent, not what the clock does, and a fake that returns more than the real function can hide a missing value. The tempo needs a check against the real runtime (`tempo_check.py`) and fakes that are as narrow as the code they replace.
+

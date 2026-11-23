@@ -24,7 +24,8 @@ from renardo_loop_agent.agent.nodes.common import (
 )
 from renardo_loop_agent.agent.state import DECISIONS, AgentState, is_arrange
 from renardo_loop_agent.agent.tools import is_code_error, is_error, kick_rule_from_state
-from renardo_loop_agent.music import playback
+from renardo_loop_agent.memory.openings import request_style
+from renardo_loop_agent.music import playback, tempo
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
             "restored_players": list(state.get("restored_players") or []),  # Step 55; missing: []
             "direction_fixes": list(state.get("direction_fixes") or []),  # Step 56; missing: []
             "restored_params": list(state.get("restored_params") or []),  # Step 57; missing: []
+            "tempo": state.get("loop_bpm"),  # Step 58: loop tempo; None in arrangement mode / old checkpoints
             "next_idea": state.get("next_idea", ""),
             "play_enabled": state.get("play_enabled", False),
         }
@@ -111,6 +113,8 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
                 update.update(with_section_comment(state, comment))
             if not is_arrange(state):
                 update.update(restriction_after_reject(state, comment))
+                if comment:  # Step 58: "135 bpm i said to you!" sets the loop tempo
+                    update["loop_bpm"] = tempo.loop_tempo(comment, request_style(comment), state.get("loop_bpm"))
             # New proposal, new variations (loop mode: they know whether the user asked about the kick)
             update["variations"] = new_variations(state, update.get("mod_comments"))
         return update
@@ -124,7 +128,9 @@ def play(state: AgentState) -> dict[str, Any]:
     Arrangement: first stop the players of the code playing now that this proposal does not
     set, e.g. a player of a rejected preview. Loop mode sends the code as before."""
     arrange = is_arrange(state)
-    result = playback.play(state["code"], kick_rule_from_state(state), stop_previous=arrange)
+    # Step 58: the loop tempo (arrangement: the plan's tempo) goes to Renardo before the code
+    bpm = tempo.tempo_bpm(tempo.plan_tempo(state) if arrange else state.get("loop_bpm"))
+    result = playback.play(state["code"], kick_rule_from_state(state), stop_previous=arrange, bpm=bpm)
     if not is_error(result):
         if arrange:
             # Only a preview: back to hitl for the same section, keep or reject decides.
@@ -185,4 +191,5 @@ def loop_turn_update(state: AgentState, text: str) -> dict[str, Any]:
     continue a session whose graph has ended (failed or done, Step 45), so both behave the same.
     Modification policy: only the instruments this comment targets may change, no player
     disappears unasked, and after the first Keep the kick stays unless the comment names it."""
-    return modification.policy_state(text, str(state.get("code") or "")) | user_turn_update(state, text)
+    loop_bpm = {"loop_bpm": tempo.loop_tempo(text, request_style(text), state.get("loop_bpm"))}  # Step 58
+    return modification.policy_state(text, str(state.get("code") or "")) | user_turn_update(state, text) | loop_bpm

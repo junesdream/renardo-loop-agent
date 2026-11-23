@@ -121,6 +121,24 @@ the kick auto-repair in arrangement mode):
    change. Missing values: `amp` counts as 1.0; "darker" without `lpf` keeps the LLM's `lpf` or sets
    2000 ([Step 57](docs/decisions.md#step-57-direction-only-requests-change-only-the-target-parameter)).
 
+### Tempo in loop mode
+
+The app sets the loop tempo, not the LLM ([Step 58](docs/decisions.md#step-58-tempo-in-loop-mode)). A number from 60 to 200 right
+before or after "bpm" in a chat message or a Reject comment (*"in 135 bpm"*, *"135BPM"*, *"bei 128
+bpm"*) sets it; the newest one wins. Without one, the style's default tempo from
+`data/arrangement_templates.json` applies (the style named in the message, else the style of the
+agent's sound search), else 120 BPM. On ▶ Play / Play again the app sends
+`Clock.update_tempo_now(N)` before the loop code (in Renardo, `Clock.bpm = N` only schedules the
+change for the next bar, and Stop's `Clock.clear()` can drop it); the code card (Copy), Save, Download .py, the CLI and the chat history show the code with
+`Clock.bpm = N` on top, and a small line *⏱ Tempo: 135 BPM - from your message* (or *- style
+default*) below the explanation. A tempo line written by the LLM is dropped. The tempo goes out only
+after the same checks as the code (code guard, SuperCollider server): if one fails, nothing is sent.
+Arrangement mode plays at the plan's BPM: the section preview, ▶ Play of a finished section,
+auto-play and the arrangement recording send `Clock.update_tempo_now(<plan BPM>)` before the code,
+and the progress shows *⏱ Tempo: 130 BPM - from the plan*. To check with real Renardo that the
+tempo arrives: `uv run python -m renardo_loop_agent.devtools.tempo_check --bpm 100` (plays a kick on
+every beat and measures the BPM from Renardo's clock).
+
 ### Per-player explanation
 
 The explanation is one short sentence (cut to one sentence on short and two on detailed, [Step 56](docs/decisions.md#step-56-direction-guard-deterministic-labels-and-explanation-length)); below it the proposal shows one bullet per new or changed
@@ -658,6 +676,8 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **Next idea stopped the agent** (live test, fixed): the Next idea *"Add a soft synth pad …"* ended with "The agent stopped" because the policy hint and the duplicate check used up all retries; fixed in Steps 52-53 by restoring unrequested changes immediately and explaining the requested change from the code diff ([Step 52](docs/decisions.md#step-52-restore-unrequested-players-at-once-when-the-request-is-met), [Step 53](docs/decisions.md#step-53-explanation-from-the-diff-after-a-restore)).
 - **German prompts with English music words were answered in English** (live test, fixed): *"mach einen deep techno loop mit warmem rollendem Bass"* is too close to call for lingua (German 0.46, Dutch 0.31, English 0.14), so the reply fell back to English. For the first request the text is now detected again without the English music words; a confident non-English result wins. A plain confidence threshold would have turned *"make the hats louder"* (Dutch 0.50) into Dutch ([Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
 - **Deterministic texts belong in UI elements, not in the agent's text** (live test, fixed): the restore note *"Kept unchanged as you asked only about …"* was appended to the LLM's explanation, so it read like the agent talking and was mixed up with the explanation filtering. It is now a field (`restored_players`) shown as a small line *🔒 Unchanged (not requested): …* in the card, the history and the CLI ([Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
+- **Loop mode had no tempo** (live test, fixed): *"deep techno loop … in 135 bpm"* played slowly, and the Reject comment *"135 bpm i said to you!"* was ignored too. Nothing in loop mode set a tempo: the prompt never asked for one, the code guard would have allowed `Clock.bpm`, but the snippets have none (only the full-loop snippets), so every loop ran at Renardo's default of 120 BPM. Now the app reads the tempo from the messages or the style and sends it itself ([Step 58](docs/decisions.md#step-58-tempo-in-loop-mode)).
+- **Arrangements played live at 120 BPM** (found while fixing the loop tempo, fixed): the plan's BPM was used for the section timing, the auto-play schedule and the exported `.py`, but nothing sent it when sections played in the app, so the timing and the sound did not match. The section preview, ▶ Play of a section, auto-play and the arrangement recording now send the plan's tempo first ([Step 58](docs/decisions.md#step-58-tempo-in-loop-mode)).
 - **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **A recording failed silently** (the record command never reached sclang); the start is now confirmed and every failure is shown and logged ([Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).
@@ -673,6 +693,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **sc3-plugins are missing:** `crush`, `dist` and `piano` do not load; a possible cause of the weak industrial sounds (not proven).
 - **External knowledge is thin:** only acid, detroit, minimal and industrial techno have their own Wikipedia article (English only); the evaluation runs without `lookup_style_info`.
 - **Modification policy:** target detection is a word list (English, common German words, small typos via difflib); a comment without any instrument and without "add" ("make it darker") is not restricted, only the removal guard and the fixed kick after Keep apply; "add more energy" counts as a change, not a new layer. The policy protects the *other* players, not unrequested changes inside the named one ("make the hi-hat darker" also changed the hi-hat rhythm), and an "add a synth" request may still edit the existing synth. Restored players that were missing go to the top of the code.
+- **Tempo detection needs the word "bpm":** *"135 beats per minute"*, *"faster"* or *"Tempo 135"* are not read; only one tempo per loop (no tempo changes inside a loop).
 - **Direction-only detection is a word list:** filler words only in English and German; any other word (*"etwas mehr Druck"*, a player name like `h1`) makes the request a normal one, and then only the Step 56 guard applies. After a reset the proposal has no explanation text, only the code part and the 🔒 / 🔧 lines.
 - **Direction guard is narrow:** only English and German direction words (no "softer", which is ambiguous), only `amp` and `lpf`, only simple value forms (a number, a list of numbers, `linvar` / `sinvar([a, b], …)`); other forms (`var`, patterns, expressions) and values that were not set before are skipped. It needs a named instrument ("make it darker" has no guard), and the fix is a fixed factor, not a musical judgement.
 - **Multi-part requests are done only in part:** *"a pad AND a third melody"* gave only one of the two. The policy allows both layers but does not check that each requested part is there. Improvement: split the comment into requested layers and let validate send one hint per missing layer (like the plan-layer check in arrangement mode).

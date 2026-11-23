@@ -154,6 +154,12 @@ def fake_search(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tools.rag_search, "search_sounds", search)
 
 
+# Step 58: "Make a raw techno kick" names the raw style, whose default tempo (135) goes first
+# Step 58 fix: the runtime gets update_tempo_now (Clock.bpm = N only schedules for the next bar)
+RAW_TEMPO = "Clock.update_tempo_now(135)"
+PLAN_TEMPO = "Clock.update_tempo_now(130)"  # The test plans have 130 BPM; arrangement sections play at it (Step 58)
+
+
 def start(model: ScriptedModel, play_enabled: bool = True, code: str = "", **kwargs: Any) -> tuple[Any, dict[str, Any], dict[str, Any]]:
     """Build the graph, run the first message and return (graph, config, result)."""
     graph = build_graph(chat_model=model, **kwargs)
@@ -219,6 +225,8 @@ def test_search_then_submit_reaches_confirm(fake_runner: FakeRunner) -> None:
         "restored_players": [],  # Step 55: nothing restored on a first proposal
         "direction_fixes": [],  # Step 56: no direction word in a first request
         "restored_params": [],  # Step 57: no direction-only request, nothing reset
+        # Step 58: "Make a raw techno kick" names the raw style: its default tempo
+        "tempo": {"bpm": 135, "source": "style_default", "style": "raw"},
         "next_idea": NEXT_IDEA,
         "play_enabled": True,
     }
@@ -236,7 +244,8 @@ def test_play_then_done(fake_runner: FakeRunner) -> None:
 
     result = resume(graph, config, {"decision": "play"})
     assert interrupt_value(result) == {"type": "feedback"}
-    assert fake_runner.sent == [GOOD_CODE]
+    # Step 58: the loop tempo first ("raw" style default, 135 BPM), then the code
+    assert fake_runner.sent == [RAW_TEMPO, GOOD_CODE]
 
     result = resume(graph, config, {"done": True})
     assert "__interrupt__" not in result
@@ -454,7 +463,8 @@ def test_play_error_three_times_fails(fake_runner: FakeRunner) -> None:
     for _ in range(MAX_ATTEMPTS):
         result = resume(graph, config, {"decision": "play"})
     assert result["status"] == "failed"
-    assert len(fake_runner.sent) == MAX_ATTEMPTS
+    # Step 58: every play sends the tempo line first, then the code
+    assert fake_runner.sent == [RAW_TEMPO, GOOD_CODE] * MAX_ATTEMPTS
 
 
 # ---------------------------------------------------------------- reply_only
@@ -483,7 +493,7 @@ def test_reply_only_skips_validate_and_keeps_state(fake_runner: FakeRunner) -> N
     assert state["status"] == "awaiting_feedback"
     # Feedback resets attempts to 0; reply_only itself must not count an attempt
     assert state["attempts"] == 0
-    assert fake_runner.sent == [GOOD_CODE]  # Nothing played again
+    assert fake_runner.sent == [RAW_TEMPO, GOOD_CODE]  # Nothing played again (Step 58: tempo first)
 
 
 def test_reply_only_does_not_count_an_attempt() -> None:
@@ -1219,7 +1229,7 @@ def test_play_is_a_preview_and_returns_to_hitl_for_the_same_section(fake_runner:
     graph, config, first = start_sections(model)
     assert interrupt_value(first)["played"] is False
     result = resume(graph, config, {"decision": "play"})
-    assert fake_runner.sent == [SECTION_ONE]
+    assert fake_runner.sent == [PLAN_TEMPO, SECTION_ONE]  # Step 58: the plan's tempo first
     payload = interrupt_value(result)
     assert payload["type"] == "confirm"
     assert payload["code"] == SECTION_ONE  # Same section, same proposal
@@ -1230,7 +1240,7 @@ def test_play_is_a_preview_and_returns_to_hitl_for_the_same_section(fake_runner:
     assert len(model.received) == 2  # No new LLM call for a preview
 
     result = resume(graph, config, {"decision": "play"})  # Play again: still the same section
-    assert fake_runner.sent == [SECTION_ONE, SECTION_ONE]
+    assert fake_runner.sent == [PLAN_TEMPO, SECTION_ONE, PLAN_TEMPO, SECTION_ONE]
     assert interrupt_value(result)["code"] == SECTION_ONE
 
     result = resume(graph, config, {"decision": "keep"})  # Keep accepts it
@@ -1248,7 +1258,7 @@ def test_preview_after_reject_stops_the_players_of_the_rejected_preview(fake_run
     result = resume(graph, config, {"decision": "reject", "comment": "no pad"})
     assert interrupt_value(result)["code"] == SECTION_ONE  # New proposal without p1
     resume(graph, config, {"decision": "play"})
-    assert fake_runner.sent == [with_pad, "p1.stop()\n" + SECTION_ONE]
+    assert fake_runner.sent == [PLAN_TEMPO, with_pad, PLAN_TEMPO, "p1.stop()\n" + SECTION_ONE]  # Step 58: tempo first
     assert playback.last_played_code() == SECTION_ONE
 
 
@@ -1259,7 +1269,7 @@ def test_loop_mode_play_sends_only_the_code(fake_runner: FakeRunner) -> None:
     graph, config, _ = start(model)
     result = resume(graph, config, {"decision": "play"})
     assert interrupt_value(result)["type"] == "feedback"
-    assert fake_runner.sent == [GOOD_CODE]
+    assert fake_runner.sent == [RAW_TEMPO, GOOD_CODE]  # Step 58: the tempo line, still no stop lines
     assert playback.last_played_code() == GOOD_CODE
 
 
@@ -2057,7 +2067,7 @@ def test_server_down_sends_nothing_and_uses_no_attempt(fake_runner: FakeRunner, 
     result = resume(graph, config, {"decision": "play"})  # SuperCollider started: works now
     assert interrupt_value(result)["played"] is True
     assert "play_error" not in interrupt_value(result)
-    assert fake_runner.sent == [BUILD_CODE]
+    assert fake_runner.sent == [PLAN_TEMPO, BUILD_CODE]  # Step 58: only now, with the server up, tempo then code
 
 
 def test_server_down_in_loop_mode_keeps_the_proposal(fake_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch) -> None:
