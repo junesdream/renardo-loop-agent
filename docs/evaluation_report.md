@@ -25,30 +25,36 @@ Generated 2026-11-19 12:11 UTC by `uv run python -m renardo_loop_agent.evaluatio
 
 ### Charts
 
-Visual summary of the table above (added 2026-11-23; same numbers, nothing re-measured). "Quality" is the combined score from the Recommendation section.
+Visual summary of the table above (added 2026-11-23; same numbers, nothing re-measured). Blue = GPT-4.1 mini, orange = Claude Sonnet 5.5. "Quality" is the combined score from the Recommendation section.
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4C9BE8, #F2A541"}}, "xyChart": {"height": 320}}}%%
 xychart-beta horizontal
     title "Quality and judge scores (0-1, higher is better)"
     x-axis ["Quality - GPT-4.1 mini", "Quality - Claude Sonnet 5.5", "Adherence - GPT-4.1 mini", "Adherence - Claude Sonnet 5.5", "Explanation - GPT-4.1 mini", "Explanation - Claude Sonnet 5.5"]
     y-axis "Score" 0 --> 1
-    bar [0.84, 0.88, 0.52, 0.61, 0.56, 0.69]
+    bar [0.84, 0, 0.52, 0, 0.56, 0]
+    bar [0, 0.88, 0, 0.61, 0, 0.69]
 ```
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4C9BE8, #F2A541"}}, "xyChart": {"height": 180}}}%%
 xychart-beta horizontal
     title "Cost per run (USD, lower is better)"
     x-axis ["GPT-4.1 mini", "Claude Sonnet 5.5"]
     y-axis "USD" 0 --> 0.06
-    bar [0.0038, 0.0525]
+    bar [0.0038, 0]
+    bar [0, 0.0525]
 ```
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4C9BE8, #F2A541"}}, "xyChart": {"height": 180}}}%%
 xychart-beta horizontal
     title "Mean latency per run (seconds, lower is better)"
     x-axis ["GPT-4.1 mini", "Claude Sonnet 5.5"]
     y-axis "Seconds" 0 --> 15
-    bar [7.4, 13.7]
+    bar [7.4, 0]
+    bar [0, 13.7]
 ```
 
 ## Results per case
