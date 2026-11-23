@@ -24,6 +24,7 @@ from typing import Any
 
 from renardo_loop_agent.agent import modification
 from renardo_loop_agent.agent.graph_tools import PlayerNote
+from renardo_loop_agent.agent.kick_rhythm import kick_line_text
 from renardo_loop_agent.music.arrangement import PREFIX_LAYER
 from renardo_loop_agent.music.tempo import tempo_line
 
@@ -142,14 +143,15 @@ def params_line(reset: Any) -> str:
 
 def status_lines(source: Any) -> list[str]:
     """The small lines below the explanation, from a payload or stored submit args: restored
-    players (Step 55), reset parameters (Step 57), direction fixes (Step 56), then the loop
-    tempo (Step 58)."""
+    players (Step 55), reset parameters (Step 57), direction fixes (Step 56), the kick repair
+    (Step 59), then the loop tempo (Step 58)."""
     if not isinstance(source, dict):
         return []
     lines = [
         restored_line(source.get("restored_players")),
         params_line(source.get("restored_params")),
         direction_line(source.get("direction_fixes")),
+        kick_line_text(source.get("kick_rhythm_fix")),  # Step 59
         tempo_line(source.get("tempo")),  # Step 58
     ]
     return [line for line in lines if line]

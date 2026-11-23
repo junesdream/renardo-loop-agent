@@ -100,10 +100,12 @@ def user() -> str:
     return user_id
 
 
-def add_message(role: str, text: str, code: str | None = None, note: str = "") -> None:
+def add_message(role: str, text: str, code: str | None = None, note: str = "", info: bool = False) -> None:
     """Append to the chat history; `note` holds the small lines below the text (restored players,
     direction fixes; one per text line), `code` is rendered with st.code below that."""
     message: dict[str, Any] = {"role": role, "text": text}
+    if info:  # Step 59: an app notice, shown as an info box, not as agent text
+        message["info"] = True
     if note:
         message["note"] = note
     if code:
@@ -349,6 +351,8 @@ def run_agent(graph_input: Any) -> None:
     for event in events:
         if event.kind == "reply":
             add_message("assistant", event.text)
+        elif event.kind == "notice":
+            add_message("assistant", event.text, info=True)
     st.session_state.infos = [event.text for event in events if event.kind == "info"]
 
     st.session_state.payload = payload
@@ -628,7 +632,9 @@ def main() -> None:
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
-            if message["text"]:
+            if message["text"] and message.get("info"):
+                st.info(message["text"])
+            elif message["text"]:
                 st.markdown(message["text"])
             for line in str(message.get("note") or "").splitlines():  # One caption per 🔒 / 🔧 line
                 st.caption(line)

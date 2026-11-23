@@ -247,6 +247,30 @@ def test_confirm_prints_the_code_with_tempo_and_the_tempo_line(
     assert f"Clock.bpm = 135\n{HATS_ONLY}" in out
 
 
+def test_print_event_shows_the_no_variation_notice(capsys: pytest.CaptureFixture[str]) -> None:
+    """Step 59: the notice is a plain info line, not an error line."""
+    from renardo_loop_agent.agent.session import Event
+    from renardo_loop_agent.agent.state import NO_VARIATION_NOTICE
+    from renardo_loop_agent.cli import print_event
+
+    print_event(Event("validate", "notice", NO_VARIATION_NOTICE))
+    out = capsys.readouterr().out
+    assert out == f"\n{NO_VARIATION_NOTICE}\n" and "✗" not in out
+
+
+def test_confirm_prints_the_kick_fixed_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    feed(monkeypatch, "c")
+    payload = {
+        "type": "confirm",
+        "code": HATS_ONLY,
+        "explanation": "Hats.",
+        "next_idea": "",
+        "kick_rhythm_fix": {"player": "k1", "pattern": "V", "dur": "1/4", "onsets": []},
+    }
+    assert answer_confirm(payload) == {"decision": "copy"}
+    assert "Hats.\n🔧 Kick fixed: one kick per beat\n" in capsys.readouterr().out
+
+
 def test_confirm_prints_the_direction_fix_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Step 56: own line after the 🔒 line."""
     feed(monkeypatch, "c")

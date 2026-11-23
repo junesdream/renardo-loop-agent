@@ -147,7 +147,7 @@ def print_event(event: Event) -> None:
         print(f"\n{event.text}\n")
     elif event.kind == "error":
         print(f"  ✗ {event.node}: {event.text}")
-    elif event.kind == "info":
+    elif event.kind in ("info", "notice"):
         print(f"\n{event.text}")
 
 

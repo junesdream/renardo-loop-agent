@@ -58,6 +58,13 @@ KICK_RESTORED_NOTE = "kick line restored from previous section"  # Event / tool 
 PLAYERS_RESTORED_NOTE = "unrequested changes restored from the previous loop"  # Event / tool result note
 DIRECTION_FIXED_NOTE = "direction fixed to match the request"  # Tool result note (Step 56)
 PARAMS_RESTORED_NOTE = "only the requested parameter may change; reset"  # Tool result note (Step 57)
+# Step 59: every attempt of a loop turn failed only on the duplicate check. Not an error: the turn
+# ends in the feedback state with the loop from before; this note is an AIMessage with this name
+NO_VARIATION_NOTICE = (
+    "No new variation found - your current loop stays. Try describing the change more "
+    "specifically, e.g. add a clap on 2 and 4."
+)
+APP_NOTICE_NAME = "app_notice"
 
 Status = Literal[
     "running",
@@ -163,6 +170,15 @@ class AgentState(TypedDict):
     # "message" | "style_default", "style": "deep" | None}; music/tempo.py). Missing: no tempo
     # is set (arrangement mode, checkpoints from before Step 58)
     loop_bpm: NotRequired[dict[str, Any]]
+    # Step 59: the kick of the accepted proposal was repaired to one kick per beat ({"player",
+    # "pattern", "dur", "onsets"} of the old kick), shown as "🔧 Kick fixed: one kick per beat";
+    # None / missing: the kick was fine
+    kick_rhythm_fix: NotRequired[dict[str, Any] | None]
+    # Step 59: failed attempts of the current turn that failed only on the duplicate check (counted
+    # from the turn's first attempt; attempts == 0 means a new turn), and the loop the user last
+    # kept or copied (the loop that stays after a duplicate dead end); defaults 0 / ""
+    duplicate_attempts: NotRequired[int]
+    kept_code: NotRequired[str]
 
 
 class ArrangeRequest(BaseModel):

@@ -13,7 +13,13 @@ from typing import Any
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from pydantic import ValidationError
 
-from renardo_loop_agent.agent import direction, modification, player_notes, prompts
+from renardo_loop_agent.agent import (
+    direction,
+    kick_rhythm,
+    modification,
+    player_notes,
+    prompts,
+)
 from renardo_loop_agent.agent.graph_tools import (
     WHY_MAX_WORDS,
     WHY_MAX_WORDS_CONTEXT,
@@ -29,9 +35,12 @@ from renardo_loop_agent.agent.nodes.common import (
     opening_style,
 )
 from renardo_loop_agent.agent.state import (
+    APP_NOTICE_NAME,
     DIRECTION_FIXED_NOTE,
     KICK_RESTORED_NOTE,
     KICK_RESTORED_TEXT,
+    MAX_ATTEMPTS,
+    NO_VARIATION_NOTICE,
     PARAMS_RESTORED_NOTE,
     PLAYERS_RESTORED_NOTE,
     SUBMIT_OK_TEXT,
@@ -133,6 +142,7 @@ def _with_submit_args(
     fixes: list[dict[str, str]] | None = None,
     reset: list[dict[str, Any]] | None = None,
     loop_tempo: dict[str, Any] | None = None,
+    kick_fix: dict[str, Any] | None = None,
 ) -> AIMessage:
     """Copy of `message` (same id) whose submit_code call `call_id` carries `code`,
     `explanation` and, if given, the built player notes (Step 54) and the restored players
@@ -148,6 +158,8 @@ def _with_submit_args(
         update["restored_params"] = reset
     if loop_tempo:
         update["tempo"] = loop_tempo  # Step 58: the history shows the code with this tempo
+    if kick_fix:
+        update["kick_rhythm_fix"] = kick_fix  # Step 59: the "Kick fixed" line in the history
     calls = [
         {**call, "args": {**call["args"], **update}} if call["id"] == call_id else call for call in message.tool_calls
     ]
@@ -195,6 +207,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
         direction_fixes: list[dict[str, str]] = []
         direction_only = False  # Step 57: every comment of the turn is a direction-only request
         restored_params: list[dict[str, Any]] = []
+        kick_fix: dict[str, Any] | None = None  # Step 59: the kick was repaired to one kick per beat
         hint_now = False
         schema = SectionCodeArgs if arrange else SubmitCodeArgs
         try:
@@ -267,6 +280,12 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                         guarded, restored_params = direction.keep_only_targets(base, guarded, comments)
                     if guarded != args.code:
                         args = args.model_copy(update={"code": guarded})
+            if kick_rule_from_state(state) == "four_on_floor":
+                # Step 59: exactly one kick per beat (the guard only checks that every beat has
+                # one); repaired deterministically, no attempt. The full guard runs right below.
+                fixed_kick, kick_fix = kick_rhythm.repair(args.code)
+                if kick_fix is not None:
+                    args = args.model_copy(update={"code": fixed_kick})
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
             if error is None and arrange:
@@ -304,6 +323,8 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 if direction_fixes:
                     fixed = ", ".join(f"{f['player']} {f['param']} {f['new']}" for f in direction_fixes)
                     ok_text += f" ({DIRECTION_FIXED_NOTE}: {fixed})"
+                if kick_fix is not None:
+                    ok_text += f" ({kick_rhythm.KICK_FIXED_NOTE}: {kick_fix['player']})"
                 if restored_params:
                     reset = "; ".join(f"{r['player']} {', '.join(r['params'])}".strip() for r in restored_params)
                     ok_text += f" ({PARAMS_RESTORED_NOTE}: {reset})"
@@ -356,6 +377,9 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 )
                 if silence:
                     notes = [{**note, "why": ""} for note in notes]
+                if kick_fix is not None:
+                    # Step 59: the LLM's why described the kick it wrote, not the repaired one
+                    notes = [{**note, "why": ""} if note["player"] == kick_fix["player"] else note for note in notes]
             # Step 58: no tempo in the messages and no style named: the style of the proposal's
             # search_sounds calls gives the default (the style logic of the long-term memory)
             loop_bpm = None if arrange else state.get("loop_bpm")
@@ -364,7 +388,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 if style != loops.UNKNOWN_STYLE:
                     loop_bpm = tempo.loop_tempo(None, style, loop_bpm)
             messages: list[AnyMessage] = list(tool_messages)
-            if kick_restored or restored_players or merge_used or notes is not None:
+            if kick_restored or restored_players or merge_used or notes is not None or kick_fix is not None:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
                 # with the explanation and the player notes the user saw
@@ -380,6 +404,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                         direction_fixes,
                         restored_params,
                         loop_bpm,
+                        kick_fix,
                     ),
                 )
             accepted: dict[str, Any] = {
@@ -390,6 +415,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 "last_error": None,
                 "status": "awaiting_confirmation",
             }
+            accepted["kick_rhythm_fix"] = kick_fix  # Step 59; None: the kick was fine
             if arrange:
                 accepted["kick_restored"] = kick_restored
             else:
@@ -408,13 +434,33 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 accepted["opening_done"] = True
             return accepted
 
-        update: dict[str, Any] = {"messages": tool_messages, "last_error": error}
+        attempts = state.get("attempts", 0) + 1
+        # Step 59: count the attempts of this turn that failed only on the duplicate check
+        # (attempts == 0 before this one: a new turn, the count starts again)
+        duplicates = int(state.get("duplicate_attempts", 0) or 0) if state.get("attempts", 0) else 0
+        if error == memory_context.DUPLICATE_ERROR:
+            duplicates += 1
+        if not arrange and attempts >= MAX_ATTEMPTS and duplicates == attempts:
+            # Every attempt was a repeat: no red "agent stopped". Back to the feedback state
+            # with the loop from before the turn, which stays playable, and an info line.
+            stays = str(state.get("kept_code") or state.get("mod_base") or state.get("code") or "")
+            notice = AIMessage(content=NO_VARIATION_NOTICE, name=APP_NOTICE_NAME)
+            return {
+                "messages": [*tool_messages, notice],
+                "code": stays,
+                "last_error": None,
+                "attempts": 0,
+                "duplicate_attempts": 0,
+                "decision": None,
+                "status": "awaiting_feedback",
+            }
+        update: dict[str, Any] = {"messages": tool_messages, "last_error": error, "duplicate_attempts": duplicates}
         if arrange:
             update["kick_restored"] = False
         if opening_retry:
             update["opening_retried"] = True
         if hint_now:
             update["mod_hint_given"] = True
-        return failed_or(update, state.get("attempts", 0) + 1, "running", arrange)
+        return failed_or(update, attempts, "running", arrange)
 
     return validate

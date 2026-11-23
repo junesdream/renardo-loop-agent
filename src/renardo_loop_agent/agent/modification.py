@@ -85,7 +85,7 @@ FUZZY_STOPWORDS = frozenset({
 
 # "add ..." requests (English and German); "add more ..." is a change, not a new layer
 ADD_REQUEST_RE = re.compile(
-    r"\b(add(?!\s+(?:some\s+)?more\b)|adds|adding|one more|an extra|on top|layer (?:on|in)|bring in|put in|"
+    r"\b(add(?!\s+(?:some\s+)?more\b)|adds|adding|introduc\w*|one more|an extra|on top|layer (?:on|in)|bring in|put in|"
     r"füg\w*|hinzu\w*|dazu|zusätzlich\w*|noch eine?[nm]?)\b",
     re.IGNORECASE,
 )
@@ -181,9 +181,52 @@ def is_add_request(comment: str | None) -> bool:
     return bool(comment and ADD_REQUEST_RE.search(comment))
 
 
-def comment_targets(comment: str | None) -> list[str]:
+# Step 59: words that ask to change something, in a part of an "add ..." request (EN / DE)
+CHANGE_REQUEST_RE = re.compile(
+    r"\b(make|mach\w*|chang\w*|änder\w*|turn|set|lower|raise|less|more|mehr|weniger|tweak|adjust|"
+    r"replac\w*|swap|quieter|louder|darker|brighter|softer|harder|faster|slower|leiser|lauter|"
+    r"dunkler|heller|schneller|langsamer|remov\w*|entfern\w*|stop\w*)\b",
+    re.IGNORECASE,
+)
+# Parts of a request: "add a bass and make the hats quieter" -> "add a bass", "make the hats quieter"
+_CLAUSE_SPLIT_RE = re.compile(r"\s*(?:[,;.!?]|\band\b|\bund\b|\bthen\b|\bdann\b|\bplus\b)\s*", re.IGNORECASE)
+
+
+def existing_layers(code: str) -> set[str]:
+    """The layers that have an active player in `code` (k1 -> kick, h1 -> hihat, ...)."""
+    return {PREFIX_LAYER[p[0]] for p in active_players(code) if p[0] in PREFIX_LAYER}
+
+
+def add_request_targets(comment: str | None, code: str) -> list[str] | None:
+    """Step 59: an "add ..." / "füge ... hinzu" / "introduce ..." request that names a layer
+    without a player in `code` targets only the new layer(s). Layers that already play are
+    context ("add a bassline to complement the kick and hats") and stay protected, unless a
+    part of the request explicitly asks to change them ("add a bass and make the hats quieter":
+    a part without the add word, with a change word). None if this rule does not apply (no add
+    request, no loop, or no new layer named): then comment_targets decides as before."""
+    if not comment or not code.strip() or not is_add_request(comment):
+        return None
+    existing = existing_layers(code)
+    new = [layer for layer in target_layers(comment) if layer not in existing]
+    if not new:
+        return None
+    explicit: set[str] = set()
+    for part in _CLAUSE_SPLIT_RE.split(comment):
+        if not part or ADD_REQUEST_RE.search(part) or not CHANGE_REQUEST_RE.search(part):
+            continue
+        explicit |= set(target_layers(part)) & existing
+    wanted = set(new) | explicit
+    return [layer for layer in LAYER_PLAYER_PREFIX if layer in wanted]
+
+
+def comment_targets(comment: str | None, code: str = "") -> list[str]:
     """The layers a comment targets; an "add ..." request without any layer word targets
-    [NEW_LAYER] (all existing players stay); [] = no restriction ('make it darker')."""
+    [NEW_LAYER] (all existing players stay); [] = no restriction ('make it darker'). With the
+    loop's `code`, an add request that names a new layer targets only that layer plus layers it
+    explicitly asks to change (add_request_targets, Step 59)."""
+    added = add_request_targets(comment, code)
+    if added is not None:
+        return added
     layers = target_layers(comment)
     if layers:
         return layers
@@ -195,7 +238,7 @@ def restriction_for(comment: str | None, code: str) -> list[str]:
     (no loop yet, no target detected, or a whole new loop requested)."""
     if not code.strip() or wants_full_rewrite(comment):
         return []
-    return comment_targets(comment)
+    return comment_targets(comment, code)
 
 
 def policy_state(comment: str, code: str) -> dict[str, Any]:
@@ -206,7 +249,7 @@ def policy_state(comment: str, code: str) -> dict[str, Any]:
     if not code.strip() or wants_full_rewrite(comment):
         return {"mod_targets": [], "mod_base": "", "mod_comments": [], "mod_hint_given": False}
     return {
-        "mod_targets": comment_targets(comment),
+        "mod_targets": comment_targets(comment, code),
         "mod_base": code,
         "mod_comments": [comment],
         "mod_hint_given": False,

@@ -19,6 +19,7 @@ import streamlit as st
 from pydantic import ValidationError
 
 from renardo_loop_agent.agent import session as agent
+from renardo_loop_agent.agent.kick_rhythm import kick_line_text
 from renardo_loop_agent.agent.state import SECTION_FAILED
 from renardo_loop_agent.music.arrangement import (
     MAX_SECTION_BARS,
@@ -347,6 +348,9 @@ def current_card(index: int, payload: dict[str, Any] | None, progress: dict[str,
 
     if payload.get("explanation"):
         st.markdown(payload["explanation"])
+    kick_fixed = kick_line_text(payload.get("kick_rhythm_fix"))
+    if kick_fixed:  # Step 59: the section's kick was repaired to one kick per beat
+        st.caption(kick_fixed)
     st.code(payload.get("code", ""), language="python", wrap_lines=True)
     if payload.get("play_error"):
         st.error(payload["play_error"])  # Not sent to the agent; fix it and press Play again

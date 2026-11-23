@@ -13,7 +13,7 @@ from helpers import ScriptedModel, ai, call
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from renardo_loop_agent.agent import modification, prompts
+from renardo_loop_agent.agent import modification, player_notes, prompts
 from renardo_loop_agent.agent.graph import build_graph, initial_state
 from renardo_loop_agent.agent.nodes import validate as validate_node
 from renardo_loop_agent.agent.state import PLAYERS_RESTORED_NOTE, SUBMIT_OK_TEXT
@@ -508,3 +508,62 @@ def test_explanation_without_restore_stays_unchanged() -> None:
     )
     assert graph.get_state(config).values["players_restored"] == []
     assert payload["explanation"] == "Lower filter for a warmer sound."  # No diff sentence, no note
+
+
+# ---------------------------------------------------------------- Step 59: add requests protect existing players
+
+HATS_SAMPLE = 'h1 >> play("..-...-...-...-.", dur=1/4, sample=1, amp=0.6)'
+KICK_HATS = f"{KICK}\n{HATS_SAMPLE}"
+ROLLING_BASS = "b1 >> bass([0, 0, 3, 0], dur=1/4, lpf=900)"
+# Live: the bass is new, but h1 got another sample and amp because "hats" is in the text
+LIVE_ADD = "Add a deep, rolling bassline to complement the hypnotic kick and hats"
+CHANGED_HATS = 'h1 >> play("..-...-...-...-.", dur=1/4, sample=4, amp=0.8)'
+
+
+@pytest.mark.parametrize(
+    ("comment", "targets"),
+    [
+        (LIVE_ADD, ["bass"]),  # kick and hats are context
+        ("Introduce a warm pad to support the kick and hats.", ["pad"]),  # A Next idea text
+        ("add a pad", ["pad"]),
+        ("add a bass and make the hats quieter", ["hihat", "bass"]),  # Explicit change: allowed
+        ("Füge einen Bass hinzu und mach die Hi-Hats leiser", ["hihat", "bass"]),
+        ("add more hats", ["hihat"]),  # No new layer: as before
+        ("add something dreamy", [modification.NEW_LAYER]),  # No instrument: as before
+    ],
+)
+def test_add_request_targets_only_the_new_layer(comment: str, targets: list[str]) -> None:
+    assert modification.restriction_for(comment, KICK_HATS) == targets
+
+
+def add_turn(comment: str, answer: str, decision: str = "keep") -> tuple[Any, dict[str, Any]]:
+    """KICK_HATS is proposed and kept (or rejected with `comment`), then answered with `answer`."""
+    model = ScriptedModel(responses=[submit(KICK_HATS, "Kick and hats."), submit(answer, "A rolling bass.")])
+    graph = build_graph(chat_model=model, memory=LongTermMemory(enabled=False))
+    config = {"configurable": {"thread_id": f"mod-{next(_threads)}"}}
+    graph.invoke(initial_state("A hypnotic loop with kick and hats", play_enabled=False), config)
+    if decision == "reject":
+        result = graph.invoke(Command(resume={"decision": "reject", "comment": comment}), config)
+    else:
+        graph.invoke(Command(resume={"decision": "keep"}), config)
+        result = graph.invoke(Command(resume={"feedback": comment}), config)
+    assert len(model.received) == 2  # Restored at once (Step 52): no hint round
+    return graph.get_state(config).values, proposal(result)
+
+
+@pytest.mark.parametrize("decision", ["keep", "reject"])
+def test_graph_live_add_restores_the_hats(decision: str) -> None:
+    """Chat message / Next idea after Keep, and the same text as a Reject comment."""
+    values, payload = add_turn(LIVE_ADD, f"{KICK}\n{CHANGED_HATS}\n{ROLLING_BASS}", decision)
+    assert payload["code"] == f"{KICK_HATS}\n{ROLLING_BASS}"  # b1 new, h1 exactly as before
+    assert values["mod_targets"] == ["bass"]
+    assert payload["restored_players"] == [{"player": "h1", "instrument": "hihat"}]
+    assert "🔒 Unchanged (not requested): h1 (hihat)" in player_notes.status_lines(payload)
+
+
+def test_graph_add_with_an_explicit_change_keeps_it() -> None:
+    quieter = 'h1 >> play("..-...-...-...-.", dur=1/4, sample=1, amp=0.4)'
+    values, payload = add_turn("add a bass and make the hats quieter", f"{KICK}\n{quieter}\n{ROLLING_BASS}")
+    assert payload["code"] == f"{KICK}\n{quieter}\n{ROLLING_BASS}"  # Both changes stay
+    assert values["mod_targets"] == ["hihat", "bass"]
+    assert payload["restored_players"] == []

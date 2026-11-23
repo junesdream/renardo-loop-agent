@@ -700,6 +700,78 @@ def _kick_events(pattern: str, durs: list[float]) -> tuple[list[float], float] |
     return None
 
 
+# ---------------------------------------------------------------- kick onsets (Step 59)
+
+PATTERN_BRACKETS = frozenset("[](){}<>")  # Nested / grouped patterns: onsets not computed
+BAR_BEATS = 4
+FOUR_ON_THE_FLOOR = [0.0, 1.0, 2.0, 3.0]
+
+
+@dataclass(frozen=True)
+class KickCall:
+    """The first kick player's play(...) call (same detection as the kick checks)."""
+
+    name: str
+    pattern: str
+    call: ast.Call
+    pattern_node: ast.Constant
+    dur: ast.expr | None
+    line: int
+
+
+def find_kick_call(tree: ast.AST) -> KickCall | None:
+    """The first kick player with its play call; None without one."""
+    kick = _first_kick_player(tree)
+    if kick is None:
+        return None
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.RShift)
+            and isinstance(node.left, ast.Name)
+            and node.left.id == kick.name
+            and node.lineno == kick.line
+        ):
+            call = _play_call(node.right)
+            if call is not None and call.args and isinstance(call.args[0], ast.Constant):
+                return KickCall(kick.name, kick.pattern, call, call.args[0], kick.dur, kick.line)
+    return None
+
+
+def dur_values(node: ast.expr | None) -> list[float] | None:
+    """dur as a list of beats (number, list, tuple, P[...]; default 1); None if not plain numbers."""
+    return _dur_values(node)
+
+
+def kick_onsets(pattern: str, durs: list[float], beats: int = BAR_BEATS) -> list[float] | None:
+    """The beats (from 0) on which the kick hits during one bar of `beats` beats: the pattern
+    characters step through the (cyclic) dur list, kick characters hit, "." and " " rest.
+    None if the pattern has brackets ([...], (...), <...>, {...}: nested steps and groups are not
+    computed here, so no false alarm), contains other characters (a mixed drum line), or the
+    durations are empty or not positive."""
+    if not pattern or set(pattern) & PATTERN_BRACKETS or not set(pattern) <= KICK_CHARS | REST_CHARS:
+        return None
+    if not durs or any(d <= 0 for d in durs):
+        return None
+    onsets: list[float] = []
+    time, step = 0.0, 0
+    while time < beats - _BEAT_TOLERANCE:
+        if pattern[step % len(pattern)] in KICK_CHARS:
+            onsets.append(round(time, 6))
+        time += durs[step % len(durs)]
+        step += 1
+        if step > _MAX_EVENTS:
+            return None
+    return onsets
+
+
+def is_four_on_the_floor(onsets: list[float]) -> bool:
+    """Exactly one kick on each of the 4 beats of the bar, nothing in between."""
+    return len(onsets) == len(FOUR_ON_THE_FLOOR) and all(
+        abs(a - b) < _BEAT_TOLERANCE for a, b in zip(onsets, FOUR_ON_THE_FLOOR, strict=True)
+    )
+
+
 def check_kick_four_on_the_floor(tree: ast.AST) -> list[GuardIssue]:
     """The kick player must hit every beat (four-on-the-floor).
 

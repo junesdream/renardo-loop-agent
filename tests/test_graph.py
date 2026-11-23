@@ -225,6 +225,7 @@ def test_search_then_submit_reaches_confirm(fake_runner: FakeRunner) -> None:
         "restored_players": [],  # Step 55: nothing restored on a first proposal
         "direction_fixes": [],  # Step 56: no direction word in a first request
         "restored_params": [],  # Step 57: no direction-only request, nothing reset
+        "kick_rhythm_fix": None,  # Step 59: "x...x...x...x..." at dur 1/4 is one kick per beat
         # Step 58: "Make a raw techno kick" names the raw style: its default tempo
         "tempo": {"bpm": 135, "source": "style_default", "style": "raw"},
         "next_idea": NEXT_IDEA,
@@ -391,17 +392,18 @@ def test_no_tool_call_three_times_fails() -> None:
     assert result["status"] == "failed"
 
 
-def test_kick_that_breaks_four_on_the_floor_goes_back_to_agent() -> None:
+def test_kick_that_breaks_four_on_the_floor_is_repaired() -> None:
+    """Step 59: before, the guard error went back to the LLM (one attempt). Now validate computes
+    the kick onsets (0, 1, 2.25, 3.25 here) and repairs the kick to one per beat, no attempt."""
     broken_kick = 'k1 >> play("x...x...x...x...", dur=[1/4, 1/4, 1/2, 1/4])'
     model = ScriptedModel(responses=[submit(broken_kick), submit()])
     graph, config, result = start(model)
 
-    # The validation error went back to the LLM, which then submitted a steady kick
-    assert interrupt_value(result)["code"] == GOOD_CODE
-    errors = [str(m.content) for m in model.received[1] if isinstance(m, ToolMessage)]
-    assert "breaks four-on-the-floor" in errors[-1]
-    assert "(style)" in errors[-1]
-    assert graph.get_state(config).values["attempts"] == 1
+    payload = interrupt_value(result)
+    assert payload["code"] == 'k1 >> play("x", dur=1)'
+    assert payload["kick_rhythm_fix"]["player"] == "k1"
+    assert len(model.received) == 1  # No retry round
+    assert graph.get_state(config).values["attempts"] == 0
 
 
 def test_play_error_goes_back_to_agent(fake_runner: FakeRunner) -> None:
@@ -1411,11 +1413,16 @@ def test_no_kick_section_rejects_a_kick_then_accepts_code_without() -> None:
     assert graph.get_state(config).values["attempts"] == 1
 
 
-def test_four_on_the_floor_section_rejects_a_half_time_kick() -> None:
+def test_four_on_the_floor_section_repairs_a_half_time_kick() -> None:
+    """Step 59: before, the guard rejected the half-time kick and the LLM had to retry. Now the
+    kick is repaired to one per beat in four_on_floor sections, without an attempt."""
     model = ScriptedModel(responses=[two_section_plan(), submit(HALF_TIME_KICK), submit(SECTION_ONE)])
-    _graph, _config, result = start_sections(model)
-    assert interrupt_value(result)["code"] == SECTION_ONE
-    assert "breaks four-on-the-floor" in tool_texts(model.received[2])
+    graph, config, result = start_sections(model)
+    payload = interrupt_value(result)
+    assert payload["code"] == 'k1 >> play("x", dur=1)\nh1 >> play("..-.", dur=1/4)'
+    assert payload["kick_rhythm_fix"] is not None
+    assert len(model.received) == 2  # Plan and one section proposal: no retry
+    assert graph.get_state(config).values["attempts"] == 0
 
 
 def test_validate_code_tool_uses_the_section_kick_rule() -> None:

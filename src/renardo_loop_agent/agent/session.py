@@ -38,6 +38,7 @@ from renardo_loop_agent.agent.nodes.hitl import loop_turn_update
 from renardo_loop_agent.agent.nodes.planner import validate_plan
 from renardo_loop_agent.agent.prompts import ExplanationLevel, Tone
 from renardo_loop_agent.agent.state import (
+    APP_NOTICE_NAME,
     ARRANGEMENT_DONE,
     AWAITING_PLAN,
     DECISIONS,
@@ -85,7 +86,8 @@ ERROR_NODES = {"validate", "play", "remind", "plan_check", "plan_retry"}
 TOOL_RESULT_NODES = {"tools", "plan_tools"}
 
 # info: a status note for the user, e.g. "arrangement finished" (front ends may ignore it)
-EventKind = Literal["tool_call", "tool_result", "reply", "error", "info"]
+# notice: an info line the app adds to the chat, e.g. "No new variation found ..." (Step 59)
+EventKind = Literal["tool_call", "tool_result", "reply", "error", "info", "notice"]
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +146,9 @@ def format_events(node: str, update: dict[str, Any] | None) -> list[Event]:
     events: list[Event] = []
     # The planner writes into its own channel (plan_messages), the loop agent into messages
     for message in [*(update.get("messages") or []), *(update.get("plan_messages") or [])]:
-        if isinstance(message, AIMessage):
+        if isinstance(message, AIMessage) and message.name == APP_NOTICE_NAME:
+            events.append(Event(node, "notice", str(message.content)))
+        elif isinstance(message, AIMessage):
             for call in message.tool_calls:
                 if call["name"] == REPLY_TOOL_NAME:
                     continue  # The reply itself is its own event
@@ -626,6 +630,8 @@ def history_from_messages(
             text = str(message.content)
             shown = {prompts.REJECT_WITHOUT_COMMENT: "Reject", prompts.SECTION_RETRY_WITHOUT_COMMENT: "Retry"}
             history.append({"role": "user", "text": shown.get(text, text)})
+        elif isinstance(message, AIMessage) and message.name == APP_NOTICE_NAME:
+            history.append({"role": "assistant", "text": str(message.content), "info": True})  # Step 59
         elif isinstance(message, AIMessage):
             for call in message.tool_calls:
                 if call["name"] == SUBMIT_TOOL_NAME and call["id"] in passed:

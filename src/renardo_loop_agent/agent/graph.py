@@ -87,6 +87,13 @@ def route_retry(state: AgentState, success: str) -> str:
     return success
 
 
+def route_after_validate(state: AgentState) -> str:
+    # Step 59: only duplicates in every attempt: back to the feedback state, no error
+    if state.get("status") == "awaiting_feedback":
+        return "feedback"
+    return route_retry(state, "hitl")
+
+
 def route_after_hitl(state: AgentState) -> str:
     decision = state.get("decision")
     if decision == "play":
@@ -210,9 +217,7 @@ def build_graph(
     builder.add_conditional_edges(
         "remind", lambda s: route_retry(s, "agent"), ["agent", "section_failed", END]
     )
-    builder.add_conditional_edges(
-        "validate", lambda s: route_retry(s, "hitl"), ["agent", "hitl", "section_failed", END]
-    )
+    builder.add_conditional_edges("validate", route_after_validate, ["agent", "hitl", "feedback", "section_failed", END])
     builder.add_edge("section_failed", "agent")
     builder.add_conditional_edges("hitl", route_after_hitl, ["play", "agent", "feedback", "next_section"])
     builder.add_conditional_edges("play", route_after_play, ["agent", "feedback", "hitl", "section_failed", END])

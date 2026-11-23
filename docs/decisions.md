@@ -1125,3 +1125,27 @@ Fix:
 
 **Learned (bug):** Fake-runner tests do not prove that Renardo takes over the tempo: they check what is sent, not what the clock does, and a fake that returns more than the real function can hide a missing value. The tempo needs a check against the real runtime (`tempo_check.py`) and fakes that are as narrow as the code they replace.
 
+
+## Step 59: Kick rhythm check and no dead end on duplicates
+
+**What:** Three fixes after live tests.
+
+1. **Kick rhythm.** Live, `k1 >> play("V", dur=1/4)` passed the code guard (four kicks per beat), and the player note claimed *"steady four-on-the-floor"*.
+   - Analysis: `check_kick_four_on_the_floor` only asks whether **every beat has** a kick (it lists missing beats). It never looks at kicks between the beats, so a kick on every sixteenth covers every beat and passes.
+   - Fix (`code_guard.kick_onsets`, `agent/kick_rhythm.py`, used in `validate` for kick_rule `four_on_floor`, in loop mode and in arrangement sections with four_on_floor, not `free` / `none`): the real onsets over one bar of 4 beats from the pattern string and `dur` (a number or a cyclic list; "." and " " rest). Patterns with brackets (`[...]`, `(...)`, `<...>`, `{...}`), mixed drum lines and `dur` values that are not plain numbers are skipped (no false alarms). If the onsets are not exactly 0, 1, 2, 3, the kick is repaired: the same kick character as a one-character pattern and `dur=1`, every other argument stays. The full `check_code()` runs afterwards; no attempt. The kick's player note loses its *why*; the line *🔧 Kick fixed: one kick per beat* shows on the card, in the history, the arrangement section card and the CLI (`kick_rhythm_fix` in state, payload and the stored `submit_code` call); the tool result tells the LLM.
+   - The guard itself is unchanged (it still accepts extra kicks), so played or saved code from before (e.g. a library kick with a ghost hit, `"V...V...V...V.x."`) still plays. In validate the repair now also covers kicks with missing beats, which before went back to the LLM as a guard error.
+2. **No dead end on duplicates.** Live, the Reject comment *"beat in 135bpm"* got the same loop three times and the turn ended with the red *"The agent stopped: This loop is identical to a recent one"*.
+   - Fix: `validate` counts the attempts of the turn that failed only on the duplicate check (`duplicate_attempts`, counted from the turn's first attempt). If all `MAX_ATTEMPTS` failed that way (loop mode), there is no error status: the graph goes to the feedback state with the loop from before the turn (`kept_code`: the loop kept or copied last, set on Keep / Copy / a successful Play; else `mod_base`, else the current code), which stays playable. An app notice (an `AIMessage` named `app_notice`) says *"No new variation found - your current loop stays. Try describing the change more specifically, e.g. add a clap on 2 and 4."*; the app shows it as an info box (also in the restored history), the CLI as a plain line. Other errors (guard, play, no tool call, a mix of duplicates and other errors) end as before.
+
+3. **Add requests protect existing players.** Live, the Next idea *"Add a deep, rolling bassline to complement the hypnotic kick and hats"* added `b1`, but also changed `h1`'s sample and amp, because "hats" is in the text and so the hi-hat layer counted as a target.
+   - Fix (`modification.add_request_targets`, used by `comment_targets(comment, code)` in `policy_state`, `restriction_for` and the Reject path): a message with *add / füge … hinzu / introduce* (plus the other add words) that names a layer without a player in the loop targets only the new layer(s). Layers that already play are context and stay protected; changed ones are restored at once (Step 52) and shown in the 🔒 line. Exception: a part of the message (split at *and / und / , / ; / then*) without the add word but with a change word (*make, change, quieter, louder, darker, …*) that names an existing layer, e.g. *"add a bass and make the hats quieter"*: that layer is a target too. An add request without a new layer (*"add more hats"*) and one without an instrument (*"add something dreamy"*: NEW_LAYER) behave as before. "introduce" now counts as an add word.
+
+**Why:** "Four-on-the-floor" is a hard musical rule the app promises; it has to be checked as onsets, not as "no gaps". And a repeat is not a failure of the user's loop: ending the session in red for it left the user with nothing, although the loop they had was fine.
+
+**Alternative:**
+- **Reject extra kicks in the guard and let the LLM retry:** rejected. It costs attempts (the LLM often repeats its rhythm), and the guard also runs on Play again and recordings, where it would block older loops.
+- **Skip the duplicate check after the second repeat:** rejected. The user would get the same loop again as a "new" proposal.
+- **Add requests: count every named instrument as a target, and only warn the LLM in the prompt:** rejected. The live case shows the LLM takes the mention as permission; the policy has to read the sentence the way the user meant it.
+
+**Learned:** Naming an instrument is not asking to change it: in an add request, the existing instruments are usually the context the new one has to fit. A check that only looks for what is missing does not see what is too much; rhythm rules need the full onset list. And not every failed attempt is an error: when the only problem is "nothing new", the honest answer is to keep what the user has and ask for a clearer wish.
+

@@ -46,7 +46,9 @@ def restriction_after_reject(state: AgentState, comment: str) -> dict[str, Any]:
     targets = list(state.get("mod_targets") or [])
     comments = [*(state.get("mod_comments") or []), *([comment] if comment else [])]
     if targets:
-        extra = [layer for layer in modification.comment_targets(comment) if layer not in targets]
+        # Step 59: with the turn's loop, so "add a pad ... the hats" does not widen to the hats
+        base = str(state.get("mod_base") or state.get("code") or "")
+        extra = [layer for layer in modification.comment_targets(comment, base) if layer not in targets]
         return {"mod_targets": [*targets, *extra], "mod_comments": comments, "mod_hint_given": False}
     rejected = str(state.get("code") or "")
     new_targets = modification.restriction_for(comment, rejected) if comment else []
@@ -69,6 +71,7 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
             "restored_players": list(state.get("restored_players") or []),  # Step 55; missing: []
             "direction_fixes": list(state.get("direction_fixes") or []),  # Step 56; missing: []
             "restored_params": list(state.get("restored_params") or []),  # Step 57; missing: []
+            "kick_rhythm_fix": state.get("kick_rhythm_fix"),  # Step 59; None: the kick was fine
             "tempo": state.get("loop_bpm"),  # Step 58: loop tempo; None in arrangement mode / old checkpoints
             "next_idea": state.get("next_idea", ""),
             "play_enabled": state.get("play_enabled", False),
@@ -100,6 +103,8 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
                 remember(dict(state), thread_id)
             except Exception:  # A custom keep_loop that raises must not break Keep either
                 logger.exception("keep_loop failed for thread %s", thread_id)
+        if decision in ("keep", "copy") and not is_arrange(state):
+            update["kept_code"] = str(state.get("code") or "")  # Step 59: stays after a duplicate dead end
         if decision == "reject":
             # Back to the agent for a new proposal, with a fresh attempt budget
             update["messages"] = [HumanMessage(content=comment or prompts.REJECT_WITHOUT_COMMENT)]
@@ -136,7 +141,8 @@ def play(state: AgentState) -> dict[str, Any]:
             # Only a preview: back to hitl for the same section, keep or reject decides.
             # decision stays "play", so hitl can tell the user the code is playing.
             return {"last_error": None, "status": "awaiting_confirmation"}
-        return {"last_error": None, "status": "awaiting_feedback"}
+        # Played and accepted: the loop that stays after a duplicate dead end (Step 59)
+        return {"last_error": None, "status": "awaiting_feedback", "kept_code": state["code"]}
 
     if not is_code_error(result):
         # Environment problem (SuperCollider not running, runtime not ready, ...): the LLM

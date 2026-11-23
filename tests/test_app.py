@@ -534,6 +534,36 @@ def test_loop_tempo_on_the_card_in_play_save_and_history(fake: FakeAgent, monkey
     assert "⏱ Tempo: 135 BPM - from your message" in [c.value for c in proposal.caption]
 
 
+def test_kick_fixed_line_on_the_card_and_in_the_history(fake: FakeAgent) -> None:
+    """Step 59: 🔧 Kick fixed line below the explanation, the same in the history."""
+    at = start_app()
+    fix = {"player": "k1", "pattern": "V", "dur": "1/4", "onsets": [0.0, 0.25]}
+    fake.queue({**CONFIRM, "kick_rhythm_fix": fix}, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    send(at, "Make a raw techno kick")
+    assert "🔧 Kick fixed: one kick per beat" in [c.value for c in at.caption]
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+    assert not at.exception
+    assert "🔧 Kick fixed: one kick per beat" in [c.value for c in at.chat_message[1].caption]
+
+
+def test_duplicate_dead_end_is_an_info_not_an_error(fake: FakeAgent) -> None:
+    """Step 59: only repeats in every attempt: an info box in the chat, the feedback panel, the
+    loop stays playable (Play again), no red 'The agent stopped'."""
+    from renardo_loop_agent.agent.state import NO_VARIATION_NOTICE
+
+    fake.runtime = True
+    at = at_code_card(fake)
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "play").click().run()  # Preview: the loop plays
+    fake.queue(FEEDBACK, events=[Event("validate", "notice", NO_VARIATION_NOTICE)], status="awaiting_feedback", code=CODE)
+    card_button(at, "keep").click().run()
+    send(at, "beat in 135bpm")
+    assert not at.exception
+    assert NO_VARIATION_NOTICE in [i.value for i in at.info]
+    assert not any("The agent stopped" in e.value for e in at.error)
+
+
 def test_restored_session_history_shows_the_note_line(fake: FakeAgent) -> None:
     fake.sessions = [T1]
     note = "🔒 Unchanged (not requested): c1 (percussion)"
