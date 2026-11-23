@@ -49,6 +49,9 @@ remembers what the user liked.
 | Feature | What it does |
 |---|---|
 | 🔁 Loop mode | Describe a loop, preview it (▶ Play), Keep / Reject with a comment, refine it in the chat |
+| 🗒️ Per-player explanation | A one-line summary plus one bullet per new or changed player (why it is there + the exact code change); small lines say what the app changed: 🔒 kept unchanged, 🔧 fixed (direction, kick), ⏱ tempo |
+| 🎯 Changes stay on target | Comments change only the named instruments (modification policy): unrequested changes are restored, *add …* requests protect the existing players, *"hats quieter"* must really lower the hats (direction guard) and changes nothing else, the kick is checked for exactly one hit per beat |
+| ⏱ Tempo | *"… in 135 bpm"* (or the style's default) sets the loop tempo; the app sends it to Renardo itself (`Clock.update_tempo_now`), arrangements play at the plan's BPM |
 | 🖥️ UI layout | Sidebar: login, mode, persona, help, New session, a collapsible "Sessions (N)" list (8 newest, "Show all"), taste, usage, track, developer settings. Main area: chat, proposal cards and a playback bar (■ Stop playback, ▶ Play again, ⏺ Record loop) above the chat input, shown once something played |
 | 🎚️ Mix review | A deterministic mixing stage (plugin): gain, low end, dry kick / bass, centered low end, masking and scale clashes; "🎚️ Mix" or *"fix the mix"* lets the agent fix only mix parameters |
 | 🎼 Arrangement mode | Plan a 3-10 minute track (style, tempo, sections), approve / edit / reject the plan, build it section by section |
@@ -106,10 +109,11 @@ the kick auto-repair in arrangement mode):
    the message asks to change them (*"add a bass and make the hats quieter"*)
    ([Step 59](docs/decisions.md#step-59-kick-rhythm-check-and-no-dead-end-on-duplicates)).
 2. `validate` compares the new code with the previous loop player by player. If players of other
-   layers changed (edited, added or removed), the LLM gets **one** fix hint.
-3. If it happens again, those players' lines are put back from the previous loop; the repaired code
-   passes the full guard again, and a small line below the explanation says what was kept
-   (*🔒 Unchanged (not requested): h1 (hihat)*, [Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
+   layers changed (edited, added or removed) but the requested change is there, those players are
+   put back from the previous loop at once (no hint, no attempt, [Step 52](docs/decisions.md#step-52-restore-unrequested-players-at-once-when-the-request-is-met)). If the requested
+   change is missing, the LLM gets **one** fix hint; if it happens again, the players are put back.
+3. The repaired code passes the full guard again, and a small line below the explanation says what
+   was kept (*🔒 Unchanged (not requested): h1 (hihat)*, [Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
 4. **Direction guard:** a comment that names an instrument and a direction (*quieter / less loud /
    lower the volume / leiser*, *louder / lauter* → `amp`; *darker / dunkler*, *brighter / heller* →
    `lpf`) must move that player's value that way. If the proposal moves it the wrong way or not at
@@ -145,16 +149,17 @@ every beat and measures the BPM from Renardo's clock).
 
 ### Per-player explanation
 
-The explanation is one short sentence (cut to one sentence on short and two on detailed, [Step 56](docs/decisions.md#step-56-direction-guard-deterministic-labels-and-explanation-length)); below it the proposal shows one bullet per new or changed
+The explanation is a short summary, no longer free text about every player: `validate` cuts it to
+one sentence (short) or two (detailed, [Step 56](docs/decisions.md#step-56-direction-guard-deterministic-labels-and-explanation-length)). Below it the proposal shows one bullet per new or changed
 player (loop mode): **player · instrument (synth)** (the instrument from the player prefix, e.g. `b1` → bass), *why* it is there (role in the track, sound
 character, why it fits the style; written by the LLM into `submit_code.player_notes`, based on the
 `search_sounds` hits with description and mood and on the style info), and *Code:* with the synth or
 pattern and its arguments, or old → new for a change. The code part is built in code from the diff,
 so it always matches the code; notes for restored or unchanged players are dropped, and a changed
-player without a note shows only its code part. On the **detailed** explanation level the
-explanation is still a one-to-two-sentence summary; the notes get longer instead (up to 50 instead of
-30 words). The chat history (also after reopening a session)
-and the CLI show the same notes ([Step 54](docs/decisions.md#step-54-per-player-explanation)).
+player without a note shows only its code part. On the **detailed** level the notes get longer (up
+to 50 instead of 30 words). Below the notes, small lines show what the app changed in code: 🔒
+restored players or parameters, 🔧 direction or kick fixes, ⏱ the tempo. The chat history (also
+after reopening a session) and the CLI show the same notes and lines ([Step 54](docs/decisions.md#step-54-per-player-explanation)).
 
 ### Unsupported genre check
 
@@ -281,8 +286,10 @@ so a session can be reopened later.
 
 ### HITL boundary: what the user approves is what plays
 
-- **Exact code.** The proposal card shows the exact code that passed `validate`; that same string
-  is stored in the state (`code`) and is the only code `play` sends. The LLM cannot change it after
+- **Exact code.** The proposal card shows the exact code that passed `validate` (including the app's
+  own repairs, each shown in a 🔒 / 🔧 line); that same string is stored in the state (`code`) and is
+  the only code `play` sends. The card adds `Clock.bpm = N` on top; `play` sends the tempo as a
+  separate app instruction before it ([Step 58](docs/decisions.md#step-58-tempo-in-loop-mode)). The LLM cannot change it after
   validation: a new version is a new proposal that goes through `validate` and the card again.
 - **Play re-checks.** `play_code` runs the guard again on exactly that code (and on the stop lines
   of an arrangement section) right before it goes to Renardo. Save, auto-play and recording check
@@ -309,7 +316,7 @@ the terminal and shown as a short error.
 | Every attempt of a turn only repeats a recent loop (duplicate check) | An info box: "No new variation found - your current loop stays. Try describing the change more specifically, e.g. add a clap on 2 and 4."; the loop from before stays and plays | No error status: back to the feedback state, the next message starts a new turn ([Step 59](docs/decisions.md#step-59-kick-rhythm-check-and-no-dead-end-on-duplicates)) |
 | The kick is not exactly one hit per beat (four_on_floor, e.g. `play("V", dur=1/4)`) | The repaired kick plus the line "🔧 Kick fixed: one kick per beat" | No retry: repaired in code (same kick character, one-character pattern, `dur=1`), no attempt counted |
 | Renardo runtime error on ▶ Play | The error on the proposal; the LLM gets Renardo's message | Automatic, counts as an attempt (max 3) |
-| SuperCollider not running | "SuperCollider server is not running – run Renardo.start; …" on the proposal card | No; start SuperCollider, then ▶ Play again |
+| SuperCollider not running | "SuperCollider server is not running – run Renardo.start; …" on the proposal card; nothing is sent, not even the tempo | No; start SuperCollider, then ▶ Play again |
 | Model blocked by the provider (404 / 403) | "The model … is blocked by the provider for this API key … Choose another model" | No; choose another model. The evaluation's preflight stops before any run |
 | Rate limit (429) | "The provider is rate-limiting … Wait a moment and try again." | No agent retry (only the OpenAI client's built-in short retries); send the message again |
 | Session budget used up | The budget message; the session stops before the next LLM call, nothing is sent | No; start a new session (the budget is per session) |
@@ -317,6 +324,8 @@ the terminal and shown as a short error.
 | Recording not started (sclang did not confirm within 5 s) | "SuperCollider did not start the recording …", before any music plays | No; restart SuperCollider (`Renardo.start;` once) and the app, then ⏺ Record again |
 | Save dialog cancelled | "Not saved (cancelled)." | The take stays until the next recording; press Save again |
 | A proposal moves a named instrument the wrong way ("hats quieter" → amp up) | The fixed value plus the line "🔧 Direction fixed: …" | No retry: fixed in code from the old value, no attempt counted |
+| A proposal changes instruments the comment did not ask for (also the players named only as context in *add …*) | The requested change, the other players as before, and the line "🔒 Unchanged (not requested): …" | No retry when the requested change is there; otherwise one fix hint, then the restore |
+| A direction-only request (*"mach die Hi-Hats etwas leiser"*) also changes pattern, `dur`, sample … | Only the target value changed, the line "🔒 Unchanged - not requested: h1 pattern, dur, sample"; no explanation text | No retry: reset in code with the per-parameter merge |
 
 ---
 
@@ -463,13 +472,18 @@ mode for evaluation and no comparison against a run without RAG.
    ```bash
    uv run streamlit run src/renardo_loop_agent/app.py
    ```
+   After code changes (e.g. a `git pull`), stop and restart the Streamlit app: a running app keeps
+   the old modules and its Renardo runtime.
+
    or the CLI:
    ```bash
    uv run python -m renardo_loop_agent.cli                     # loop mode
    uv run python -m renardo_loop_agent.cli --arrange hypnotic 4 # a 4-minute arrangement
    uv run python -m renardo_loop_agent.cli --no-play --user alice
    ```
-8. **Tests and linting** (1,842 tests, all offline: mocked LLM, Renardo, Wikipedia):
+8. **Tests and linting** (over 2,250 tests, all offline: mocked LLM, Renardo, Wikipedia). They check
+   what the app sends, not what Renardo plays; for the tempo there is a check against the real
+   runtime: `uv run python -m renardo_loop_agent.devtools.tempo_check --bpm 100`.
    ```bash
    uv run pytest
    uvx ruff check .
@@ -501,10 +515,13 @@ tested again. With another key the list can differ.
 1. Type a request, e.g.:
    - *"Hypnotic techno with a rolling kick and offbeat hi-hats."*
    - *"Mach mir einen treibenden Techno-Loop mit Kick, Hi-Hats und einer Bassline."*
-   - *"Add a squelchy acid bassline."* (as feedback on the current loop)
-2. The proposal card shows the code, the explanation with one bullet per new or changed player and a next idea. Press **▶ Play** to preview,
+   - *"Deep techno loop with a warm rolling bass in 128 bpm."* (sets the tempo)
+   - *"Add a squelchy acid bassline."* (as feedback: only the new bass may change)
+   - *"Make the hi-hats a bit quieter."* (only the hats' `amp` changes)
+2. The proposal card shows the code (with `Clock.bpm` on top), a one-line explanation with one bullet per new or changed player, the small 🔒 / 🔧 / ⏱ lines and a next idea. Press **▶ Play** to preview,
    then **Keep** (the agent learns your taste; rate it with the stars) or **Reject** with a comment.
-3. Keep refining in the chat, or press **Try next idea** / **Done**.
+3. Keep refining in the chat, or press **Try next idea** / **Done**. If the agent only repeats a
+   recent loop, your current loop stays and an info asks for a more specific wish.
 
 **Arrangement mode**
 1. Switch the mode to *Arrangement*, choose a style (e.g. hypnotic), 3-10 minutes and optionally the tempo.
@@ -607,8 +624,9 @@ Latest run (2 models × 13 cases × 2 repeats, judge `anthropic/claude-sonnet-5.
 (0.84 vs 0.88) at 7 % of the cost per run. The judge shares Claude's model family, so Claude's
 judge scores may be biased upwards. The run is from before the modification policy (Step 36); the
 follow-up case ("Make the bass darker.") still shows the old behaviour. The benchmark results are
-from 19.11.2026, before Steps 41-46 (package refactoring, the modification policy fixes and the
-session changes), and have not been re-run since. Full report: [`docs/evaluation_report.md`](docs/evaluation_report.md).
+from 19.11.2026, before Steps 41-59 (package refactoring, the modification policy fixes, the session
+changes, per-player notes, the direction and kick guards and the loop tempo), and have not been
+re-run since. Full report: [`docs/evaluation_report.md`](docs/evaluation_report.md).
 
 **Listening test.** [`docs/listening_test.md`](docs/listening_test.md) holds 10 loops from the
 evaluation run (5 cases × 2 models, shuffled, named L01-L10) and a rating table per loop. A small
@@ -679,7 +697,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **One conversation split into several sessions** (live test 21.11.2026, fixed): every follow-up after a failed turn appeared as its own entry in the sidebar, titled with that message. It was not a list problem: the app really started a new thread. When a turn failed (three rejected attempts) or the user pressed Done, the next chat message built a new session and sent it as a first request, so the agent lost the history, the current loop, the Keep state and the modification policy. Now a chat message always continues the open session like a feedback turn; only "New session", a mode switch or opening another session start or switch the thread. Old duplicate entries stay until the user deletes them ([Step 45](docs/decisions.md#step-45-one-session-per-conversation)).
 - **A mix turn stopped with "ERROR: next_idea: Field required"** (live test 21.11.2026, fixed): the model called `submit_code` without `next_idea` three times in a row. Each error did go back to the model, but the error text did not say what to send, and the mix hint did not mention `next_idea`, so the turn used up its three attempts. Now every invalid call of a graph tool (`submit_code`, `submit_plan`, `reply_only`) gets the error plus the full list of required arguments as its tool result and counts as one attempt. `reply_only` is validated too (before, an empty message was shown as an empty reply). The mix hint asks for code, explanation (with rule ids) and next_idea ([Step 49](docs/decisions.md#step-49-invalid-tool-arguments-are-retried-with-guidance)).
 - **Mix turns lost their fixes and explained nothing** (live test 21.11.2026, fixed): a mix proposal changed only the bass amp (no rule asked for it), the R1 fix for the percussion was lost because the whole line was restored, and the explanation was only the restore note. Now only players with an issue may change, values are merged per parameter into the original line, a proposal that fixes nothing gets one hint and then the suggested values, and the explanation lists each change with rule id and what is still open ([Step 50](docs/decisions.md#step-50-mix-turns-merge-per-parameter-and-explain-in-code)).
-- **Next idea stopped the agent** (live test, fixed): the Next idea *"Add a soft synth pad …"* ended with "The agent stopped" because the policy hint and the duplicate check used up all retries; fixed in Steps 52-53 by restoring unrequested changes immediately and explaining the requested change from the code diff ([Step 52](docs/decisions.md#step-52-restore-unrequested-players-at-once-when-the-request-is-met), [Step 53](docs/decisions.md#step-53-explanation-from-the-diff-after-a-restore)).
+- **Next idea stopped the agent** (live test, fixed): the Next idea *"Add a soft synth pad …"* ended with "The agent stopped" because the policy hint and the duplicate check used up all retries; fixed in Steps 52-53 by restoring unrequested changes immediately and explaining the requested change from the code diff (since Step 54 as the code part of the player notes) ([Step 52](docs/decisions.md#step-52-restore-unrequested-players-at-once-when-the-request-is-met), [Step 53](docs/decisions.md#step-53-explanation-from-the-diff-after-a-restore)).
 - **German prompts with English music words were answered in English** (live test, fixed): *"mach einen deep techno loop mit warmem rollendem Bass"* is too close to call for lingua (German 0.46, Dutch 0.31, English 0.14), so the reply fell back to English. For the first request the text is now detected again without the English music words; a confident non-English result wins. A plain confidence threshold would have turned *"make the hats louder"* (Dutch 0.50) into Dutch ([Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
 - **Deterministic texts belong in UI elements, not in the agent's text** (live test, fixed): the restore note *"Kept unchanged as you asked only about …"* was appended to the LLM's explanation, so it read like the agent talking and was mixed up with the explanation filtering. It is now a field (`restored_players`) shown as a small line *🔒 Unchanged (not requested): …* in the card, the history and the CLI ([Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
 - **A kick with four hits per beat passed as four-on-the-floor** (live test, fixed): `k1 >> play("V", dur=1/4)` passed the guard and the note said *"steady four-on-the-floor"*. The guard only checked that every beat has a kick, never the kicks in between. Now validate computes the kick onsets over one bar and repairs anything that is not exactly 0, 1, 2, 3 ([Step 59](docs/decisions.md#step-59-kick-rhythm-check-and-no-dead-end-on-duplicates)).
@@ -690,7 +708,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **A recording failed silently** (the record command never reached sclang); the start is now confirmed and every failure is shown and logged ([Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).
 - **Per-player notes:** the *why* of a note partly comes from the LLM's general knowledge, not only from the retrieved snippets and the style info (the prompt asks it not to invent facts, but this is not checked); the code part is exact. The [evaluation report](docs/evaluation_report.md) was measured before this format (Step 54), so its explanation scores refer to the free-text explanation.
-- **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69, [evaluation report](docs/evaluation_report.md)).
+- **Explanation ≠ code:** in the evaluation (before Steps 53-59) the free-text explanation sometimes described changes the code does not make (judge score 0.56-0.69, [evaluation report](docs/evaluation_report.md)). Now the code facts come from the diff and the explanation is cut to one or two sentences, but the remaining LLM sentence and the *why* are not checked against the code.
 - **By ear, the models are equal** (mean 3.84 of 5), and prompt adherence by ear ranks them the other way round than the LLM judge; industrial sound selection scored 2/5 for both ([listening test](docs/listening_test.md#result)).
 
 ### Limitations
@@ -706,7 +724,9 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **Direction guard is narrow:** only English and German direction words (no "softer", which is ambiguous), only `amp` and `lpf`, only simple value forms (a number, a list of numbers, `linvar` / `sinvar([a, b], …)`); other forms (`var`, patterns, expressions) and values that were not set before are skipped. It needs a named instrument ("make it darker" has no guard), and the fix is a fixed factor, not a musical judgement.
 - **Multi-part requests are done only in part:** *"a pad AND a third melody"* gave only one of the two. The policy allows both layers but does not check that each requested part is there. Improvement: split the comment into requested layers and let validate send one hint per missing layer (like the plan-layer check in arrangement mode).
 - **Inconsistent scales across players:** one loop had the pad in `Scale.minor`, the bass in `Scale.minorPentatonic` and the pluck in `Scale.majorPentatonic`, which can clash. Improvement: one `Scale.default` per loop (set by the first proposal, kept like the kick), plus a validate check that player `scale=` values fit it.
-- **Duplicate check vs. modification policy:** in the same live test, follow-up turns failed because, after the fix hint, the model's next loop (or the loop after the restore) was identical to a recent proposal, and the duplicate check counted that as a failed attempt. Improvement: skip the duplicate check for a code that only differs from the base by the requested layers, or compare against proposals of other turns only.
+- **Duplicate check vs. modification policy:** in a live test, follow-up turns failed because the model's next loop (or the loop after the restore) was identical to a recent proposal. Steps 52 and 59 soften it: unrequested changes are restored without a hint round, and a turn that only produces repeats keeps the current loop with an info instead of an error. Repeats still use up the attempts of the turn. Improvement: compare against proposals of other turns only.
+- **Kick rhythm check:** only kick-only patterns with plain-number `dur` are checked; brackets (`[...]`, `(...)`, `<...>`, `{...}`) and mixed drum lines are skipped, and the repair is always a plain one-hit kick on every beat (a ghost kick from a library snippet is removed too). The guard itself still accepts extra kicks, so older loops keep playing.
+- **Add requests:** whether an existing instrument is context or a wish to change it is read from word lists (add words, change words like *make / quieter*, parts split at *and / und / , / ;*); a wish without such a word (*"add a bass, the hats should swing"*) still protects the hats.
 - **Unsupported genre check is a keyword list:** first request of a loop session only, message always in English; a genre not on the list still gets a techno loop, and "polka-step techno" counts as techno.
 - **Small evaluation:** 13 cases, 2 repeats, one judge from the same family as one model; the listening test has one listener (the author) and is only partly blind.
 - **Local login only:** no password reset, no login rate limit, accounts on one machine.
