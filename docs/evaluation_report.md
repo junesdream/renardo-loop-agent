@@ -23,6 +23,34 @@ Generated 2026-11-19 12:11 UTC by `uv run python -m renardo_loop_agent.evaluatio
 | `openai/gpt-4.1-mini` | 26 | 100 % | 100 % | 0.00 | 100 % | 100 % | 87 % | 0.56 | 0.52 | 0.56 | 0.99 | 206,680 / 10,518 | $0.0995 | 7.4 s / 10.0 s |
 | `anthropic/claude-sonnet-5.5` | 26 | 100 % | 100 % | 0.00 | 100 % | 100 % | 91 % | 0.50 | 0.61 | 0.69 | 1.00 | 470,496 / 42,333 | $1.3643 | 13.7 s / 22.9 s |
 
+### Charts
+
+Visual summary of the table above (added 2026-11-23; same numbers, nothing re-measured). "Quality" is the combined score from the Recommendation section.
+
+```mermaid
+xychart-beta horizontal
+    title "Quality and judge scores (0-1, higher is better)"
+    x-axis ["Quality - GPT-4.1 mini", "Quality - Claude Sonnet 5.5", "Adherence - GPT-4.1 mini", "Adherence - Claude Sonnet 5.5", "Explanation - GPT-4.1 mini", "Explanation - Claude Sonnet 5.5"]
+    y-axis "Score" 0 --> 1
+    bar [0.84, 0.88, 0.52, 0.61, 0.56, 0.69]
+```
+
+```mermaid
+xychart-beta horizontal
+    title "Cost per run (USD, lower is better)"
+    x-axis ["GPT-4.1 mini", "Claude Sonnet 5.5"]
+    y-axis "USD" 0 --> 0.06
+    bar [0.0038, 0.0525]
+```
+
+```mermaid
+xychart-beta horizontal
+    title "Mean latency per run (seconds, lower is better)"
+    x-axis ["GPT-4.1 mini", "Claude Sonnet 5.5"]
+    y-axis "Seconds" 0 --> 15
+    bar [7.4, 13.7]
+```
+
 ## Results per case
 
 | Model | Case | Kind | Proposals | Guard | Retries | Instruments | Similarity | Adherence | Explanation | Language |
