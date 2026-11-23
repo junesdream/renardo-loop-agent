@@ -437,6 +437,41 @@ def test_code_card_and_history_show_one_bullet_per_player(fake: FakeAgent) -> No
     assert proposal == f"A hard raw kick.\n\n{NOTE_BULLETS}\n\n*Next idea: {IDEA}*"  # Same bullets in the history
 
 
+def test_restored_players_are_a_small_line_on_the_card_and_in_the_history(fake: FakeAgent) -> None:
+    """Step 55: the restore note is a caption, not part of the agent's explanation."""
+    at = start_app()
+    restored = [{"player": "h1", "instrument": "hihat"}]
+    fake.queue({**CONFIRM, "restored_players": restored}, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    send(at, "Make a raw techno kick")
+    line = "🔒 Unchanged (not requested): h1 (hihat)"
+    assert [c.value for c in at.caption].count(line) == 1
+    assert not any("Unchanged" in m.value for m in at.markdown)
+
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+    assert not at.exception
+    proposal = at.chat_message[1]
+    assert proposal.markdown[0].value == f"A hard raw kick.\n\n*Next idea: {IDEA}*"
+    assert proposal.caption[0].value == line  # Same line in the history
+
+
+def test_restored_session_history_shows_the_note_line(fake: FakeAgent) -> None:
+    fake.sessions = [T1]
+    note = "🔒 Unchanged (not requested): c1 (percussion)"
+    fake.restored["t1"] = RestoredSession(
+        messages=[
+            {"role": "user", "text": "Add a pad"},
+            {"role": "assistant", "text": "A soft pad.", "code": CODE, "note": note},
+        ],
+        payload=FEEDBACK,
+        status="awaiting_feedback",
+    )
+    at = start_app()
+    session_buttons(at)["t1"].click().run()
+    assert not at.exception
+    assert at.chat_message[1].caption[0].value == note
+
+
 def test_code_card_without_player_notes_shows_no_bullets(fake: FakeAgent) -> None:
     """Payloads of checkpoints from before Step 54 have no player_notes."""
     at = at_code_card(fake)

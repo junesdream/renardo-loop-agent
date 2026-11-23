@@ -11,7 +11,8 @@ turns them into the notes the user sees, deterministically and without a retry:
 - a changed player without an LLM note shows only its code part.
 
 The formatters are shared by the code card, the chat history (also after a restore from a
-checkpoint) and the CLI, so all show the same text.
+checkpoint) and the CLI, so all show the same text. Step 55 adds the line for the players the
+modification policy restored (restored_line), which used to be a sentence in the explanation.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from typing import Any
 from renardo_loop_agent.agent import modification
 from renardo_loop_agent.agent.graph_tools import PlayerNote
 from renardo_loop_agent.music.arrangement import PREFIX_LAYER
+
+RESTORED_LINE_PREFIX = "🔒 Unchanged (not requested): "
 
 # Keys of one built note (state["player_notes"], the confirm payload, the stored submit args)
 NOTE_KEYS = ("player", "instrument", "synth", "why", "code")
@@ -92,6 +95,19 @@ def notes_text(notes: Any) -> str:
         if note.get("code"):
             lines.append(f"    Code: {note['code']}")
     return "\n".join(lines)
+
+
+def restored_line(restored: Any) -> str:
+    """'🔒 Unchanged (not requested): h1 (hihat), k1 (kick)'; '' without restored players (also
+    for older checkpoints, whose explanation still has the "Kept unchanged ..." sentence)."""
+    if not isinstance(restored, list):
+        return ""
+    labels = [
+        f"{r['player']} ({r['instrument']})" if r.get("instrument") else str(r["player"])
+        for r in restored
+        if isinstance(r, dict) and r.get("player")
+    ]
+    return RESTORED_LINE_PREFIX + ", ".join(labels) if labels else ""
 
 
 def proposal_markdown(explanation: str, notes: Any) -> str:

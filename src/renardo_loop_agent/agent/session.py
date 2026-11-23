@@ -629,9 +629,11 @@ def history_from_messages(
             for call in message.tool_calls:
                 if call["name"] == SUBMIT_TOOL_NAME and call["id"] in passed:
                     proposals.append(len(history))
-                    history.append(
-                        {"role": "assistant", "text": _proposal_text(call["args"]), "code": str(call["args"].get("code", ""))}
-                    )
+                    entry = {"role": "assistant", "text": _proposal_text(call["args"]), "code": str(call["args"].get("code", ""))}
+                    note = player_notes.restored_line(call["args"].get("restored_players"))
+                    if note:  # Step 55: the "unchanged" line, shown small below the text
+                        entry["note"] = note
+                    history.append(entry)
                 elif call["name"] == REPLY_TOOL_NAME:
                     history.append({"role": "assistant", "text": str(call["args"].get("message", "")).strip()})
     if pending_confirm and proposals:

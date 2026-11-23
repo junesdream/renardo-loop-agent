@@ -1006,3 +1006,33 @@ Fix (`modification.explanation_after_restore`, used in `validate` for every rest
 
 **Learned:** A schema field beats a prompt rule when the output has a structure the app relies on. And code facts belong to code: the LLM writes why, the diff writes what.
 
+
+## Step 55: Language of mixed prompts, restore note as UI line, detailed level with player notes
+
+**What:** Three fixes after the live test of Step 54.
+
+A) **Language of mixed prompts.** *"mach einen deep techno loop mit warmem rollendem Bass"* got a fully English answer. Analysis with lingua (confidence values; relative distance as `(top - second) / top`, for orientation only, lingua's own `minimum_relative_distance` of 0.25 works on log probabilities):
+
+| Text | Top 3 | detect_language |
+|---|---|---|
+| mach einen deep techno loop mit warmem rollendem Bass | German 0.458, Dutch 0.305, English 0.137 (0.33) | no result → `en` |
+| Mach einen Kick | German 0.768, Dutch 0.124, English 0.047 (0.84) | `de` |
+| make a raw techno kick | English 0.475, German 0.158, Dutch 0.155 (0.67) | `en` |
+| add a bass | Italian 0.306, English 0.278, Dutch 0.165 (0.09) | no result → `en` |
+| make the hats louder (existing test) | Dutch 0.502, English 0.278, German 0.117 (0.45) | no result → `en` |
+
+The planned rule ("gap under the threshold, top language not English, confidence above a minimum → take it") has no working threshold: the live sentence has German 0.458, but *"make the hats louder"* has Dutch 0.502. Fix for the **first request only** (`language.detect_request_language`, used by `initial_state` and `initial_arrange_state`; comments are unchanged): if lingua has no result, the text is detected again without the English music words (`MUSIC_TERMS_RE`: styles, layers, loop, groove, …). A non-English result on at least 3 remaining words with a confidence of at least 0.5 wins: the live sentence becomes *"mach einen mit warmem rollendem"*, German 0.663. English prompts stay English or unclear (then English): *"make the hats louder"* → *"make the louder"*, no result; *"add a bass"* → 2 words, kept. *"arpeggio"* stays below 3 words. All existing language tests are unchanged.
+
+B) **Restore note as a UI line.** The sentence *"Kept unchanged as you asked only about …"* is no longer appended to the explanation. `validate` stores the restored players with their instrument (`restored_players`: `[{"player": "h1", "instrument": "hihat"}]`) in the state, the confirm payload and the stored `submit_code` call. The card shows it as a caption *🔒 Unchanged (not requested): h1 (hihat)*, the restored history as the message's `note` (same caption), the CLI as its own line. Old checkpoints keep the sentence in their text and are shown as they were. Mix / parameter turns keep their own notes (Step 48/50).
+
+C) **Detailed level with player notes.** On both levels the explanation is a summary without player-by-player text (short: one sentence; detailed: one or two). The details go into `player_notes.why`: at most 30 words on short, 50 on detailed (`prompts.WHY_MAX_WORDS_BY_LEVEL`). `validate` passes the level's limit as pydantic validation context, so a longer why is cut at the right length (still no retry).
+
+**Why:** A) The reply language is part of the user experience: a German user should not get English because of the genre words. B) A deterministic message the app adds is not the agent speaking; as text it was mixed with the LLM's sentences and with the sentence filter of the restore. C) With Step 54 the per-player text has its own place; the detailed level asked for it in the explanation, which duplicated the notes.
+
+**Alternative:**
+- A) **A plain confidence threshold on the full text** (the first plan): rejected, no threshold separates the live sentence (German 0.458) from *"make the hats louder"* (Dutch 0.502). **Lowering `MIN_RELATIVE_DISTANCE`**: rejected, the measurement behind it (comment in `language.py`) showed that 0.1 reads *"make the hats louder"* as Dutch.
+- B) **Keep the sentence, only style it differently in the UI**: rejected, the UI would have to parse the agent's text, and the CLI and the history would still have it in the text.
+- C) **A separate "explain the loop" answer for the detailed level**: rejected for now, it would cost an extra LLM call per turn.
+
+**Learned:** Mixed-language prompts need the domain vocabulary taken out before a language detector can judge them; measuring the real sentences first showed that the obvious threshold could not work. And texts the app writes deterministically belong in UI elements with their own fields, not in the agent's text.
+

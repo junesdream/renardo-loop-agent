@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 
 from lingua import Language, LanguageDetector, LanguageDetectorBuilder
@@ -19,6 +20,23 @@ COMMENT_MIN_WORDS = 6
 # Measured on short music prompts: 0.1 misreads "make the hats louder" as Dutch,
 # 0.4 loses "mach die Hi-Hats leiser"; 0.25 gets all of them right or keeps the previous language
 MIN_RELATIVE_DISTANCE = 0.25
+
+# Step 55, first request only: German prompts full of English music words ("mach einen deep techno
+# loop mit warmem rollendem Bass") are too close to call for lingua (German 0.46, Dutch 0.31,
+# English 0.14 -> no result -> English). When lingua has no result, the text is detected again
+# without these words; a non-English result with at least MIN_MIXED_CONFIDENCE on at least
+# MIN_WORDS remaining words wins. A plain confidence threshold on the full text does not work:
+# "make the hats louder" is Dutch 0.50 there, the live sentence only German 0.46.
+MUSIC_TERMS_RE = re.compile(
+    r"\b(techno|house|acid|deep|dub|minimal|hypnotic|industrial|detroit|ambient|dark|raw|rolling|"
+    r"loops?|tracks?|grooves?|beats?|bpm|offbeat|kicks?|bass|basslines?|sub|hi-?hats?|hats?|hh|"
+    r"snares?|claps?|rims?|percussion|perc|drums?|synths?|pads?|leads?|stabs?|arps?|arpeggios?|"
+    r"melody|chords?|fx|riser|sweep)\b",
+    re.IGNORECASE,
+)
+# Measured: the German live sentence and similar mixed prompts reach 0.65-0.70 without the music
+# words; English prompts stay English or unclear (then English is kept)
+MIN_MIXED_CONFIDENCE = 0.5
 
 # Supported languages: lingua enum -> ISO 639-1 code -> English name
 SUPPORTED: dict[Language, tuple[str, str]] = {
@@ -73,6 +91,34 @@ def detect_language(text: str, previous: str = DEFAULT_LANGUAGE, min_words: int 
         return previous
     code = SUPPORTED[language][0]
     logger.debug("Detected language %s for %r", code, text[:80])
+    return code
+
+
+def without_music_terms(text: str) -> str:
+    """`text` without the English music words of MUSIC_TERMS_RE, spaces collapsed."""
+    return " ".join(MUSIC_TERMS_RE.sub(" ", text).split())
+
+
+def detect_request_language(text: str, previous: str = DEFAULT_LANGUAGE) -> str:
+    """The language of the first request of a session (Step 55): detect_language, and if lingua
+    cannot decide, a second detection without the English music words. That one counts only
+    if it is not English, keeps at least MIN_WORDS words and has a confidence of at least
+    MIN_MIXED_CONFIDENCE; otherwise `previous` as before."""
+    if not text.strip() or len(text.split()) < MIN_WORDS:
+        return detect_language(text, previous=previous)
+    detector = _get_detector()
+    if detector.detect_language_of(text) is not None:
+        return detect_language(text, previous=previous)
+    rest = without_music_terms(text)
+    if len(rest.split()) < MIN_WORDS:
+        return previous
+    language = detector.detect_language_of(rest)
+    if language is None or language == Language.ENGLISH or language not in SUPPORTED:
+        return previous
+    if detector.compute_language_confidence(rest, language) < MIN_MIXED_CONFIDENCE:
+        return previous
+    code = SUPPORTED[language][0]
+    logger.debug("Detected language %s for the mixed request %r", code, text[:80])
     return code
 
 

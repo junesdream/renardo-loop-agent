@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import pytest
 
+from renardo_loop_agent.agent.graph import initial_state
 from renardo_loop_agent.agent.language import (
     COMMENT_MIN_WORDS,
     LANGUAGE_NAMES,
     detect_language,
+    detect_request_language,
     language_instruction,
     language_name,
+    without_music_terms,
 )
 
 # ---------------------------------------------------------------- measured regression prompts
@@ -147,3 +150,41 @@ def test_short_korean_comment_still_switches(text: str) -> None:
 def test_first_request_keeps_the_three_word_minimum() -> None:
     assert COMMENT_MIN_WORDS == 6
     assert detect_language("Mach einen Kick", previous="en") == "de"
+
+
+# ---------------------------------------------------------------- Step 55: mixed German / English first requests
+
+# Live test: German sentence with English music words -> lingua could not decide -> English reply
+MIXED_GERMAN = [
+    "mach einen deep techno loop mit warmem rollendem Bass",  # The live sentence
+    "bau mir einen hypnotic techno loop mit acid bassline",
+    "ich will einen dark minimal groove mit offbeat hats",
+    "gib mir einen rolling acid loop mit deep bass",
+]
+
+
+@pytest.mark.parametrize("text", MIXED_GERMAN)
+def test_mixed_german_first_request_is_german(text: str) -> None:
+    assert detect_language(text, previous="en") == "en"  # Unchanged: lingua alone cannot decide
+    assert detect_request_language(text) == "de"
+    assert initial_state(text)["reply_language"] == "de"
+
+
+@pytest.mark.parametrize("text", [*ENGLISH_DETECTED, *ENGLISH_UNCLEAR, "Add a deep rolling bassline to the loop"])
+def test_english_first_requests_stay_english(text: str) -> None:
+    """'make the hats louder' is Dutch 0.50 for lingua: a plain confidence threshold would flip it."""
+    assert detect_request_language(text) == "en"
+
+
+@pytest.mark.parametrize("text", GERMAN)
+def test_german_first_requests_stay_german(text: str) -> None:
+    assert detect_request_language(text) == "de"
+
+
+@pytest.mark.parametrize("text", ["arpeggio", *SHORT])
+def test_short_first_requests_keep_the_previous_language(text: str) -> None:
+    assert detect_request_language(text, previous="ko") == "ko"  # 'arpeggio' does not become Italian
+
+
+def test_music_terms_are_removed_for_the_second_detection() -> None:
+    assert without_music_terms("mach einen deep techno loop mit warmem rollendem Bass") == "mach einen mit warmem rollendem"

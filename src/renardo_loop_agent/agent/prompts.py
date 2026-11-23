@@ -35,11 +35,22 @@ TONE_RULES: dict[str, str] = {
 ExplanationLevel = Literal["short", "detailed"]
 EXPLANATION_LEVELS: tuple[str, ...] = get_args(ExplanationLevel)
 
+# Step 55: the length of player_notes.why per explanation level; validate cuts a longer why
+WHY_MAX_WORDS_BY_LEVEL: dict[str, int] = {"short": 30, "detailed": 50}
+
+# Step 55: on both levels the explanation is a summary without player-by-player text; the
+# level sets how much each player_notes.why says
 EXPLANATION_RULES: dict[str, str] = {
-    "short": "Keep the explanation to one short sentence; the details go into player_notes.",
+    "short": (
+        "Keep the explanation to one short sentence. Each player_notes.why has at most "
+        f"{WHY_MAX_WORDS_BY_LEVEL['short']} words."
+    ),
     "detailed": (
-        "Explain each player line for someone learning live coding: which sound it plays, why it "
-        "fits the style, and which parameters shape it (for example dur, lpf, amp)."
+        "Keep the explanation to a summary of one or two sentences; do not describe the players "
+        "one by one there. Put the details into player_notes: each why has at most "
+        f"{WHY_MAX_WORDS_BY_LEVEL['detailed']} words and explains, for someone learning live coding, "
+        "which sound the player plays, its role, why it fits the style, and which parameters shape "
+        "it (for example dur, lpf, amp)."
     ),
 }
 
@@ -118,8 +129,9 @@ MODIFICATION_POLICY = (
 # free text; the code facts (synth, arguments, old -> new) are added in code by validate
 PLAYER_NOTES_RULE = (
     "Add player_notes: one note for every player you added or changed (in the first proposal of "
-    "a loop: every player), with player (e.g. a1), instrument (e.g. pad) and why (at most 30 "
-    "words: its role in the track, its sound character and why it fits the style). Base why on "
+    "a loop: every player), with player (e.g. a1), instrument (e.g. pad) and why (its role in the "
+    "track, its sound character and why it fits the style; the explanation level below sets its "
+    "length). Base why on "
     "the search_sounds hits (description, mood) and the style info; never invent facts. Leave "
     "out players you kept unchanged and do not list parameter values: the app adds them from "
     "the code."
@@ -194,7 +206,7 @@ Never invent functions, synths or attributes.
 - The code guard rejects: imports, while loops, def and class, global/nonlocal, names or \
 attributes starting with "_", and any file, network or system access (open, eval, exec, os, sys, \
 subprocess, ...). Write plain player lines like k1 >> play("x...", dur=1/4) instead.
-- The explanation is one short sentence about the change.
+- The explanation is a short summary of the change, without player-by-player text.
 - {PLAYER_NOTES_RULE}
 - Code comments in generated Renardo code stay English.
 
@@ -265,7 +277,8 @@ def build_system_prompt(
         f"{tone_section(tone)}"
         f"{_agent_rules(style_info)}\n"
         f"## Explanation level\n{EXPLANATION_RULES[explanation]} "
-        "This sets the length of submit_code.explanation and replaces the length given above; "
+        "This sets the length of submit_code.explanation and of player_notes.why and replaces the "
+        "length given above; "
         "reply_only messages stay brief.\n"
     )
 

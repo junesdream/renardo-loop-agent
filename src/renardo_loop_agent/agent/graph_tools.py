@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from renardo_loop_agent.agent import prompts
 from renardo_loop_agent.agent.state import (
@@ -27,14 +27,17 @@ EXPLANATION_FIELD_TEXT = (
 NEXT_IDEA_FIELD_TEXT = "One concrete idea for the next variation of this loop, in one sentence."
 
 # Step 54: one note per new or changed player
-WHY_MAX_WORDS = 30
+# Short level; validate passes the level's limit as validation context (Step 55: 50 for detailed)
+WHY_MAX_WORDS = prompts.WHY_MAX_WORDS_BY_LEVEL["short"]
+WHY_MAX_WORDS_CONTEXT = "why_max_words"
 PLAYER_NOTES_FIELD_TEXT = (
     "One note for every player you added or changed in this proposal (in the first proposal of a "
     "loop: every player); leave out players you kept unchanged."
 )
 WHY_FIELD_TEXT = (
-    f"At most {WHY_MAX_WORDS} words: the player's role in the track, its sound character and why it "
-    "fits the style. Base it on the search_sounds hits (description, mood) and the style info; "
+    "The player's role in the track, its sound character and why it fits the style; at most "
+    + " / ".join(f"{n} words ({level} explanation level)" for level, n in prompts.WHY_MAX_WORDS_BY_LEVEL.items())
+    + ". Base it on the search_sounds hits (description, mood) and the style info; "
     "do not invent facts. Do not repeat parameter values, the app adds them from the code."
 )
 _PLAYER_PREFIX_RE = re.compile(r"\s*([a-z][a-z0-9])(?![a-z0-9])")
@@ -63,13 +66,15 @@ class PlayerNote(BaseModel):
 
     @field_validator("why")
     @classmethod
-    def _why(cls, value: str) -> str:
-        """Not empty; longer than WHY_MAX_WORDS words is cut (no retry for a long note)."""
+    def _why(cls, value: str, info: ValidationInfo) -> str:
+        """Not empty; longer than the level's limit (validation context WHY_MAX_WORDS_CONTEXT,
+        default WHY_MAX_WORDS) is cut (no retry for a long note)."""
         words = value.split()
         if not words:
             raise ValueError("why must not be empty")
-        if len(words) > WHY_MAX_WORDS:
-            return " ".join(words[:WHY_MAX_WORDS]).rstrip(",;:") + " …"
+        limit = int((info.context or {}).get(WHY_MAX_WORDS_CONTEXT, WHY_MAX_WORDS))
+        if len(words) > limit:
+            return " ".join(words[:limit]).rstrip(",;:") + " …"
         return " ".join(words)
 
 

@@ -13,7 +13,7 @@ from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
 
 from renardo_loop_agent.agent import modification, variation
-from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, detect_language
+from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, detect_request_language
 from renardo_loop_agent.rag.sound_library import Style
 
 MAX_ATTEMPTS = 3
@@ -143,6 +143,10 @@ class AgentState(TypedDict):
     # Step 54: the per-player notes of the accepted proposal (player_notes.build_player_notes:
     # player, instrument, synth, why, code); default [] (arrangement mode, older checkpoints)
     player_notes: NotRequired[list[dict[str, str]]]
+    # Step 55: the players the modification policy restored, with instrument ({"player": "h1",
+    # "instrument": "hihat"}), shown as the line "🔒 Unchanged (not requested): ..." instead of a
+    # sentence in the explanation; default [] (also for mix turns and older checkpoints)
+    restored_players: NotRequired[list[dict[str, str]]]
 
 
 class ArrangeRequest(BaseModel):
@@ -168,7 +172,7 @@ def initial_state(user_message: str, code: str = "", play_enabled: bool = True) 
         "play_enabled": play_enabled,
         "status": "running",
         "reply": None,
-        "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
+        "reply_language": detect_request_language(user_message, previous=DEFAULT_LANGUAGE),
         # The first proposal varies the kick too; it is fixed after the first Keep
         "variations": variation.pick_variations(opening=True),
         "kick_fixed": False,
@@ -207,7 +211,7 @@ def initial_arrange_state(
         "play_enabled": play_enabled,
         "status": "running",
         "reply": None,
-        "reply_language": detect_language(user_message, previous=DEFAULT_LANGUAGE),
+        "reply_language": detect_request_language(user_message, previous=DEFAULT_LANGUAGE),
         "variations": [],
         "arrange_request": request.model_dump(),
         "plan": None,

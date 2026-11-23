@@ -130,7 +130,9 @@ def test_extra_change_is_restored_immediately() -> None:
     assert payload["code"] == f'{KICK}\n{HATS}\n{DARK_BASS}'
     assert graph.get_state(config).values["players_restored"] == ["k1"]
     assert len(model.received) == 2  # Base proposal + one call for the feedback turn: no hint turn
-    assert "Kept unchanged as you asked only about bass: k1 (kick)." in payload["explanation"]
+    # Step 55: the restore is its own payload field (UI line), no longer a sentence in the text
+    assert payload["restored_players"] == [{"player": "k1", "instrument": "kick"}]
+    assert "Kept unchanged" not in payload["explanation"]
 
 
 def test_full_new_loop_is_not_restricted() -> None:
@@ -245,7 +247,9 @@ def test_graph_feedback_with_typos_restores_pad_and_kick() -> None:
     assert payload["code"] == f"{PAD}\n{KICK}\n{HATS}\n{PLUCK}\n{SECOND_PLUCK}"  # Removed pad back at the top
     assert check_code(payload["code"]).ok
     assert graph.get_state(config).values["players_restored"] == ["a1", "k1"]
-    assert "Kept unchanged as you asked only about synth: a1 (pad), k1 (kick)." in payload["explanation"]
+    # Step 55: field instead of the "Kept unchanged ..." sentence
+    assert payload["restored_players"] == [{"player": "a1", "instrument": "pad"}, {"player": "k1", "instrument": "kick"}]
+    assert "Kept unchanged" not in payload["explanation"]
 
 
 def test_graph_reject_comment_follows_the_same_policy() -> None:
@@ -262,7 +266,7 @@ def test_graph_reject_comment_follows_the_same_policy() -> None:
     assert values["mod_targets"] == ["synth"]
     assert values["mod_base"] == PAD_BASE
     assert values["players_restored"] == ["a1", "k1"]
-    assert "Kept unchanged" in payload["explanation"]
+    assert [r["player"] for r in payload["restored_players"]] == ["a1", "k1"]  # Step 55: field, not text
     assert len(model.received) == 2  # Proposal, restored proposal (s2 added: restored at once, Step 52)
 
 
@@ -281,7 +285,9 @@ def test_graph_unrequested_removal_is_restored_without_targets() -> None:
     payload = proposal(result)
     assert PAD in payload["code"] and "lpf=800" in payload["code"]
     assert graph.get_state(config).values["players_restored"] == ["a1"]
-    assert "Kept unchanged as you did not ask to change or remove them: a1 (pad)." in payload["explanation"]
+    # Step 55: also without targets the restore is the field, not a sentence
+    assert payload["restored_players"] == [{"player": "a1", "instrument": "pad"}]
+    assert "Kept unchanged" not in payload["explanation"]
 
 
 def test_graph_explicit_remove_the_pad_is_allowed() -> None:
@@ -386,9 +392,9 @@ def test_graph_next_idea_trace_is_accepted_at_once_with_c1_restored() -> None:
     payload = proposal(result)  # Before the fix: no interrupt, status "failed"
     assert payload["code"] == PAD_ONLY  # Pad added, c1 exactly as before
     assert check_code(payload["code"]).ok
-    assert payload["explanation"] == (
-        "Added a soft pad for atmosphere and depth. Kept unchanged as you asked only about synth, pad: c1 (percussion)."
-    )
+    # Step 55: the "Kept unchanged" sentence moved into restored_players (a UI line)
+    assert payload["explanation"] == "Added a soft pad for atmosphere and depth."
+    assert payload["restored_players"] == [{"player": "c1", "instrument": "percussion"}]
     values = graph.get_state(config).values
     assert values["status"] == "awaiting_confirmation"
     assert values["players_restored"] == ["c1"]
@@ -432,6 +438,7 @@ def test_graph_missing_request_keeps_the_hint_path() -> None:
 # Step 54 moved the Step 53 diff sentence out of the explanation into the per-player notes
 # (state["player_notes"], payload["player_notes"]): the explanation after a restore is the
 # remaining LLM sentences plus the "Kept unchanged" note again, the code facts are in the notes.
+# Step 55 moved the "Kept unchanged" note into payload["restored_players"] (a UI line).
 
 
 def explained_turn(base: str, comment: str, code: str, explanation: str) -> tuple[Any, dict[str, Any], dict[str, Any]]:
@@ -467,7 +474,8 @@ def test_live_case_pad_sentence_dropped_with_c1_is_explained_from_the_diff() -> 
     )
     assert payload["code"] == PAD_ONLY
     assert graph.get_state(config).values["players_restored"] == ["c1"]
-    assert payload["explanation"] == "Kept unchanged as you asked only about synth, pad: c1 (percussion)."
+    assert payload["explanation"] == ""  # Step 55: the only sentence was dropped, the note is a field now
+    assert payload["restored_players"] == [{"player": "c1", "instrument": "percussion"}]
     assert payload["player_notes"] == [
         {"player": "a1", "instrument": "pad", "synth": "pads", "why": "", "code": "pads, notes [0, 2, 4], dur 8, amp 0.4"}
     ]
@@ -478,9 +486,7 @@ def test_pad_explained_in_its_own_sentence_gets_no_diff_sentence() -> None:
     _, _, payload = explained_turn(
         TRACE_BASE, IDEA, PAD_AND_PERC, "Added a soft pad for atmosphere and depth. Made the snare busier."
     )
-    assert payload["explanation"] == (
-        "Added a soft pad for atmosphere and depth. Kept unchanged as you asked only about synth, pad: c1 (percussion)."
-    )
+    assert payload["explanation"] == "Added a soft pad for atmosphere and depth."  # Step 55: note is a field
     assert "Added a1" not in payload["explanation"]
     assert [note["player"] for note in payload["player_notes"]] == ["a1"]  # The note, not a sentence
 
@@ -491,7 +497,8 @@ def test_changed_requested_player_is_explained_with_old_and_new_values() -> None
     graph, config, payload = explained_turn(BASE, "Make the bass darker.", BASS_AND_KICK, "Punchier kick for more drive.")
     assert payload["code"] == f"{KICK}\n{HATS}\n{DARK_BASS}"
     assert graph.get_state(config).values["players_restored"] == ["k1"]
-    assert payload["explanation"] == "Kept unchanged as you asked only about bass: k1 (kick)."
+    assert payload["explanation"] == ""  # Step 55: the kick sentence was dropped, the note is a field now
+    assert payload["restored_players"] == [{"player": "k1", "instrument": "kick"}]
     assert [(n["player"], n["code"]) for n in payload["player_notes"]] == [("b1", "lpf 1200 → 400")]
 
 

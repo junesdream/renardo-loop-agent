@@ -13,8 +13,13 @@ from typing import Any
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from pydantic import ValidationError
 
-from renardo_loop_agent.agent import modification, player_notes
-from renardo_loop_agent.agent.graph_tools import SectionCodeArgs, SubmitCodeArgs
+from renardo_loop_agent.agent import modification, player_notes, prompts
+from renardo_loop_agent.agent.graph_tools import (
+    WHY_MAX_WORDS,
+    WHY_MAX_WORDS_CONTEXT,
+    SectionCodeArgs,
+    SubmitCodeArgs,
+)
 from renardo_loop_agent.agent.nodes.arrangement import section_comments_of
 from renardo_loop_agent.agent.nodes.common import (
     NodeContext,
@@ -116,14 +121,21 @@ def merged_explanation(
 
 
 def _with_submit_args(
-    message: AIMessage, call_id: str, code: str, explanation: str, notes: list[dict[str, str]] | None = None
+    message: AIMessage,
+    call_id: str,
+    code: str,
+    explanation: str,
+    notes: list[dict[str, str]] | None = None,
+    restored: list[dict[str, str]] | None = None,
 ) -> AIMessage:
     """Copy of `message` (same id) whose submit_code call `call_id` carries `code`,
-    `explanation` and, if given, the built player notes (Step 54); other tool calls stay as
-    they are."""
+    `explanation` and, if given, the built player notes (Step 54) and the restored players
+    (Step 55); other tool calls stay as they are."""
     update: dict[str, Any] = {"code": code, "explanation": explanation}
     if notes is not None:
         update["player_notes"] = notes
+    if restored:
+        update["restored_players"] = restored
     calls = [
         {**call, "args": {**call["args"], **update}} if call["id"] == call_id else call for call in message.tool_calls
     ]
@@ -171,7 +183,9 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
         hint_now = False
         schema = SectionCodeArgs if arrange else SubmitCodeArgs
         try:
-            args = schema.model_validate(submit["args"])
+            # Step 55: the length limit of player_notes.why follows the explanation level
+            why_limit = prompts.WHY_MAX_WORDS_BY_LEVEL.get(ctx.explanation, WHY_MAX_WORDS)
+            args = schema.model_validate(submit["args"], context={WHY_MAX_WORDS_CONTEXT: why_limit})
         except ValidationError as exc:
             # Back to the LLM as the tool result, counted as an attempt (failed_or below)
             error = tool_args_error(SUBMIT_TOOL_NAME, exc, schema)
@@ -278,13 +292,14 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 explanation = merged_explanation(
                     str(merge_plan["plugin"]), label, base, args.code, args.explanation, restored_players, merge_auto  # type: ignore[index]
                 )
+            elif restored_players and param_plan:
+                note = modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
+                explanation = modification.explanation_without_players(explanation, restored_players, note)
             elif restored_players:
-                note = (
-                    modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
-                    if param_plan
-                    else None
-                )
-                explanation = modification.explanation_without_players(explanation, restored_players, targets, note=note)
+                # Step 55: the "unchanged" note is no longer text in the explanation but its own
+                # field (restored_players), shown as a small line by the UI and the CLI
+                explanation = modification.explanation_without_players(explanation, restored_players)
+            restored_info = modification.restored_entries(restored_players) if restored_players and not param_plan else []
             # Step 54: one note per new or changed player, with the code part from the diff
             # (replaces the Step 53 diff sentence in the explanation). Not in arrangement mode
             # and not on plugin parameter turns (mix): their explanation lists every change.
@@ -300,7 +315,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
                 # with the explanation and the player notes the user saw
-                messages.insert(0, _with_submit_args(message, submit["id"], args.code, explanation, notes))
+                messages.insert(0, _with_submit_args(message, submit["id"], args.code, explanation, notes, restored_info))
             accepted: dict[str, Any] = {
                 "messages": messages,
                 "code": args.code,
@@ -314,6 +329,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
             else:
                 accepted["players_restored"] = restored_players
                 accepted["player_notes"] = notes or []
+                accepted["restored_players"] = restored_info
             if opening:
                 style = opening_style(state)
                 if style is None:

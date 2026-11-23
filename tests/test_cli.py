@@ -196,6 +196,20 @@ def test_confirm_prints_one_line_per_player_note(monkeypatch: pytest.MonkeyPatch
     assert 'Hats.\n- h1 · hihat (play): Bright offbeat drive.\n    Code: play, pattern "-.-."\n' in out
 
 
+def test_confirm_prints_the_restored_players_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Step 55: own line below the explanation (and the notes), not part of the explanation."""
+    feed(monkeypatch, "c")
+    payload = {
+        "type": "confirm",
+        "code": HATS_ONLY,
+        "explanation": "Hats.",
+        "next_idea": "",
+        "restored_players": [{"player": "k1", "instrument": "kick"}],
+    }
+    assert answer_confirm(payload) == {"decision": "copy"}
+    assert "Hats.\n🔒 Unchanged (not requested): k1 (kick)\n" in capsys.readouterr().out
+
+
 def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     feed(monkeypatch, "a", "k", "k", "q")  # q: no export

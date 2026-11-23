@@ -14,10 +14,11 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from renardo_loop_agent.agent import player_notes
+from renardo_loop_agent.agent import player_notes, prompts
 from renardo_loop_agent.agent.graph import build_graph, initial_state
 from renardo_loop_agent.agent.graph_tools import (
     WHY_MAX_WORDS,
+    WHY_MAX_WORDS_CONTEXT,
     PlayerNote,
     SectionCodeArgs,
     SubmitCodeArgs,
@@ -200,3 +201,59 @@ def test_old_checkpoints_and_raw_notes_show_the_explanation_only() -> None:
     ]
     assert [m["text"] for m in history_from_messages(messages)] == ["Make a kick", "A kick.", "A section."]
     assert player_notes.notes_markdown(None) == "" and player_notes.notes_text("broken") == ""
+
+
+# ---------------------------------------------------------------- Step 55: restored players as a line, why per level
+
+
+def test_restored_players_are_a_payload_field_and_a_history_note() -> None:
+    answer = submit(f"{KICK}\n{HATS}\n{BASS}\n{BUSY_PERC}\n{PAD}", "A soft pad for depth. Made the snare busier.")
+    graph, config, payload = feedback_turn(PAD_BASE, IDEA, answer)
+    assert payload["explanation"] == "A soft pad for depth."  # No "Kept unchanged ..." sentence
+    assert payload["restored_players"] == [{"player": "c1", "instrument": "percussion"}]
+    assert graph.get_state(config).values["restored_players"] == payload["restored_players"]
+    [entry] = [m for m in history_from_messages(graph.get_state(config).values["messages"]) if m.get("note")]
+    assert entry["note"] == "🔒 Unchanged (not requested): c1 (percussion)"
+    assert "Unchanged" not in entry["text"] and "Kept unchanged" not in entry["text"]
+
+
+def test_no_restore_means_no_restored_players() -> None:
+    answer = submit(f"{KICK}\n{HATS}\n{DARK_BASS}", "Darker bass.")
+    graph, config, payload = feedback_turn(BASE, "Make the bass darker.", answer)
+    assert payload["restored_players"] == []
+    assert not any(m.get("note") for m in history_from_messages(graph.get_state(config).values["messages"]))
+
+
+def test_restored_line_format() -> None:
+    restored = [{"player": "h1", "instrument": "hihat"}, {"player": "p1", "instrument": ""}]
+    assert player_notes.restored_line(restored) == "🔒 Unchanged (not requested): h1 (hihat), p1"
+    assert player_notes.restored_line([]) == "" and player_notes.restored_line(None) == ""
+
+
+def test_old_checkpoint_with_the_restore_sentence_stays_readable() -> None:
+    """Before Step 55 the note was a sentence in the explanation and there was no field."""
+    text = "A soft pad. Kept unchanged as you asked only about synth, pad: c1 (percussion)."
+    old = ai(call("submit_code", code=f"{PAD_BASE}\n{PAD}", explanation=text, next_idea=""))
+    messages = [HumanMessage(content=IDEA), old, ToolMessage(content=SUBMIT_OK_TEXT, tool_call_id=old.tool_calls[0]["id"])]
+    assert history_from_messages(messages)[1] == {"role": "assistant", "text": text, "code": f"{PAD_BASE}\n{PAD}"}
+
+
+LONG_WHY = " ".join(f"w{i}" for i in range(60))
+
+
+@pytest.mark.parametrize(("level", "limit"), [("short", 30), ("detailed", 50)])
+def test_why_is_cut_at_the_limit_of_the_explanation_level(level: str, limit: int) -> None:
+    assert prompts.WHY_MAX_WORDS_BY_LEVEL[level] == limit
+    model = ScriptedModel(responses=[submit(BASE, "A groove.", [note("k1", "kick", LONG_WHY)])])
+    graph = build_graph(chat_model=model, memory=LongTermMemory(enabled=False), explanation=level)  # type: ignore[arg-type]
+    config = {"configurable": {"thread_id": f"notes-{next(_threads)}"}}
+    payload = payload_of(graph.invoke(initial_state("A loop with kick, hats and bass", play_enabled=False), config))
+    why = payload["player_notes"][0]["why"]
+    assert why.endswith(" …") and len(why.removesuffix(" …").split()) == limit
+
+
+def test_why_limit_from_the_validation_context() -> None:
+    args = {"code": KICK, "explanation": "x", "next_idea": "y", "player_notes": [note("k1", "kick", LONG_WHY)]}
+    detailed = SubmitCodeArgs.model_validate(args, context={WHY_MAX_WORDS_CONTEXT: 50}).player_notes[0].why
+    assert len(detailed.removesuffix(" …").split()) == 50
+    assert len(SubmitCodeArgs.model_validate(args).player_notes[0].why.removesuffix(" …").split()) == WHY_MAX_WORDS

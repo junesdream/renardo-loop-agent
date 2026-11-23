@@ -14,6 +14,7 @@ from renardo_loop_agent.agent.prompts import (
     SECURITY_RULE,
     SYSTEM_PROMPT,
     VARIATION_RULE,
+    WHY_MAX_WORDS_BY_LEVEL,
     build_planner_prompt,
     build_system_prompt,
 )
@@ -135,3 +136,27 @@ def test_player_names_come_from_the_arrangement_convention() -> None:
 def test_fx_rule_forbids_loop() -> None:
     assert "Build fx layers with play() and sample characters" in SYSTEM_PROMPT
     assert "never use loop()" in SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------- Step 55: explanation level with player notes
+
+
+def test_short_level_keeps_one_sentence_and_30_word_notes() -> None:
+    rule = EXPLANATION_RULES["short"]
+    assert "one short sentence" in rule
+    assert f"at most {WHY_MAX_WORDS_BY_LEVEL['short']} words" in rule and WHY_MAX_WORDS_BY_LEVEL["short"] == 30
+
+
+def test_detailed_level_puts_the_details_into_player_notes() -> None:
+    rule = EXPLANATION_RULES["detailed"]
+    assert "summary of one or two sentences" in rule
+    assert "do not describe the players one by one" in rule
+    assert f"at most {WHY_MAX_WORDS_BY_LEVEL['detailed']} words" in rule and WHY_MAX_WORDS_BY_LEVEL["detailed"] == 50
+    assert "Explain each player line" not in build_system_prompt("detailed")  # The old per-line rule is gone
+
+
+@pytest.mark.parametrize("level", ["short", "detailed"])
+def test_both_levels_name_player_notes_why(level: str) -> None:
+    prompt = build_system_prompt(level)  # type: ignore[arg-type]
+    assert "player_notes.why" in prompt
+    assert "without player-by-player text" in prompt

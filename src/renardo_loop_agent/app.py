@@ -99,9 +99,12 @@ def user() -> str:
     return user_id
 
 
-def add_message(role: str, text: str, code: str | None = None) -> None:
-    """Append to the chat history; `code` is rendered with st.code below the text."""
+def add_message(role: str, text: str, code: str | None = None, note: str = "") -> None:
+    """Append to the chat history; `note` is a small line below the text (the restored players,
+    Step 55), `code` is rendered with st.code below that."""
     message: dict[str, Any] = {"role": role, "text": text}
+    if note:
+        message["note"] = note
     if code:
         message["code"] = code
     if st.session_state.turn_start is None:  # First message of the next turn (rolled back if refused)
@@ -388,7 +391,12 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
     proposal = player_notes.proposal_markdown(str(payload.get("explanation") or ""), payload.get("player_notes"))
     if payload.get("next_idea"):
         proposal += f"\n\n*Next idea: {payload['next_idea']}*"
-    add_message("assistant", proposal.strip(), code=payload.get("code", ""))
+    add_message(
+        "assistant",
+        proposal.strip(),
+        code=payload.get("code", ""),
+        note=player_notes.restored_line(payload.get("restored_players")),
+    )
     if decision == "keep":  # Kept loops get stars (stored with the loop in the long-term memory)
         st.session_state.messages[-1].update(rate_code=payload.get("code", ""), rate_id=st.session_state.card_id)
     label = DECISION_LABELS[decision] + (f": {comment.strip()}" if comment.strip() else "")
@@ -498,6 +506,9 @@ def code_card(payload: dict[str, Any]) -> None:
         bullets = player_notes.notes_markdown(payload.get("player_notes"))
         if bullets:  # Step 54: one bullet per new or changed player
             st.markdown(bullets)
+        restored = player_notes.restored_line(payload.get("restored_players"))
+        if restored:  # Step 55: a small line, not part of the agent's text
+            st.caption(restored)
         if payload.get("next_idea"):
             st.info(f"Next idea: {payload['next_idea']}")
         st.code(payload.get("code", ""), language="python", wrap_lines=True)
@@ -608,6 +619,8 @@ def main() -> None:
         with st.chat_message(message["role"]):
             if message["text"]:
                 st.markdown(message["text"])
+            if message.get("note"):
+                st.caption(message["note"])
             if message.get("code"):
                 st.code(message["code"], language="python", wrap_lines=True)
             if message.get("rate_code"):

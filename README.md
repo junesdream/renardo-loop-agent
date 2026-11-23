@@ -104,7 +104,8 @@ the kick auto-repair in arrangement mode):
 2. `validate` compares the new code with the previous loop player by player. If players of other
    layers changed (edited, added or removed), the LLM gets **one** fix hint.
 3. If it happens again, those players' lines are put back from the previous loop; the repaired code
-   passes the full guard again and the explanation says what was kept.
+   passes the full guard again, and a small line below the explanation says what was kept
+   (*🔒 Unchanged (not requested): h1 (hihat)*, [Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
 
 ### Per-player explanation
 
@@ -114,7 +115,9 @@ character, why it fits the style; written by the LLM into `submit_code.player_no
 `search_sounds` hits with description and mood and on the style info), and *Code:* with the synth or
 pattern and its arguments, or old → new for a change. The code part is built in code from the diff,
 so it always matches the code; notes for restored or unchanged players are dropped, and a changed
-player without a note shows only its code part. The chat history (also after reopening a session)
+player without a note shows only its code part. On the **detailed** explanation level the
+explanation is still a one-to-two-sentence summary; the notes get longer instead (up to 50 instead of
+30 words). The chat history (also after reopening a session)
 and the CLI show the same notes ([Step 54](docs/decisions.md#step-54-per-player-explanation)).
 
 ### Unsupported genre check
@@ -638,6 +641,8 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **A mix turn stopped with "ERROR: next_idea: Field required"** (live test 21.11.2026, fixed): the model called `submit_code` without `next_idea` three times in a row. Each error did go back to the model, but the error text did not say what to send, and the mix hint did not mention `next_idea`, so the turn used up its three attempts. Now every invalid call of a graph tool (`submit_code`, `submit_plan`, `reply_only`) gets the error plus the full list of required arguments as its tool result and counts as one attempt. `reply_only` is validated too (before, an empty message was shown as an empty reply). The mix hint asks for code, explanation (with rule ids) and next_idea ([Step 49](docs/decisions.md#step-49-invalid-tool-arguments-are-retried-with-guidance)).
 - **Mix turns lost their fixes and explained nothing** (live test 21.11.2026, fixed): a mix proposal changed only the bass amp (no rule asked for it), the R1 fix for the percussion was lost because the whole line was restored, and the explanation was only the restore note. Now only players with an issue may change, values are merged per parameter into the original line, a proposal that fixes nothing gets one hint and then the suggested values, and the explanation lists each change with rule id and what is still open ([Step 50](docs/decisions.md#step-50-mix-turns-merge-per-parameter-and-explain-in-code)).
 - **Next idea stopped the agent** (live test, fixed): the Next idea *"Add a soft synth pad …"* ended with "The agent stopped" because the policy hint and the duplicate check used up all retries; fixed in Steps 52-53 by restoring unrequested changes immediately and explaining the requested change from the code diff ([Step 52](docs/decisions.md#step-52-restore-unrequested-players-at-once-when-the-request-is-met), [Step 53](docs/decisions.md#step-53-explanation-from-the-diff-after-a-restore)).
+- **German prompts with English music words were answered in English** (live test, fixed): *"mach einen deep techno loop mit warmem rollendem Bass"* is too close to call for lingua (German 0.46, Dutch 0.31, English 0.14), so the reply fell back to English. For the first request the text is now detected again without the English music words; a confident non-English result wins. A plain confidence threshold would have turned *"make the hats louder"* (Dutch 0.50) into Dutch ([Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
+- **Deterministic texts belong in UI elements, not in the agent's text** (live test, fixed): the restore note *"Kept unchanged as you asked only about …"* was appended to the LLM's explanation, so it read like the agent talking and was mixed up with the explanation filtering. It is now a field (`restored_players`) shown as a small line *🔒 Unchanged (not requested): …* in the card, the history and the CLI ([Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
 - **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **A recording failed silently** (the record command never reached sclang); the start is now confirmed and every failure is shown and logged ([Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).

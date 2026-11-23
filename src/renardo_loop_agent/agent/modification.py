@@ -109,8 +109,6 @@ MODIFICATION_HINT_UNTARGETED = (
     "unless the user mentions it. Keep these player lines exactly as they are in the current loop "
     "and change only what the user asked for, then call submit_code again with the complete loop."
 )
-RESTORED_NOTE_TEMPLATE = "Kept unchanged as you asked only about {targets}: {players}."
-RESTORED_NOTE_UNTARGETED = "Kept unchanged as you did not ask to change or remove them: {players}."
 
 
 @dataclass(frozen=True)
@@ -760,23 +758,18 @@ def sentences_without(explanation: str, players: list[str]) -> list[str]:
     return [s for s in sentences if combined is None or not combined.search(s)]
 
 
-def restored_note(players: list[str], targets: list[str]) -> str:
-    """'Kept unchanged as you asked only about bass: k1 (kick).' (without targets: '... as you did
-    not ask to change or remove them: ...')."""
-    if targets:
-        return RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
-    return RESTORED_NOTE_UNTARGETED.format(players=players_text(players))
-
-
-def explanation_without_players(
-    explanation: str, players: list[str], targets: list[str], note: str | None = None
-) -> str:
+def explanation_without_players(explanation: str, players: list[str], note: str = "") -> str:
     """After a restore: drop the sentences that name a restored player or its layer, then append
-    the note. Only the note if nothing is left."""
+    `note` if given (param_note of a mix turn). The modification policy passes no note: since
+    Step 55 its "unchanged" line is a UI element (restored_entries), not text."""
     kept = sentences_without(explanation, players)
-    if note is None:  # Else a caller's own note (e.g. param_note of a mix turn)
-        note = restored_note(players, targets)
     return " ".join([*kept, note]).strip()
+
+
+def restored_entries(players: list[str]) -> list[dict[str, str]]:
+    """[{'player': 'h1', 'instrument': 'hihat'}, ...] for the "unchanged" line (Step 55); the
+    instrument is empty for a player of an unknown layer."""
+    return [{"player": p, "instrument": PREFIX_LAYER.get(p[0], "")} for p in players]
 
 
 # ---------------------------------------------------------------- code parts from the diff (Steps 53-54)
