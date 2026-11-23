@@ -1,6 +1,7 @@
 """The validate node: checks a submit_code proposal before the user sees it. Code guard, kick
-auto-repair and plan-layer check (arrangement), modification policy (loop: fix hint, then
-restore), repeat / opening checks, and retry counting (failed_or)."""
+auto-repair and plan-layer check (arrangement), modification policy (loop: restore at once if
+the requested change is there, else fix hint, then restore), repeat / opening checks, and retry
+counting (failed_or)."""
 
 from __future__ import annotations
 
@@ -203,6 +204,15 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                     # Missing kick_fixed (checkpoints from before Decision 36): fixed
                     kick_fixed = bool(state.get("kick_fixed", True))
                     unrequested = modification.policy_violations(base, args.code, targets, comments, kick_fixed)
+                    if unrequested:
+                        # Step 52: the requested change is there, only other players changed on
+                        # top: put those back at once (no hint, no attempt) if the result passes
+                        # the guard; it is checked again in full below like every proposal
+                        restored = modification.restore_unrequested(base, args.code, unrequested, targets)
+                        if restored is not None and check_code(restored, kick_rule=kick_rule_from_state(state)).ok:
+                            args = args.model_copy(update={"code": restored})
+                            restored_players = unrequested
+                            unrequested = []
                 if unrequested and state.get("mod_hint_given", False):
                     # The hint was given once and ignored: put those players back from the loop
                     # the comment was about (checked again in full below, like the kick repair)

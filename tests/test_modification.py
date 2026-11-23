@@ -1,6 +1,7 @@
 """Regression tests for the modification policy (Step 36): a comment on the current loop changes
 only the targeted instruments. Unit tests of modification.py and graph tests with a scripted
-model: one fix hint, then the untargeted players are restored from the previous loop."""
+model: a proposal with the requested change gets the untargeted players restored at once
+(Step 52); otherwise one fix hint, then the untargeted players are restored from the previous loop."""
 
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ from langgraph.types import Command
 
 from renardo_loop_agent.agent import modification, prompts
 from renardo_loop_agent.agent.graph import build_graph, initial_state
+from renardo_loop_agent.agent.nodes import validate as validate_node
 from renardo_loop_agent.agent.state import PLAYERS_RESTORED_NOTE, SUBMIT_OK_TEXT
+from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory.context import LongTermMemory
-from renardo_loop_agent.security.code_guard import check_code
+from renardo_loop_agent.security.code_guard import GuardIssue, GuardResult, check_code
 
 KICK = 'k1 >> play("x...x...x...x...", dur=1/4)'
 HATS = 'h1 >> play("..-...-...-...-.", dur=1/4)'
@@ -105,7 +108,8 @@ def test_agent_prompt_has_the_modification_policy() -> None:
 # ---------------------------------------------------------------- graph: hint, then restore
 
 
-def test_bass_darker_gets_one_hint_then_kick_and_hats_are_restored() -> None:
+def test_bass_darker_restores_kick_and_hats_at_once() -> None:
+    """Step 52: the darker bass is there, so the kick is restored without a fix hint."""
     model, graph, config, result = feedback_turn("Make the bass darker.", BASS_AND_KICK, BASS_AND_KICK)
     payload = proposal(result)
     assert payload["code"] == f'{KICK}\n{HATS}\n{DARK_BASS}'  # k1 and h1 as before, bass darker
@@ -113,15 +117,20 @@ def test_bass_darker_gets_one_hint_then_kick_and_hats_are_restored() -> None:
     values = graph.get_state(config).values
     assert values["players_restored"] == ["k1"]
     hints = [m for m in values["messages"] if isinstance(m, ToolMessage) and "asked only about: bass" in str(m.content)]
-    assert len(hints) == 1  # Exactly one fix hint
+    assert len(hints) == 0  # No fix hint: the requested change is there
     assert any(PLAYERS_RESTORED_NOTE in str(m.content) for m in values["messages"] if isinstance(m, ToolMessage))
-    assert len(model.received) == 3  # Base proposal, ignored hint, restored proposal
+    assert len(model.received) == 2  # Base proposal, restored proposal (no retry)
 
 
-def test_hint_followed_means_no_restore() -> None:
-    _, graph, config, result = feedback_turn("Make the bass darker.", BASS_AND_KICK, f'{KICK}\n{HATS}\n{DARK_BASS}')
-    assert proposal(result)["code"] == f'{KICK}\n{HATS}\n{DARK_BASS}'
-    assert graph.get_state(config).values["players_restored"] == []
+def test_extra_change_is_restored_immediately() -> None:
+    """Step 52: the darker bass is there, so the extra kick change is restored at once. The second
+    scripted answer (one that would follow a hint) is never requested."""
+    model, graph, config, result = feedback_turn("Make the bass darker.", BASS_AND_KICK, f'{KICK}\n{HATS}\n{DARK_BASS}')
+    payload = proposal(result)
+    assert payload["code"] == f'{KICK}\n{HATS}\n{DARK_BASS}'
+    assert graph.get_state(config).values["players_restored"] == ["k1"]
+    assert len(model.received) == 2  # Base proposal + one call for the feedback turn: no hint turn
+    assert "Kept unchanged as you asked only about bass: k1 (kick)." in payload["explanation"]
 
 
 def test_full_new_loop_is_not_restricted() -> None:
@@ -254,7 +263,7 @@ def test_graph_reject_comment_follows_the_same_policy() -> None:
     assert values["mod_base"] == PAD_BASE
     assert values["players_restored"] == ["a1", "k1"]
     assert "Kept unchanged" in payload["explanation"]
-    assert len(model.received) == 3  # Proposal, ignored hint, restored proposal
+    assert len(model.received) == 2  # Proposal, restored proposal (s2 added: restored at once, Step 52)
 
 
 def test_graph_add_request_without_instrument_keeps_every_existing_player() -> None:
@@ -313,3 +322,107 @@ def test_graph_kick_may_change_before_the_first_keep() -> None:
     model, _, _, result = turn(PAD_BASE, "make it darker", answer, decision="copy")
     assert proposal(result)["code"] == answer
     assert len(model.received) == 2
+
+
+# ---------------------------------------------------------------- Step 52: restore at once when the request is met
+
+PERC = 'c1 >> play("....u.......u...", dur=1/4, amp=0.6)'
+BUSY_PERC = 'c1 >> play("..u...u...u.u...", dur=1/4, amp=0.7)'
+BUSY_HATS = 'h1 >> play("-.-.-.-.-.-.-.-.", dur=1/4)'
+SOFT_PAD = "a1 >> pads([0, 2, 4], dur=8, amp=0.4)"
+OTHER_PAD = "a1 >> pads([0, 3, 5], dur=8, amp=0.3)"
+# The session of the LangSmith trace: k1, b1, h1, c1
+TRACE_BASE = f"{KICK}\n{BASS}\n{HATS}\n{PERC}"
+IDEA = "Add a soft synth pad to create atmosphere and depth."
+# Submit 1: pad added, but c1 changed as well
+PAD_AND_PERC = f"{KICK}\n{BASS}\n{HATS}\n{BUSY_PERC}\n{SOFT_PAD}"
+PAD_ONLY = f"{TRACE_BASE}\n{SOFT_PAD}"
+# Submits 2 and 3: hats changed instead, pad missing (restored, this was the base: a duplicate)
+HATS_NO_PAD = TRACE_BASE.replace(HATS, BUSY_HATS)
+
+
+def tool_texts(graph: Any, config: dict[str, Any]) -> list[str]:
+    return [str(m.content) for m in graph.get_state(config).values["messages"] if isinstance(m, ToolMessage)]
+
+
+def test_restore_unrequested_keeps_the_request_and_puts_back_the_rest() -> None:
+    targets = modification.restriction_for(IDEA, TRACE_BASE)
+    assert targets == ["synth", "pad"]
+    assert modification.policy_violations(TRACE_BASE, PAD_AND_PERC, targets, [IDEA], kick_fixed=True) == ["c1"]
+    assert modification.restore_unrequested(TRACE_BASE, PAD_AND_PERC, ["c1"], targets) == PAD_ONLY
+    # The requested change is missing after the restore: no immediate restore
+    assert modification.restore_unrequested(TRACE_BASE, HATS_NO_PAD, ["h1"], targets) is None
+    # No targets ("make it darker"): the old path (hint, then restore)
+    assert modification.restore_unrequested(TRACE_BASE, PAD_AND_PERC, ["c1"], []) is None
+
+
+def test_requested_change_counts_targeted_layers_and_new_layers_only() -> None:
+    assert modification.requested_change_made(TRACE_BASE, PAD_ONLY, ["pad"])
+    assert not modification.requested_change_made(TRACE_BASE, PAD_ONLY, ["bass"])
+    assert not modification.requested_change_made(TRACE_BASE, TRACE_BASE, ["pad"])
+    assert modification.requested_change_made(TRACE_BASE, PAD_ONLY, [modification.NEW_LAYER])
+    # An edited existing player is no new layer
+    assert not modification.requested_change_made(TRACE_BASE, HATS_NO_PAD, [modification.NEW_LAYER])
+
+
+def test_graph_next_idea_trace_is_accepted_at_once_with_c1_restored() -> None:
+    """The LangSmith trace: Next idea "Add a soft synth pad ..." in a session with k1, b1, h1, c1.
+    Before: hint for c1, then the hats changed instead (restored = the base = a duplicate) twice,
+    and the agent stopped. Now the first proposal is accepted with c1 put back, no attempt used."""
+    model = ScriptedModel(
+        responses=[
+            submit(TRACE_BASE, "Kick, bass, hats and snare."),
+            submit(PAD_AND_PERC, "Added a soft pad for atmosphere and depth. Made the snare busier."),
+            submit(HATS_NO_PAD, "Busier hats."),
+            submit(HATS_NO_PAD, "Busier hats."),
+        ]
+    )
+    graph = build_graph(chat_model=model, memory=LongTermMemory())  # Repeat check on, as live
+    config = {"configurable": {"thread_id": f"mod-{next(_threads)}"}}
+    graph.invoke(initial_state("A loop with kick, bass, hats and snare", play_enabled=False), config)
+    graph.invoke(Command(resume={"decision": "keep"}), config)
+    result = graph.invoke(Command(resume={"feedback": IDEA}), config)
+
+    payload = proposal(result)  # Before the fix: no interrupt, status "failed"
+    assert payload["code"] == PAD_ONLY  # Pad added, c1 exactly as before
+    assert check_code(payload["code"]).ok
+    assert payload["explanation"] == (
+        "Added a soft pad for atmosphere and depth. Kept unchanged as you asked only about synth, pad: c1 (percussion)."
+    )
+    values = graph.get_state(config).values
+    assert values["status"] == "awaiting_confirmation"
+    assert values["players_restored"] == ["c1"]
+    assert values["attempts"] == 0
+    texts = tool_texts(graph, config)
+    assert not any("asked only about" in t for t in texts)  # No hint to the LLM
+    assert not any(t == memory_context.DUPLICATE_ERROR for t in texts)
+    assert any(PLAYERS_RESTORED_NOTE in t for t in texts)
+    assert len(model.received) == 2  # Base proposal and the one accepted proposal: no retry
+
+
+def test_graph_restore_with_invalid_code_keeps_the_hint_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_check = validate_node.check_code
+
+    def check(code: str, **kwargs: Any) -> GuardResult:
+        if code == PAD_ONLY:  # The restored code fails the guard
+            return GuardResult(ok=False, issues=[GuardIssue(kind="name", message="Unknown synth", line=5)])
+        return real_check(code, **kwargs)
+
+    monkeypatch.setattr(validate_node, "check_code", check)
+    following = f"{TRACE_BASE}\n{OTHER_PAD}"
+    model, graph, config, result = turn(TRACE_BASE, IDEA, PAD_AND_PERC, following)
+    assert proposal(result)["code"] == following
+    assert graph.get_state(config).values["players_restored"] == []
+    hints = [t for t in tool_texts(graph, config) if "asked only about: synth, pad" in t]
+    assert len(hints) == 1
+    assert len(model.received) == 3  # Proposal, hint, proposal that follows it
+
+
+def test_graph_missing_request_keeps_the_hint_path() -> None:
+    perc_only = TRACE_BASE.replace(PERC, BUSY_PERC)  # c1 changed, no pad
+    model, graph, config, result = turn(TRACE_BASE, IDEA, perc_only, PAD_ONLY)
+    assert proposal(result)["code"] == PAD_ONLY
+    assert graph.get_state(config).values["players_restored"] == []
+    hints = [t for t in tool_texts(graph, config) if "asked only about: synth, pad" in t and "c1 (percussion)" in t]
+    assert len(hints) == 1
+    assert len(model.received) == 3

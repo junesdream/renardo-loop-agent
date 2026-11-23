@@ -942,3 +942,26 @@ The generic `allowed_params` path (whole-line restore after one hint) stays for 
 
 **Learned:** Moving widgets is safe when their keys stay the same: the existing Play-again tests only needed the "visible before any play" assumption removed. Visibility needs a second source besides the app's own flags: plays inside the graph (section previews, auto-play) never pass through `app.play()`, so the runtime state is the reliable "something played" signal. Help texts that describe the UI are part of the UI and have to move with it.
 
+
+## Step 52: Restore unrequested players at once when the request is met
+
+**What:** Bugfix (code-freeze exception, a broken function). LangSmith trace: Next idea "Add a soft synth pad to create atmosphere and depth." in a session with `k1`, `b1`, `h1`, `c1`.
+1. Submit 1 added the pad correctly but also changed `c1` → fix hint "The user asked only about: synth, pad. You also changed c1 …" (attempt 1).
+2. Submit 2 changed the hats instead and dropped the pad. The hint was given, so `h1` was restored, and the restored code was exactly the loop before the turn → duplicate check "This loop is identical to a recent one" (attempt 2).
+3. Submit 3 the same → attempts used up → "The agent stopped".
+
+Cause: the Step 36/44 rule "one fix hint, then restore" turned a good proposal into a failed attempt, and the restore after the hint never checked whether the requested change was still there (the Step 45 limitation).
+
+Fix (`modification.restore_unrequested`, `requested_change_made`; used in `validate`):
+- If the proposal makes the requested change (a player of a targeted layer added, edited or removed; with `NEW_LAYER` a new player) and also changes other players, those players are restored from `mod_base` at once. The restored code must pass `check_code()`, and the full validation then runs again on it. It is accepted without a hint and costs no attempt.
+- The explanation uses the existing restore helper `explanation_without_players`: sentences that name a restored player or its layer are dropped, and the existing note is added ("Kept unchanged as you asked only about synth, pad: c1 (percussion).").
+- The old hint path stays when the requested change is missing after the restore, when the restored code fails the guard, and for comments without targets ("make it darker": removals and the kick after Keep).
+- Unchanged: the kick rule (still fixed after the first Keep; with targets it is now restored at once like any other unrequested player), arrangement mode, the mix-only / parameter policy (Step 48/50).
+
+**Why:** A proposal that does what the user asked should reach the user. Sending it back for a side change cost an attempt, and the model's retry was often worse (it dropped the request). With the request in the code, the restore is safe and deterministic.
+
+**Alternative:**
+- **Keep the hint, but skip the duplicate check after a restore.** Rejected: the user would still get a loop without the pad, i.e. nothing.
+- **Restore at once also without targets.** Rejected for now: without targets there is no requested change to check, so the hint stays the way to get one.
+
+**Learned:** Step 44 rejected the immediate restore for consistency ("the hint lets the model write a fitting explanation"). The trace shows the price: the hint invites a new attempt that can lose the request. The deterministic note after the restore explains enough.

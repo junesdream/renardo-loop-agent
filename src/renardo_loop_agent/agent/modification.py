@@ -9,6 +9,11 @@ unrequested change. The first time, validate sends one fix hint; after that the 
 players are put back from the previous loop (like the kick auto-repair in arrangement mode).
 Players whose prefix is no known layer (e.g. p1) are not judged.
 
+Step 52: if the proposal makes the requested change (a targeted player added, edited or
+removed) and only changes other players on top, those players are put back at once, without
+the hint and without an attempt. The hint stays for proposals that miss the requested change,
+whose restored code fails the guard, or that come without targets ('make it darker').
+
 Step 44 (live test): layer words in English and German, small typos (difflib, instrument words
 only), an "add ..." request without an instrument as a new layer (all existing players stay),
 no unrequested removal of a player, and the kick unchanged after the first Keep unless the user
@@ -386,6 +391,44 @@ def restore_players(previous_code: str, code: str, players: list[str]) -> str | 
             result.append(line)
     restored = "\n".join([*top, *result])
     return restored if restored != code else None
+
+
+def _requested(player: str, targets: list[str], existed: bool) -> bool:
+    """True for a player the comment asked about: a player of a targeted layer, or a new player
+    when NEW_LAYER allows one."""
+    layer = PREFIX_LAYER.get(player[0])
+    if layer is not None and layer in targets:
+        return True
+    return not existed and NEW_LAYER in targets
+
+
+def requested_change_made(previous_code: str, code: str, targets: list[str]) -> bool:
+    """True if `code` adds, edits or removes at least one player the comment asked about
+    compared to `previous_code`; False without targets or if either code does not parse."""
+    if not targets:
+        return False
+    before = player_statements(previous_code)
+    after = player_statements(code)
+    if before is None or after is None:
+        return False
+    return any(
+        [s.normalized for s in before.get(player, [])] != [s.normalized for s in after.get(player, [])]
+        for player in set(before) | set(after)
+        if _requested(player, targets, player in before)
+    )
+
+
+def restore_unrequested(previous_code: str, code: str, players: list[str], targets: list[str]) -> str | None:
+    """Step 52: `code` with `players` put back from `previous_code`, if the proposal still makes
+    the requested change after that (validate then accepts it at once, without the fix hint).
+    None without targets ('make it darker'), if nothing can be restored, or if the requested
+    change is missing after the restore: then the fix hint path applies as before."""
+    if not targets:
+        return None
+    restored = restore_players(previous_code, code, players)
+    if restored is None or not requested_change_made(previous_code, restored, targets):
+        return None
+    return restored
 
 
 # ---------------------------------------------------------------- parameter-only turns (Step 48)
