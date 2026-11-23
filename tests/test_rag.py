@@ -239,6 +239,7 @@ def test_search_sounds_returns_hits(index: Path) -> None:
     assert hits[0].id == "acid_bass_01"
     assert hits[0].bpm == 130
     assert hits[0].code.startswith("k1 >> play")
+    assert hits[0].mood == "dark, steady"  # Step 54: the mood list comes back for player_notes.why
     assert hits[0].distance <= hits[1].distance
 
 

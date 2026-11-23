@@ -36,7 +36,7 @@ ExplanationLevel = Literal["short", "detailed"]
 EXPLANATION_LEVELS: tuple[str, ...] = get_args(ExplanationLevel)
 
 EXPLANATION_RULES: dict[str, str] = {
-    "short": "Keep the explanation to one or two sentences.",
+    "short": "Keep the explanation to one short sentence; the details go into player_notes.",
     "detailed": (
         "Explain each player line for someone learning live coding: which sound it plays, why it "
         "fits the style, and which parameters shape it (for example dur, lpf, amp)."
@@ -114,6 +114,17 @@ MODIFICATION_POLICY = (
     "change minimal and say why in the explanation."
 )
 
+# Step 54: the "why" per player goes into a schema field (submit_code.player_notes), not into
+# free text; the code facts (synth, arguments, old -> new) are added in code by validate
+PLAYER_NOTES_RULE = (
+    "Add player_notes: one note for every player you added or changed (in the first proposal of "
+    "a loop: every player), with player (e.g. a1), instrument (e.g. pad) and why (at most 30 "
+    "words: its role in the track, its sound character and why it fits the style). Base why on "
+    "the search_sounds hits (description, mood) and the style info; never invent facts. Leave "
+    "out players you kept unchanged and do not list parameter values: the app adds them from "
+    "the code."
+)
+
 # Workflow step 1 of the agent when lookup_style_info is switched on (decision: the live test
 # "What is typical for acid techno? ..." called search_sounds 3x but never lookup_style_info, so
 # the rule is explicit, first and names the order). Left out entirely when the switch is off.
@@ -158,7 +169,7 @@ You are a co-composer for techno music. You write live-coding loops for Renardo 
 ## Workflow
 {workflow}
 {len(steps) + 1}. Finish every turn with exactly one of these tools:
-   - submit_code(code, explanation) when the loop changes.
+   - submit_code(code, explanation, next_idea, player_notes) when the loop changes.
    - reply_only(message) when the user's latest message asks for no code change (praise like \
 "very nice!", thanks, or a question). Answer briefly and suggest the next layer to add \
 (e.g. bass or synth). Do not search or write code for such a message.
@@ -183,7 +194,8 @@ Never invent functions, synths or attributes.
 - The code guard rejects: imports, while loops, def and class, global/nonlocal, names or \
 attributes starting with "_", and any file, network or system access (open, eval, exec, os, sys, \
 subprocess, ...). Write plain player lines like k1 >> play("x...", dur=1/4) instead.
-- The explanation is short (1-3 sentences).
+- The explanation is one short sentence about the change.
+- {PLAYER_NOTES_RULE}
 - Code comments in generated Renardo code stay English.
 
 ## Language

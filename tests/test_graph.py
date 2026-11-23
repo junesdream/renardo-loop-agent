@@ -211,6 +211,11 @@ def test_search_then_submit_reaches_confirm(fake_runner: FakeRunner) -> None:
         "type": "confirm",
         "code": GOOD_CODE,
         "explanation": "Kick added.",
+        # Step 54: the first proposal gets a note for every player; the scripted LLM sent no
+        # player_notes, so the note has only the code part from the diff
+        "player_notes": [
+            {"player": "k1", "instrument": "kick", "synth": "play", "why": "", "code": 'play, pattern "x...x...x...x...", dur 1/4'}
+        ],
         "next_idea": NEXT_IDEA,
         "play_enabled": True,
     }

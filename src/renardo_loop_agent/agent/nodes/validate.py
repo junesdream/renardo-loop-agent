@@ -1,7 +1,7 @@
 """The validate node: checks a submit_code proposal before the user sees it. Code guard, kick
 auto-repair and plan-layer check (arrangement), modification policy (loop: restore at once if
-the requested change is there, else fix hint, then restore), repeat / opening checks, and retry
-counting (failed_or)."""
+the requested change is there, else fix hint, then restore), per-player notes (Step 54),
+repeat / opening checks, and retry counting (failed_or)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from pydantic import ValidationError
 
-from renardo_loop_agent.agent import modification
+from renardo_loop_agent.agent import modification, player_notes
 from renardo_loop_agent.agent.graph_tools import SectionCodeArgs, SubmitCodeArgs
 from renardo_loop_agent.agent.nodes.arrangement import section_comments_of
 from renardo_loop_agent.agent.nodes.common import (
@@ -115,12 +115,17 @@ def merged_explanation(
     return "\n\n".join(part for part in (text, " ".join(notes), " ".join(remarks)) if part)
 
 
-def _with_submit_args(message: AIMessage, call_id: str, code: str, explanation: str) -> AIMessage:
-    """Copy of `message` (same id) whose submit_code call `call_id` carries `code` and
-    `explanation`; other tool calls stay as they are."""
+def _with_submit_args(
+    message: AIMessage, call_id: str, code: str, explanation: str, notes: list[dict[str, str]] | None = None
+) -> AIMessage:
+    """Copy of `message` (same id) whose submit_code call `call_id` carries `code`,
+    `explanation` and, if given, the built player notes (Step 54); other tool calls stay as
+    they are."""
+    update: dict[str, Any] = {"code": code, "explanation": explanation}
+    if notes is not None:
+        update["player_notes"] = notes
     calls = [
-        {**call, "args": {**call["args"], "code": code, "explanation": explanation}} if call["id"] == call_id else call
-        for call in message.tool_calls
+        {**call, "args": {**call["args"], **update}} if call["id"] == call_id else call for call in message.tool_calls
     ]
     return message.model_copy(update={"tool_calls": calls})
 
@@ -273,22 +278,29 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 explanation = merged_explanation(
                     str(merge_plan["plugin"]), label, base, args.code, args.explanation, restored_players, merge_auto  # type: ignore[index]
                 )
-            elif restored_players and param_plan:
-                note = modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
-                explanation = modification.explanation_without_players(explanation, restored_players, targets, note=note)
             elif restored_players:
-                # Step 53: the requested change is explained from the diff when the LLM's
-                # remaining sentences do not mention it (they may have been dropped with a
-                # restored player)
-                explanation = modification.explanation_after_restore(
-                    explanation, base, args.code, restored_players, targets
+                note = (
+                    modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
+                    if param_plan
+                    else None
+                )
+                explanation = modification.explanation_without_players(explanation, restored_players, targets, note=note)
+            # Step 54: one note per new or changed player, with the code part from the diff
+            # (replaces the Step 53 diff sentence in the explanation). Not in arrangement mode
+            # and not on plugin parameter turns (mix): their explanation lists every change.
+            notes: list[dict[str, str]] | None = None
+            if not arrange:
+                notes = (
+                    []
+                    if param_plan
+                    else player_notes.build_player_notes(base, args.code, args.player_notes, restored_players)
                 )
             messages: list[AnyMessage] = list(tool_messages)
-            if kick_restored or restored_players or merge_used:
+            if kick_restored or restored_players or merge_used or notes is not None:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
-                # with the explanation the user saw
-                messages.insert(0, _with_submit_args(message, submit["id"], args.code, explanation))
+                # with the explanation and the player notes the user saw
+                messages.insert(0, _with_submit_args(message, submit["id"], args.code, explanation, notes))
             accepted: dict[str, Any] = {
                 "messages": messages,
                 "code": args.code,
@@ -301,6 +313,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 accepted["kick_restored"] = kick_restored
             else:
                 accepted["players_restored"] = restored_players
+                accepted["player_notes"] = notes or []
             if opening:
                 style = opening_style(state)
                 if style is None:

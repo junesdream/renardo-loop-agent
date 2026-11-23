@@ -987,3 +987,22 @@ Fix (`modification.explanation_after_restore`, used in `validate` for every rest
 - **Ask the LLM for a new explanation after the restore.** Rejected: an extra call costs money and latency, and the new text can be wrong again (it may describe the restored change once more).
 
 **Learned:** Whoever filters text has to check that the important part is still there. Dropping sentences about restored players was right, but nothing checked that the requested change was still explained.
+
+
+## Step 54: Per-player explanation
+
+**What:** The explanation said what was done ("Added a soft synth pad for atmosphere and depth"), not why. For a coding agent meant for learning, the user should see why this synth or sample, which role it plays, its sound character, why it fits the style, and what the main parameters in the code do.
+- Analysis: a snippet in `data/sound_library.jsonl` has `name`, `description`, `instrument`, `style`, `mood` (list), `bpm`, `code`, `source`, `license`, `rating`. `search_sounds` returned `id`, `style`, `instrument`, `bpm`, `description`, `code`, `source`: the description was already there, the mood was not. It is now returned too (`SoundHit.mood`, "hypnotic, steady, warm"; empty for kept user loops).
+- Schema: `submit_code` has a new field `player_notes: list[PlayerNote]` (`player`, `instrument`, `why` with at most 30 words). Default `[]`, so arrangement mode, old checkpoints and the evaluation keep working. A player name like "A1 (pad)" is read as `a1`, a longer `why` is cut (no retry); a note without a player name or `why` makes the call invalid (Step 49 error path). The system prompt asks for a note for every new or changed player (every player in the first proposal), based on the `search_sounds` hits and the style info, and for an explanation of one short sentence.
+- `validate` (`player_notes.build_player_notes`, deterministic, no retry): one note per new or changed player of the accepted code against `mod_base` (empty for the first proposal, so every player is new). Notes for restored (Steps 52-53) and unchanged players are dropped. Each note gets the synth and a code part from the diff (`modification.code_part`, from the Step 53 helpers): synth or pattern plus its arguments for a new player, old → new for a changed one, "removed" for a requested removal. A changed player without a note shows only the code part. The notes go into the state, the confirm payload and the stored `submit_code` call.
+- The Step 53 diff sentence in the explanation is replaced by this structure: after a restore the explanation is the remaining LLM sentences plus the "Kept unchanged" note again, and the facts are in the notes, so nothing is shown twice.
+- UI: below the explanation sentence one bullet per player, **player · instrument (synth)**, then why, then *Code:* in a new line; the same Markdown in the chat history, also after reopening a session (`session._proposal_text`). CLI: plain lines.
+- Not changed: arrangement mode (no notes), the kick rule, the mix-only / parameter turns (Step 48/50: their explanation already lists every change, so they get no notes).
+
+**Why:** Learning needs the reason, not only the action. The facts about the code must be right, so they are built from the diff; only the musical reason comes from the LLM, in a field that is checked and filtered per player.
+
+**Alternative:**
+- **Only a prompt rule, free bullets in the explanation text.** Rejected: the LLM would decide the format, notes for restored players could not be removed reliably (the Step 53 problem: text filtering drops too much or too little), and parameter values in the text could contradict the code.
+
+**Learned:** A schema field beats a prompt rule when the output has a structure the app relies on. And code facts belong to code: the LLM writes why, the diff writes what.
+

@@ -17,6 +17,7 @@ import renardo_loop_agent  # noqa: F401  # isort: skip
 import streamlit as st
 from langgraph.errors import GraphRecursionError
 
+from renardo_loop_agent.agent import player_notes
 from renardo_loop_agent.agent import session as agent
 from renardo_loop_agent.agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
 from renardo_loop_agent.agent.tools import sanitize_track_name
@@ -384,7 +385,7 @@ def send_prompt(text: str, settings: dict[str, Any]) -> None:
 
 def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
     """Resume the confirm interrupt; the proposal goes into the chat history."""
-    proposal = payload.get("explanation", "")
+    proposal = player_notes.proposal_markdown(str(payload.get("explanation") or ""), payload.get("player_notes"))
     if payload.get("next_idea"):
         proposal += f"\n\n*Next idea: {payload['next_idea']}*"
     add_message("assistant", proposal.strip(), code=payload.get("code", ""))
@@ -494,6 +495,9 @@ def code_card(payload: dict[str, Any]) -> None:
         st.subheader("Proposal")
         if payload.get("explanation"):
             st.markdown(payload["explanation"])
+        bullets = player_notes.notes_markdown(payload.get("player_notes"))
+        if bullets:  # Step 54: one bullet per new or changed player
+            st.markdown(bullets)
         if payload.get("next_idea"):
             st.info(f"Next idea: {payload['next_idea']}")
         st.code(payload.get("code", ""), language="python", wrap_lines=True)

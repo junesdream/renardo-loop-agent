@@ -428,7 +428,10 @@ def test_graph_missing_request_keeps_the_hint_path() -> None:
     assert len(model.received) == 3
 
 
-# ---------------------------------------------------------------- Step 53: explanation from the diff after a restore
+# ---------------------------------------------------------------- Steps 53-54: requested change explained from the diff
+# Step 54 moved the Step 53 diff sentence out of the explanation into the per-player notes
+# (state["player_notes"], payload["player_notes"]): the explanation after a restore is the
+# remaining LLM sentences plus the "Kept unchanged" note again, the code facts are in the notes.
 
 
 def explained_turn(base: str, comment: str, code: str, explanation: str) -> tuple[Any, dict[str, Any], dict[str, Any]]:
@@ -444,29 +447,30 @@ def explained_turn(base: str, comment: str, code: str, explanation: str) -> tupl
     return graph, config, proposal(result)
 
 
-def test_change_sentences_for_added_changed_and_removed_players() -> None:
+def test_code_parts_for_added_changed_and_removed_players() -> None:
+    """Step 53 tested whole sentences ('Added a1 (pad): ...'); Step 54 shows the same facts as
+    the code part of a player note, so the test checks code_part."""
     new_pad = f"{BASE}\na1 >> pads([0, 2, 4, 5], dur=8, amp=0.3, scale=Scale.minor)"
-    assert modification.change_sentence(BASE, new_pad, "a1") == (
-        "Added a1 (pad): pads, notes [0, 2, 4, 5], dur 8, amp 0.3, Scale.minor."
-    )
+    assert modification.code_part(BASE, new_pad, "a1") == "pads, notes [0, 2, 4, 5], dur 8, amp 0.3, Scale.minor"
     loud = BASE.replace(BASS, "b1 >> bass([0, 3], dur=1/2, lpf=350, amp=0.8)")
     quiet = BASE.replace(BASS, "b1 >> bass([0, 3], dur=1/2, lpf=250, amp=0.6)")
-    assert modification.change_sentence(loud, quiet, "b1") == "Changed b1 (bass): lpf 350 → 250, amp 0.8 → 0.6."
-    assert modification.change_sentence(BASE, f"{KICK}\n{BASS}", "h1") == "Removed h1 (hihat)."
+    assert modification.code_part(loud, quiet, "b1") == "lpf 350 → 250, amp 0.8 → 0.6"
+    assert modification.code_part(BASE, f"{KICK}\n{BASS}", "h1") == "removed"
 
 
 def test_live_case_pad_sentence_dropped_with_c1_is_explained_from_the_diff() -> None:
     """Live test: the only LLM sentence named the pad and c1 together, so it was dropped with the
-    restored c1 and the user learned nothing about the new pad."""
+    restored c1. Step 53 put a diff sentence into the explanation; Step 54 shows the pad as a
+    player note with its code part instead (no LLM note here: only the code part)."""
     graph, config, payload = explained_turn(
         TRACE_BASE, IDEA, PAD_AND_PERC, "Added a soft pad for atmosphere and depth and made the snare in c1 busier."
     )
     assert payload["code"] == PAD_ONLY
     assert graph.get_state(config).values["players_restored"] == ["c1"]
-    assert payload["explanation"] == (
-        "Added a1 (pad): pads, notes [0, 2, 4], dur 8, amp 0.4. "
-        "Kept unchanged as you asked only about synth, pad: c1 (percussion)."
-    )
+    assert payload["explanation"] == "Kept unchanged as you asked only about synth, pad: c1 (percussion)."
+    assert payload["player_notes"] == [
+        {"player": "a1", "instrument": "pad", "synth": "pads", "why": "", "code": "pads, notes [0, 2, 4], dur 8, amp 0.4"}
+    ]
     assert "busier" not in payload["explanation"]  # Nothing about the restored c1 change
 
 
@@ -478,15 +482,17 @@ def test_pad_explained_in_its_own_sentence_gets_no_diff_sentence() -> None:
         "Added a soft pad for atmosphere and depth. Kept unchanged as you asked only about synth, pad: c1 (percussion)."
     )
     assert "Added a1" not in payload["explanation"]
+    assert [note["player"] for note in payload["player_notes"]] == ["a1"]  # The note, not a sentence
 
 
 def test_changed_requested_player_is_explained_with_old_and_new_values() -> None:
+    """Step 53 expected 'Changed b1 (bass): lpf 1200 → 400.' in the explanation; Step 54 has
+    the old → new values in the code part of the b1 note."""
     graph, config, payload = explained_turn(BASE, "Make the bass darker.", BASS_AND_KICK, "Punchier kick for more drive.")
     assert payload["code"] == f"{KICK}\n{HATS}\n{DARK_BASS}"
     assert graph.get_state(config).values["players_restored"] == ["k1"]
-    assert payload["explanation"] == (
-        "Changed b1 (bass): lpf 1200 → 400. Kept unchanged as you asked only about bass: k1 (kick)."
-    )
+    assert payload["explanation"] == "Kept unchanged as you asked only about bass: k1 (kick)."
+    assert [(n["player"], n["code"]) for n in payload["player_notes"]] == [("b1", "lpf 1200 → 400")]
 
 
 def test_explanation_without_restore_stays_unchanged() -> None:

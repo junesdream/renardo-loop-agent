@@ -14,9 +14,9 @@ removed) and only changes other players on top, those players are put back at on
 the hint and without an attempt. The hint stays for proposals that miss the requested change,
 whose restored code fails the guard, or that come without targets ('make it darker').
 
-Step 53: after every restore, a requested player (added, changed or removed) that the remaining
-explanation does not mention gets one sentence built from the code diff, so the user always
-learns what the requested change does.
+Step 53/54: every new or changed player gets a code part from the diff (code_part), shown in
+its per-player note (agent/player_notes.py), so the user always learns what the requested
+change does, also when the restore dropped the LLM's sentence about it.
 
 Step 44 (live test): layer words in English and German, small typos (difflib, instrument words
 only), an "add ..." request without an instrument as a new layer (all existing players stay),
@@ -779,11 +779,9 @@ def explanation_without_players(
     return " ".join([*kept, note]).strip()
 
 
-# ---------------------------------------------------------------- diff sentences (Step 53)
+# ---------------------------------------------------------------- code parts from the diff (Steps 53-54)
 
-ADDED_TEMPLATE = "Added {player}{details}."
-CHANGED_TEMPLATE = "Changed {player}{details}."
-REMOVED_TEMPLATE = "Removed {player}."
+REMOVED_CODE_PART = "removed"
 
 
 def _call_parts(code: str) -> dict[str, tuple[str, list[str]]]:
@@ -811,15 +809,6 @@ def _positional_label(synth: str, index: int) -> str:
     return f"argument {index + 1}"
 
 
-def _mentioned(player: str, text: str) -> bool:
-    """True if `text` names the player or a word of its layer ('a1', 'pad', 'chords')."""
-    patterns = [rf"\b{re.escape(player)}\b"]
-    layer = PREFIX_LAYER.get(player[0])
-    if layer is not None:
-        patterns.append(LAYER_WORDS[layer])
-    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
-
-
 def changed_players(previous_code: str, code: str) -> list[str]:
     """Players whose statements differ between the two codes: in the order of `code`, then the
     players only `previous_code` has. [] if either code does not parse."""
@@ -833,15 +822,21 @@ def changed_players(previous_code: str, code: str) -> list[str]:
     ]
 
 
-def change_sentence(previous_code: str, code: str, player: str) -> str:
-    """One sentence from the diff for a changed player:
-    'Added a1 (pad): pads, notes [0, 2, 4], dur 8, amp 0.4, Scale.minor.'
-    'Changed b1 (bass): lpf 1200 → 400, amp 0.8 → 0.6.'
-    'Removed h1 (hihat).' (gone or stopped)"""
-    label = players_text([player])
+def synth_of(code: str, player: str) -> str | None:
+    """The synth (or play) of the player's >> line: 'pads' for a1 >> pads([0, 2])."""
+    parts = _call_parts(code).get(player)
+    return parts[0] if parts is not None else None
+
+
+def code_part(previous_code: str, code: str, player: str) -> str:
+    """What the code of one changed player does, from the diff (Step 54):
+    - added: synth or play, then its pattern / notes and keyword values:
+      'pads, notes [0, 2, 4, 5], dur 8, amp 0.3, Scale.minor'
+    - changed: old -> new per changed value: 'lpf 350 → 250, amp 0.8 → 0.6' (synth, pattern /
+      notes and keywords; 'changed' if only other statements differ, e.g. .every(...))
+    - removed or stopped: 'removed'"""
     if player in active_players(previous_code) and player not in active_players(code):
-        return REMOVED_TEMPLATE.format(player=label)
-    old_parts = _call_parts(previous_code).get(player)
+        return REMOVED_CODE_PART
     new_parts = _call_parts(code).get(player)
     if player not in (player_statements(previous_code) or {}):
         details: list[str] = []
@@ -852,8 +847,9 @@ def change_sentence(previous_code: str, code: str, player: str) -> str:
         sources = param_sources(code)
         for param, value in (sources[0].get(player, {}) if sources else {}).items():
             details.append(value.source if param == "scale" else f"{param} {value.source}")
-        return ADDED_TEMPLATE.format(player=label, details=f": {', '.join(details)}" if details else "")
+        return ", ".join(details)
     changes: list[str] = []
+    old_parts = _call_parts(previous_code).get(player)
     if old_parts is not None and new_parts is not None:
         (old_synth, old_args), (new_synth, new_args) = old_parts, new_parts
         if old_synth != new_synth:
@@ -868,22 +864,4 @@ def change_sentence(previous_code: str, code: str, player: str) -> str:
         for name, param, old, new in changed_params(previous_code, code)
         if name == player
     ]
-    return CHANGED_TEMPLATE.format(player=label, details=f": {', '.join(changes)}" if changes else "")
-
-
-def explanation_after_restore(
-    explanation: str, previous_code: str, code: str, players: list[str], targets: list[str]
-) -> str:
-    """Step 53, after a restore of the modification policy: the LLM's sentences that name no
-    restored player (explanation_without_players), plus one diff sentence in front for each
-    requested player (added, changed or removed against `previous_code`) that the remaining
-    sentences do not mention, so the user always learns what the requested change does.
-    Order: diff sentences, remaining LLM sentences, the "Kept unchanged" note."""
-    kept = sentences_without(explanation, players)
-    remaining = " ".join(kept)
-    diff = [
-        change_sentence(previous_code, code, player)
-        for player in changed_players(previous_code, code)
-        if player not in players and not _mentioned(player, remaining)
-    ]
-    return " ".join([*diff, *kept, restored_note(players, targets)]).strip()
+    return ", ".join(changes) or "changed"

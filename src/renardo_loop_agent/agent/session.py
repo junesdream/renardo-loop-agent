@@ -26,7 +26,7 @@ from langchain_core.messages import (
 )
 from langgraph.types import Command
 
-from renardo_loop_agent.agent import prompts, variation
+from renardo_loop_agent.agent import player_notes, prompts, variation
 from renardo_loop_agent.agent import tools as tools_module
 from renardo_loop_agent.agent.graph import (
     build_graph,
@@ -595,8 +595,9 @@ def _is_internal(message: HumanMessage) -> bool:
 
 
 def _proposal_text(args: dict[str, Any]) -> str:
-    """Same text the UI writes for a decided proposal."""
-    text = str(args.get("explanation") or "")
+    """Same text the UI writes for a decided proposal: the explanation, the per-player bullets
+    (Step 54; only notes built by validate, so older checkpoints show the explanation alone)."""
+    text = player_notes.proposal_markdown(str(args.get("explanation") or ""), args.get("player_notes"))
     if args.get("next_idea"):
         text += f"\n\n*Next idea: {args['next_idea']}*"
     return text.strip()

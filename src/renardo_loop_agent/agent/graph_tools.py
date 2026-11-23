@@ -6,6 +6,7 @@ plan_check nodes, so the placeholder functions never run.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from langchain_core.tools import StructuredTool
@@ -25,6 +26,52 @@ EXPLANATION_FIELD_TEXT = (
 )
 NEXT_IDEA_FIELD_TEXT = "One concrete idea for the next variation of this loop, in one sentence."
 
+# Step 54: one note per new or changed player
+WHY_MAX_WORDS = 30
+PLAYER_NOTES_FIELD_TEXT = (
+    "One note for every player you added or changed in this proposal (in the first proposal of a "
+    "loop: every player); leave out players you kept unchanged."
+)
+WHY_FIELD_TEXT = (
+    f"At most {WHY_MAX_WORDS} words: the player's role in the track, its sound character and why it "
+    "fits the style. Base it on the search_sounds hits (description, mood) and the style info; "
+    "do not invent facts. Do not repeat parameter values, the app adds them from the code."
+)
+_PLAYER_PREFIX_RE = re.compile(r"\s*([a-z][a-z0-9])(?![a-z0-9])")
+
+
+class PlayerNote(BaseModel):
+    """Why one player is in the loop (Step 54). The code facts are added by validate."""
+
+    player: str = Field(description="Player name as in the code, e.g. a1.")
+    instrument: str = Field(description="Instrument / layer, e.g. kick, hihat, bass, synth, pad.")
+    why: str = Field(description=f"{WHY_FIELD_TEXT} {prompts.FIELD_LANGUAGE_RULE}")
+
+    @field_validator("player")
+    @classmethod
+    def _player_name(cls, value: str) -> str:
+        """'a1', also from 'A1' or 'a1 (pad)'; anything without a player name is an error."""
+        match = _PLAYER_PREFIX_RE.match(value.lower())
+        if match is None:
+            raise ValueError(f"player must be a player name from the code, e.g. a1 (got {value!r})")
+        return match.group(1)
+
+    @field_validator("instrument")
+    @classmethod
+    def _instrument(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("why")
+    @classmethod
+    def _why(cls, value: str) -> str:
+        """Not empty; longer than WHY_MAX_WORDS words is cut (no retry for a long note)."""
+        words = value.split()
+        if not words:
+            raise ValueError("why must not be empty")
+        if len(words) > WHY_MAX_WORDS:
+            return " ".join(words[:WHY_MAX_WORDS]).rstrip(",;:") + " …"
+        return " ".join(words)
+
 
 class SubmitCodeArgs(BaseModel):
     """Arguments of submit_code."""
@@ -32,6 +79,8 @@ class SubmitCodeArgs(BaseModel):
     code: str = Field(description="The COMPLETE current Renardo loop (all layers so far).")
     explanation: str = Field(description=f"{EXPLANATION_FIELD_TEXT} {prompts.FIELD_LANGUAGE_RULE}")
     next_idea: str = Field(description=f"{NEXT_IDEA_FIELD_TEXT} {prompts.FIELD_LANGUAGE_RULE}")
+    # Default []: arrangement mode, old checkpoints and the evaluation work without it
+    player_notes: list[PlayerNote] = Field(default_factory=list, description=PLAYER_NOTES_FIELD_TEXT)
 
     @field_validator("next_idea")
     @classmethod
@@ -43,7 +92,7 @@ class SubmitCodeArgs(BaseModel):
         return value
 
 
-def _submit_placeholder(code: str, explanation: str, next_idea: str) -> str:
+def _submit_placeholder(code: str, explanation: str, next_idea: str, player_notes: Any = None) -> str:
     """Never executed: the graph intercepts submit_code calls in the validate node."""
     return "submit_code is handled by the graph."
 

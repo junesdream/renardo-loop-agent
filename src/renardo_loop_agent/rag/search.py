@@ -44,6 +44,7 @@ class SoundHit(BaseModel):
     instrument: str
     bpm: int | None = None
     description: str
+    mood: str = ""  # "hypnotic, steady, warm"; empty for kept user loops (Step 54: for the why)
     code: str
     distance: float
     source: str = SOURCE_LIBRARY  # "library" or "user"
@@ -104,6 +105,7 @@ def _sound_hit(row: tuple[str, str, dict[str, Any], float], source: str) -> Soun
         instrument=str(meta.get("instrument", "")),
         bpm=int(meta["bpm"]) if "bpm" in meta else None,
         description=str(meta.get("description", "")),
+        mood=", ".join(m.strip() for m in str(meta.get("mood", "")).split(",") if m.strip()),
         code=str(meta.get("code", "")),
         distance=distance,
         source=source,

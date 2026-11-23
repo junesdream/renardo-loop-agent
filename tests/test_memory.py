@@ -212,7 +212,14 @@ def test_reopening_restores_history_and_pending_code_card(scripted: ScriptedMode
     assert restored.status == "awaiting_confirm"  # Same convention as the app: awaiting_<payload type>
     assert restored.messages == [
         {"role": "user", "text": "Make a raw kick"},
-        {"role": "assistant", "text": "Kick added.\n\n*Next idea: Add a bass.*", "code": GOOD_CODE},
+        # Step 54: the decided proposal keeps its player bullet (code part only: the scripted
+        # LLM sent no player_notes), like the chat history in the app
+        {
+            "role": "assistant",
+            "text": 'Kick added.\n\n- **k1 · kick (play)**  \n  *Code:* `play, pattern "x...x...x...x...", dur 1/4`'
+            "\n\n*Next idea: Add a bass.*",
+            "code": GOOD_CODE,
+        },
         {"role": "user", "text": "Add hats"},
         # The second proposal is pending: shown by the code card, not in the history
     ]

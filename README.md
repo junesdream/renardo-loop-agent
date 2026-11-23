@@ -106,6 +106,17 @@ the kick auto-repair in arrangement mode):
 3. If it happens again, those players' lines are put back from the previous loop; the repaired code
    passes the full guard again and the explanation says what was kept.
 
+### Per-player explanation
+
+The explanation is one short sentence; below it the proposal shows one bullet per new or changed
+player (loop mode): **player · instrument (synth)**, *why* it is there (role in the track, sound
+character, why it fits the style; written by the LLM into `submit_code.player_notes`, based on the
+`search_sounds` hits with description and mood and on the style info), and *Code:* with the synth or
+pattern and its arguments, or old → new for a change. The code part is built in code from the diff,
+so it always matches the code; notes for restored or unchanged players are dropped, and a changed
+player without a note shows only its code part. The chat history (also after reopening a session)
+and the CLI show the same notes ([Step 54](docs/decisions.md#step-54-per-player-explanation)).
+
 ### Unsupported genre check
 
 The agent builds techno only. In loop mode, the first request of a session (before any loop exists)
@@ -127,7 +138,7 @@ CLI and Streamlit behave the same.
 | `search_docs` | LLM (agent) | Semantic search in the Renardo tutorials |
 | `validate_code` | LLM (agent) | Runs the code guard; returns the problems |
 | `lookup_style_info` | Graph (once per style and session, deterministic); also bound to the LLM (agent, planner), which never chose it in live tests | External API: Wikipedia summary of a style (only library styles, only `en.wikipedia.org`, cached 7 days), wrapped as untrusted data |
-| `submit_code` | LLM → graph | The complete loop + explanation + next idea; intercepted by the `validate` node |
+| `submit_code` | LLM → graph | The complete loop + explanation + next idea + per-player notes; intercepted by the `validate` node |
 | `reply_only` | LLM → graph | An answer without a code change (praise, questions) |
 | `submit_plan` | LLM (planner) → graph | The arrangement plan; checked by `plan_check` |
 | `play_code` | graph / app, never the LLM | Plays checked code in the Renardo runtime |
@@ -449,7 +460,7 @@ tested again. With another key the list can differ.
    - *"Hypnotic techno with a rolling kick and offbeat hi-hats."*
    - *"Mach mir einen treibenden Techno-Loop mit Kick, Hi-Hats und einer Bassline."*
    - *"Add a squelchy acid bassline."* (as feedback on the current loop)
-2. The proposal card shows the code, the explanation and a next idea. Press **▶ Play** to preview,
+2. The proposal card shows the code, the explanation with one bullet per new or changed player and a next idea. Press **▶ Play** to preview,
    then **Keep** (the agent learns your taste; rate it with the stars) or **Reject** with a comment.
 3. Keep refining in the chat, or press **Try next idea** / **Done**.
 
@@ -630,6 +641,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **"polka" became standard techno** without a word to the user; requests for the genre itself now get a clear message ([Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **Model availability depends on the API key:** GPT-4.1 is blocked for the course key, the others work ([Model availability](#model-availability), [Step 37](docs/decisions.md#step-37-unsupported-genre-check-and-model-availability)).
 - **A recording failed silently** (the record command never reached sclang); the start is now confirmed and every failure is shown and logged ([Step 38](docs/decisions.md#step-38-silent-recording-failure-and-recordings-list)).
+- **Per-player notes:** the *why* of a note partly comes from the LLM's general knowledge, not only from the retrieved snippets and the style info (the prompt asks it not to invent facts, but this is not checked); the code part is exact. The [evaluation report](docs/evaluation_report.md) was measured before this format (Step 54), so its explanation scores refer to the free-text explanation.
 - **Explanation ≠ code:** the explanation sometimes describes changes the code does not make (judge score 0.56-0.69, [evaluation report](docs/evaluation_report.md)).
 - **By ear, the models are equal** (mean 3.84 of 5), and prompt adherence by ear ranks them the other way round than the LLM judge; industrial sound selection scored 2/5 for both ([listening test](docs/listening_test.md#result)).
 

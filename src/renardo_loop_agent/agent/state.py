@@ -140,6 +140,9 @@ class AgentState(TypedDict):
     turn_plan: NotRequired[dict[str, Any] | None]
     mod_hint_given: NotRequired[bool]
     players_restored: NotRequired[list[str]]
+    # Step 54: the per-player notes of the accepted proposal (player_notes.build_player_notes:
+    # player, instrument, synth, why, code); default [] (arrangement mode, older checkpoints)
+    player_notes: NotRequired[list[dict[str, str]]]
 
 
 class ArrangeRequest(BaseModel):

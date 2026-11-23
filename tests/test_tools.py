@@ -75,6 +75,7 @@ def test_search_sounds_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> 
                 instrument="bass",
                 bpm=130,
                 description="Squelchy line",
+                mood="squelchy, driving",
                 code=GOOD_CODE,
                 distance=0.1,
             )
@@ -91,6 +92,7 @@ def test_search_sounds_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> 
             "instrument": "bass",
             "bpm": 130,
             "description": "Squelchy line",
+            "mood": "squelchy, driving",  # Step 54: the sound character for player_notes.why
             "code": GOOD_CODE,
             "source": "library",
         }

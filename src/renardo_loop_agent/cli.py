@@ -20,6 +20,7 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from renardo_loop_agent.agent.graph import initial_state
+from renardo_loop_agent.agent.player_notes import notes_text
 from renardo_loop_agent.agent.prompts import EXPLANATION_LEVELS
 from renardo_loop_agent.agent.session import (
     RECURSION_LIMIT,  # noqa: F401  (re-exported for backwards compatibility)
@@ -160,6 +161,9 @@ def answer_confirm(payload: dict[str, Any], arrange: bool = False) -> dict[str, 
         print("\nPlaying this section. Keep it, reject it or play it again.")
     else:
         print(f"\n{payload.get('explanation', '')}")
+        notes = notes_text(payload.get("player_notes"))
+        if notes:  # Step 54: one line per new or changed player, plus its code part
+            print(notes)
         if payload.get("next_idea") and not arrange:  # Arrangement: the plan says what comes next
             print(f"Next idea: {payload['next_idea']}")
         print()

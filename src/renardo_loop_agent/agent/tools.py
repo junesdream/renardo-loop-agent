@@ -493,7 +493,7 @@ def search_sounds_tool(
         return f"No sounds found for instrument={instrument}, style={style}; {hint}."
     return _to_json(
         [
-            hit.model_dump(include={"id", "style", "instrument", "bpm", "description", "code", "source"})
+            hit.model_dump(include={"id", "style", "instrument", "bpm", "description", "mood", "code", "source"})
             for hit in hits
         ]
     )

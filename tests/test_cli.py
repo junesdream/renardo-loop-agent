@@ -186,6 +186,16 @@ def test_confirm_in_loop_mode_still_shows_next_idea(monkeypatch: pytest.MonkeyPa
     assert "Next idea: Add a pad." in capsys.readouterr().out
 
 
+def test_confirm_prints_one_line_per_player_note(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Step 54: plain lines below the explanation sentence."""
+    feed(monkeypatch, "c")
+    notes = [{"player": "h1", "instrument": "hihat", "synth": "play", "why": "Bright offbeat drive.", "code": 'play, pattern "-.-."'}]
+    payload = {"type": "confirm", "code": HATS_ONLY, "explanation": "Hats.", "next_idea": "", "player_notes": notes}
+    assert answer_confirm(payload) == {"decision": "copy"}
+    out = capsys.readouterr().out
+    assert 'Hats.\n- h1 · hihat (play): Bright offbeat drive.\n    Code: play, pattern "-.-."\n' in out
+
+
 def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     feed(monkeypatch, "a", "k", "k", "q")  # q: no export

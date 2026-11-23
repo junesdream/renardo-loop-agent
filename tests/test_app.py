@@ -410,6 +410,39 @@ def test_code_card_wraps_long_lines(fake: FakeAgent) -> None:
     assert at.code[0].proto.wrap_lines is True
 
 
+# ---------------------------------------------------------------- Step 54: per-player notes
+
+NOTES = [
+    {"player": "k1", "instrument": "kick", "synth": "play", "why": "A hard raw pulse.", "code": 'play, pattern "x...x...", dur 1/4'},
+    {"player": "b1", "instrument": "bass", "synth": "bass", "why": "", "code": "lpf 1200 → 400"},
+]
+NOTE_BULLETS = (
+    "- **k1 · kick (play)** A hard raw pulse.  \n  *Code:* `play, pattern \"x...x...\", dur 1/4`\n"
+    "- **b1 · bass (bass)**  \n  *Code:* `lpf 1200 → 400`"
+)
+
+
+def test_code_card_and_history_show_one_bullet_per_player(fake: FakeAgent) -> None:
+    at = start_app()
+    fake.queue({**CONFIRM, "player_notes": NOTES}, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    send(at, "Make a raw techno kick")
+    markdown = [m.value for m in at.markdown]
+    # The explanation sentence, then the bullets below it
+    assert markdown.index("A hard raw kick.") < markdown.index(NOTE_BULLETS)
+
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+    assert not at.exception
+    proposal = [m.markdown[0].value for m in at.chat_message][1]
+    assert proposal == f"A hard raw kick.\n\n{NOTE_BULLETS}\n\n*Next idea: {IDEA}*"  # Same bullets in the history
+
+
+def test_code_card_without_player_notes_shows_no_bullets(fake: FakeAgent) -> None:
+    """Payloads of checkpoints from before Step 54 have no player_notes."""
+    at = at_code_card(fake)
+    assert not any("*Code:*" in m.value for m in at.markdown)
+
+
 # ---------------------------------------------------------------- B: reject -> new proposal
 
 
