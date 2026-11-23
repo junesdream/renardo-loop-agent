@@ -113,6 +113,13 @@ the kick auto-repair in arrangement mode):
    20000 Hz) in the same form (number, list, `linvar` / `sinvar` bounds), runs the full guard again
    and shows *🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)*. No retry, no attempt
    ([Step 56](docs/decisions.md#step-56-direction-guard-deterministic-labels-and-explanation-length)).
+5. **Direction-only requests** (nothing but instrument, direction and filler words, e.g. *"mach die
+   Hi-Hats etwas leiser"*) change only the target parameter: the rest of the named player (pattern,
+   `dur`, sample, synth, notes, other arguments) is reset to the old line with the per-parameter
+   merge, shown as *🔒 Unchanged - not requested: h1 pattern, dur, sample*. If anything was reset or
+   fixed, the explanation and the player's *why* are left empty; the code part shows the real
+   change. Missing values: `amp` counts as 1.0; "darker" without `lpf` keeps the LLM's `lpf` or sets
+   2000 ([Step 57](docs/decisions.md#step-57-direction-only-requests-change-only-the-target-parameter)).
 
 ### Per-player explanation
 
@@ -666,6 +673,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **sc3-plugins are missing:** `crush`, `dist` and `piano` do not load; a possible cause of the weak industrial sounds (not proven).
 - **External knowledge is thin:** only acid, detroit, minimal and industrial techno have their own Wikipedia article (English only); the evaluation runs without `lookup_style_info`.
 - **Modification policy:** target detection is a word list (English, common German words, small typos via difflib); a comment without any instrument and without "add" ("make it darker") is not restricted, only the removal guard and the fixed kick after Keep apply; "add more energy" counts as a change, not a new layer. The policy protects the *other* players, not unrequested changes inside the named one ("make the hi-hat darker" also changed the hi-hat rhythm), and an "add a synth" request may still edit the existing synth. Restored players that were missing go to the top of the code.
+- **Direction-only detection is a word list:** filler words only in English and German; any other word (*"etwas mehr Druck"*, a player name like `h1`) makes the request a normal one, and then only the Step 56 guard applies. After a reset the proposal has no explanation text, only the code part and the 🔒 / 🔧 lines.
 - **Direction guard is narrow:** only English and German direction words (no "softer", which is ambiguous), only `amp` and `lpf`, only simple value forms (a number, a list of numbers, `linvar` / `sinvar([a, b], …)`); other forms (`var`, patterns, expressions) and values that were not set before are skipped. It needs a named instrument ("make it darker" has no guard), and the fix is a fixed factor, not a musical judgement.
 - **Multi-part requests are done only in part:** *"a pad AND a third melody"* gave only one of the two. The policy allows both layers but does not check that each requested part is there. Improvement: split the comment into requested layers and let validate send one hint per missing layer (like the plan-layer check in arrangement mode).
 - **Inconsistent scales across players:** one loop had the pad in `Scale.minor`, the bass in `Scale.minorPentatonic` and the pluck in `Scale.majorPentatonic`, which can clash. Improvement: one `Scale.default` per loop (set by the first proposal, kept like the kick), plus a validate check that player `scale=` values fit it.

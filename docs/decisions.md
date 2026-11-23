@@ -1059,3 +1059,21 @@ C) **Detailed level with player notes.** On both levels the explanation is a sum
 
 **Learned:** When the request has a measurable direction, check the direction, not the wording. And every rule the prompt states but the model keeps breaking (label, length, language of parameter names) is a candidate for code.
 
+
+## Step 57: Direction-only requests change only the target parameter
+
+**What:** Live, *"mach die Hi-Hats etwas leiser"*: the LLM made `h1` louder AND changed its pattern and `dur`. The direction guard (Step 56) fixed `amp`, but pattern and `dur` stayed changed, and the explanation and the *why* described only the unrequested changes.
+1. **Detection** (`direction.is_direction_only`): a comment is direction-only when nothing is left after removing the direction words (Step 56), the instrument words (the policy's EN / DE aliases with small typos, kick words like "bass drum") and a short filler list (*make, mach, the, die, den, der, das, a, bit, etwas, bitte, please, noch, slightly, little, more, mehr, ein, wenig, it, them, sie, es*). At least one direction and one instrument word are needed; in doubt (other words, digits, player names) False. A turn is direction-only when every user comment of the turn is (`mod_comments`: chat message and Reject comments, the same path as the policy).
+2. **Reset** (`direction.keep_only_targets`): the named players get their old line plus the target parameter, with the per-parameter merge of Step 50 (`merge_param_changes`). The target value is the LLM's if it moved the right way, else the guard's fix. New players of the named layer are dropped ("new player"), removed ones come back ("removed"). What was reset is stored as `restored_params` (`[{"player": "h1", "params": ["pattern", "dur", "sample"]}]`) in state, payload and the stored `submit_code` call, and shown as *🔒 Unchanged - not requested: h1 pattern, dur, sample* (card caption, history, CLI). The tool result tells the LLM.
+3. **Fallbacks** in direction-only turns: `amp` not set in the old line counts as 1.0 (a proposal without `amp` counts as unchanged, so it is fixed); `lpf` not set and *darker*: the LLM's `lpf` stays if it set one, else `lpf=2000`; `lpf` not set and *brighter*: nothing.
+4. **Text:** if anything was reset or fixed in a direction-only turn (players, parameters or the direction), the explanation and the *why* of the notes are empty; the code part shows the real change (`amp [0.4, 0.8] → [0.32, 0.64]`). No sentences are built in code, because they would not be in the user's language. Without a reset or fix the LLM's text stays.
+- Not affected: requests with more wishes (*"mach den Bass dunkler und wärmer"*: only the Step 56 guard), comments without an instrument, mix turns, arrangement mode.
+
+**Why:** A direction request has one measurable goal. Everything else the LLM changes on top is noise the user did not ask for, and after the fix the LLM's own text described exactly that noise.
+
+**Alternative:**
+- **A hint to the LLM** ("change only the amp of h1"): rejected. It costs an attempt and a call, and Step 52 showed that a retry can lose the request. The merge is deterministic and the result is visible in the 🔒 / 🔧 lines.
+- **Rewrite the explanation in code:** rejected, it would be in English (or need a template per language).
+
+**Learned:** A short true explanation is better than a long wrong one. When the code was corrected, the LLM's text is about a different code; showing the facts and nothing else is the honest answer.
+

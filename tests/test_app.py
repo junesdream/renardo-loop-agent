@@ -473,6 +473,30 @@ def test_direction_fix_is_a_small_line_on_the_card_and_in_the_history(fake: Fake
     assert [c.value for c in at.chat_message[1].caption] == lines
 
 
+def test_reset_parameters_line_on_the_card_and_in_the_history(fake: FakeAgent) -> None:
+    """Step 57: direction-only request; empty explanation, 🔒 parameter line, then the 🔧 line."""
+    at = start_app()
+    payload = {
+        **CONFIRM,
+        "explanation": "",
+        "restored_params": [{"player": "h1", "params": ["pattern", "dur", "sample"]}],
+        "direction_fixes": [{"player": "h1", "param": "amp", "old": "[0.5, 1]", "new": "[0.32, 0.64]", "word": "leiser"}],
+    }
+    fake.queue(payload, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    send(at, "mach die Hi-Hats etwas leiser")
+    lines = [
+        "🔒 Unchanged - not requested: h1 pattern, dur, sample",
+        "🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (leiser)",
+    ]
+    captions = [c.value for c in at.caption]
+    assert captions.index(lines[0]) < captions.index(lines[1])
+
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+    assert not at.exception
+    assert [c.value for c in at.chat_message[1].caption] == lines
+
+
 def test_restored_session_history_shows_the_note_line(fake: FakeAgent) -> None:
     fake.sessions = [T1]
     note = "🔒 Unchanged (not requested): c1 (percussion)"

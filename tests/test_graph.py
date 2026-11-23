@@ -218,6 +218,7 @@ def test_search_then_submit_reaches_confirm(fake_runner: FakeRunner) -> None:
         ],
         "restored_players": [],  # Step 55: nothing restored on a first proposal
         "direction_fixes": [],  # Step 56: no direction word in a first request
+        "restored_params": [],  # Step 57: no direction-only request, nothing reset
         "next_idea": NEXT_IDEA,
         "play_enabled": True,
     }

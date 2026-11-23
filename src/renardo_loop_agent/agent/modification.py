@@ -783,7 +783,7 @@ def restored_entries(players: list[str]) -> list[dict[str, str]]:
 REMOVED_CODE_PART = "removed"
 
 
-def _call_parts(code: str) -> dict[str, tuple[str, list[str]]]:
+def call_parts(code: str) -> dict[str, tuple[str, list[str]]]:
     """Per player of a `p1 >> synth(...)` line: the synth name and the positional argument
     sources ('pads', ['[0, 2, 4]']). The last >> line of a player wins."""
     try:
@@ -801,7 +801,7 @@ def _call_parts(code: str) -> dict[str, tuple[str, list[str]]]:
     return parts
 
 
-def _positional_label(synth: str, index: int) -> str:
+def positional_label(synth: str, index: int) -> str:
     """'pattern' for the first argument of play(), 'notes' for the first of a synth."""
     if index == 0:
         return "pattern" if synth == "play" else "notes"
@@ -823,7 +823,7 @@ def changed_players(previous_code: str, code: str) -> list[str]:
 
 def synth_of(code: str, player: str) -> str | None:
     """The synth (or play) of the player's >> line: 'pads' for a1 >> pads([0, 2])."""
-    parts = _call_parts(code).get(player)
+    parts = call_parts(code).get(player)
     return parts[0] if parts is not None else None
 
 
@@ -836,19 +836,19 @@ def code_part(previous_code: str, code: str, player: str) -> str:
     - removed or stopped: 'removed'"""
     if player in active_players(previous_code) and player not in active_players(code):
         return REMOVED_CODE_PART
-    new_parts = _call_parts(code).get(player)
+    new_parts = call_parts(code).get(player)
     if player not in (player_statements(previous_code) or {}):
         details: list[str] = []
         if new_parts is not None:
             synth, positional = new_parts
             details.append(synth)
-            details += [f"{_positional_label(synth, i)} {source}" for i, source in enumerate(positional)]
+            details += [f"{positional_label(synth, i)} {source}" for i, source in enumerate(positional)]
         sources = param_sources(code)
         for param, value in (sources[0].get(player, {}) if sources else {}).items():
             details.append(value.source if param == "scale" else f"{param} {value.source}")
         return ", ".join(details)
     changes: list[str] = []
-    old_parts = _call_parts(previous_code).get(player)
+    old_parts = call_parts(previous_code).get(player)
     if old_parts is not None and new_parts is not None:
         (old_synth, old_args), (new_synth, new_args) = old_parts, new_parts
         if old_synth != new_synth:
@@ -857,7 +857,7 @@ def code_part(previous_code: str, code: str, player: str) -> str:
             old = old_args[i] if i < len(old_args) else None
             new = new_args[i] if i < len(new_args) else None
             if (_normalized_value(old) if old else None) != (_normalized_value(new) if new else None):
-                changes.append(value_change_text(_positional_label(new_synth, i), old, new))
+                changes.append(value_change_text(positional_label(new_synth, i), old, new))
     changes += [
         value_change_text(param, old, new)
         for name, param, old, new in changed_params(previous_code, code)

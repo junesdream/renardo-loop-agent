@@ -32,6 +32,7 @@ from renardo_loop_agent.agent.state import (
     DIRECTION_FIXED_NOTE,
     KICK_RESTORED_NOTE,
     KICK_RESTORED_TEXT,
+    PARAMS_RESTORED_NOTE,
     PLAYERS_RESTORED_NOTE,
     SUBMIT_OK_TEXT,
     SUBMIT_TOOL_NAME,
@@ -129,6 +130,7 @@ def _with_submit_args(
     notes: list[dict[str, str]] | None = None,
     restored: list[dict[str, str]] | None = None,
     fixes: list[dict[str, str]] | None = None,
+    reset: list[dict[str, Any]] | None = None,
 ) -> AIMessage:
     """Copy of `message` (same id) whose submit_code call `call_id` carries `code`,
     `explanation` and, if given, the built player notes (Step 54) and the restored players
@@ -140,6 +142,8 @@ def _with_submit_args(
         update["restored_players"] = restored
     if fixes:
         update["direction_fixes"] = fixes
+    if reset:
+        update["restored_params"] = reset
     calls = [
         {**call, "args": {**call["args"], **update}} if call["id"] == call_id else call for call in message.tool_calls
     ]
@@ -185,6 +189,8 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
         unrequested: list[str] = []
         restored_players: list[str] = []
         direction_fixes: list[dict[str, str]] = []
+        direction_only = False  # Step 57: every comment of the turn is a direction-only request
+        restored_params: list[dict[str, Any]] = []
         hint_now = False
         schema = SectionCodeArgs if arrange else SubmitCodeArgs
         try:
@@ -249,8 +255,13 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                     # Step 56: "quieter" / "darker" on a named instrument must move its amp / lpf
                     # that way; a wrong or missing move is fixed from the old value (no attempt).
                     # The full check_code() below runs on the fixed code.
-                    guarded, direction_fixes = direction.guard(base, args.code, comments)
-                    if direction_fixes:
+                    # Step 57: a direction-only request ("mach die Hi-Hats etwas leiser") changes
+                    # only the target parameter; the rest of the named players is reset
+                    direction_only = direction.is_direction_turn(comments)
+                    guarded, direction_fixes = direction.guard(base, args.code, comments, fallback=direction_only)
+                    if direction_only:
+                        guarded, restored_params = direction.keep_only_targets(base, guarded, comments)
+                    if guarded != args.code:
                         args = args.model_copy(update={"code": guarded})
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
@@ -289,6 +300,9 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 if direction_fixes:
                     fixed = ", ".join(f"{f['player']} {f['param']} {f['new']}" for f in direction_fixes)
                     ok_text += f" ({DIRECTION_FIXED_NOTE}: {fixed})"
+                if restored_params:
+                    reset = "; ".join(f"{r['player']} {', '.join(r['params'])}".strip() for r in restored_params)
+                    ok_text += f" ({PARAMS_RESTORED_NOTE}: {reset})"
                 content = error or ok_text
             else:
                 content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
@@ -320,6 +334,12 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 # on detailed, one per player); the details are in the player notes
                 count = prompts.EXPLANATION_SENTENCES_BY_LEVEL.get(ctx.explanation, 1)
                 explanation = modification.first_sentences(explanation, count)
+            # Step 57: after a reset or fix in a direction-only turn the LLM's text describes
+            # changes that are gone; a short true answer (the code part and the lines) beats a
+            # long wrong one. No sentences are built here (they would not be in the user's language).
+            silence = direction_only and bool(restored_params or direction_fixes or restored_players)
+            if silence:
+                explanation = ""
             # Step 54: one note per new or changed player, with the code part from the diff
             # (replaces the Step 53 diff sentence in the explanation). Not in arrangement mode
             # and not on plugin parameter turns (mix): their explanation lists every change.
@@ -330,13 +350,18 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                     if param_plan
                     else player_notes.build_player_notes(base, args.code, args.player_notes, restored_players)
                 )
+                if silence:
+                    notes = [{**note, "why": ""} for note in notes]
             messages: list[AnyMessage] = list(tool_messages)
             if kick_restored or restored_players or merge_used or notes is not None:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
                 # with the explanation and the player notes the user saw
                 messages.insert(
-                    0, _with_submit_args(message, submit["id"], args.code, explanation, notes, restored_info, direction_fixes)
+                    0,
+                    _with_submit_args(
+                        message, submit["id"], args.code, explanation, notes, restored_info, direction_fixes, restored_params
+                    ),
                 )
             accepted: dict[str, Any] = {
                 "messages": messages,
@@ -353,6 +378,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 accepted["player_notes"] = notes or []
                 accepted["restored_players"] = restored_info
                 accepted["direction_fixes"] = direction_fixes
+                accepted["restored_params"] = restored_params
             if opening:
                 style = opening_style(state)
                 if style is None:

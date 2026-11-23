@@ -28,6 +28,7 @@ from renardo_loop_agent.music.arrangement import PREFIX_LAYER
 
 RESTORED_LINE_PREFIX = "🔒 Unchanged (not requested): "
 DIRECTION_LINE_PREFIX = "🔧 Direction fixed: "
+PARAMS_LINE_PREFIX = "🔒 Unchanged - not requested: "
 
 # Keys of one built note (state["player_notes"], the confirm payload, the stored submit args)
 NOTE_KEYS = ("player", "instrument", "synth", "why", "code")
@@ -126,12 +127,28 @@ def direction_line(fixes: Any) -> str:
     return DIRECTION_LINE_PREFIX + "; ".join(parts) if parts else ""
 
 
+def params_line(reset: Any) -> str:
+    """'🔒 Unchanged - not requested: h1 pattern, dur, sample' (Step 57); '' without resets."""
+    if not isinstance(reset, list):
+        return ""
+    parts = [
+        " ".join([str(r["player"]), ", ".join(str(p) for p in r.get("params") or [])]).strip()
+        for r in reset
+        if isinstance(r, dict) and r.get("player")
+    ]
+    return PARAMS_LINE_PREFIX + "; ".join(parts) if parts else ""
+
+
 def status_lines(source: Any) -> list[str]:
     """The small lines below the explanation, from a payload or stored submit args: restored
-    players (Step 55), then direction fixes (Step 56)."""
+    players (Step 55), reset parameters (Step 57), then direction fixes (Step 56)."""
     if not isinstance(source, dict):
         return []
-    lines = [restored_line(source.get("restored_players")), direction_line(source.get("direction_fixes"))]
+    lines = [
+        restored_line(source.get("restored_players")),
+        params_line(source.get("restored_params")),
+        direction_line(source.get("direction_fixes")),
+    ]
     return [line for line in lines if line]
 
 

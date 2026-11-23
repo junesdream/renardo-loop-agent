@@ -232,3 +232,117 @@ def test_parameter_names_are_never_translated(level: str) -> None:
     for name in ("dur", "lpf", "hpf", "amp", "sus", "oct", "room", "mix", "pan"):
         assert name in prompts.PARAMETER_NAMES
     assert "never translate" in prompts.PARAMETER_NAMES_RULE and "`dur`" in prompts.PARAMETER_NAMES_RULE
+
+
+# ---------------------------------------------------------------- Step 57: direction-only requests
+
+
+@pytest.mark.parametrize(
+    ("comment", "expected"),
+    [
+        ("mach die Hi-Hats etwas leiser", True),
+        ("make the bass darker", True),
+        ("make the hi-hats a bit quieter", True),
+        ("mach den Bass dunkler und wärmer", False),  # A second wish
+        ("make the bass darker and add swing", False),
+        ("make it darker", False),  # No instrument
+        ("make h1 quieter", False),  # Player name: in doubt False
+        ("make the hats", False),  # No direction
+    ],
+)
+def test_direction_only_detection(comment: str, expected: bool) -> None:
+    assert direction.is_direction_only(comment) is expected
+
+
+LEISER = "mach die Hi-Hats etwas leiser"
+# Live: louder, a new pattern, dur and sample
+LIVE_ANSWER = 'h1 >> play("--[--]-", dur=1/8, amp=[0.5, 1], sample=2)'
+LIVE_NOTE = {"player": "h1", "instrument": "hihat", "why": "A busier rhythm with a brighter sample."}
+PARAMS_LINE = "🔒 Unchanged - not requested: h1 pattern, dur, sample"
+LEISER_FIX_LINE = "🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (leiser)"
+
+
+@pytest.mark.parametrize("decision", ["keep", "reject"])
+def test_live_case_only_amp_changes(decision: str) -> None:
+    answer = submit(with_hats(LIVE_ANSWER), "Busier hats with a new sample.", [LIVE_NOTE])
+    graph, config, payload = run(answer, comment=LEISER, decision=decision)
+    # Old line plus the fixed amp: pattern, dur and sample are back
+    assert payload["code"] == with_hats('h1 >> play("-.-.-.-.", dur=1/4, amp=[0.32, 0.64])')
+    assert payload["restored_params"] == [{"player": "h1", "params": ["pattern", "dur", "sample"]}]
+    assert payload["explanation"] == ""  # The LLM text described the reset changes
+    assert payload["player_notes"] == [
+        {"player": "h1", "instrument": "hihat", "synth": "play", "why": "", "code": "amp [0.4, 0.8] → [0.32, 0.64]"}
+    ]
+    assert player_notes.status_lines(payload) == [PARAMS_LINE, LEISER_FIX_LINE]
+    values = graph.get_state(config).values
+    assert values["restored_params"] == payload["restored_params"] and values["attempts"] == 0
+    [entry] = [m for m in history_from_messages(values["messages"]) if m.get("note")]
+    assert entry["note"] == f"{PARAMS_LINE}\n{LEISER_FIX_LINE}"
+
+
+def test_right_direction_without_extra_changes_keeps_the_llm_text() -> None:
+    quieter = 'h1 >> play("-.-.-.-.", dur=1/4, amp=[0.3, 0.6])'
+    _, _, payload = run(submit(with_hats(quieter), "Quieter hats.", [LIVE_NOTE]), comment=LEISER)
+    assert payload["code"] == with_hats(quieter)
+    assert payload["explanation"] == "Quieter hats."
+    assert payload["player_notes"][0]["why"] == LIVE_NOTE["why"]
+    assert payload["restored_params"] == [] and payload["direction_fixes"] == []
+
+
+def test_right_direction_with_extra_changes_keeps_the_llm_value_and_resets_the_rest() -> None:
+    answer = 'h1 >> play("--[--]-", dur=1/8, amp=[0.3, 0.6])'
+    _, _, payload = run(submit(with_hats(answer), "Busier, quieter hats."), comment=LEISER)
+    assert payload["code"] == with_hats('h1 >> play("-.-.-.-.", dur=1/4, amp=[0.3, 0.6])')  # The LLM's amp stays
+    assert payload["direction_fixes"] == []
+    assert payload["restored_params"] == [{"player": "h1", "params": ["pattern", "dur"]}]
+    assert payload["explanation"] == ""
+
+
+def test_requests_with_more_wishes_are_not_direction_only() -> None:
+    """'... und wärmer': Step 56 still fixes the direction, but nothing else is reset."""
+    answer = submit(with_hats(LIVE_ANSWER), "Busier hats.")
+    _, _, payload = run(answer, comment="mach die Hi-Hats leiser und knackiger")
+    assert "--[--]-" in payload["code"] and "amp=[0.32, 0.64]" in payload["code"]
+    assert payload["restored_params"] == []
+    assert payload["explanation"] == "Busier hats."
+
+
+# Loop without amp on the hats and without lpf on the bass
+PLAIN = BASE.replace(HATS, 'h1 >> play("-.-.-.-.", dur=1/4)').replace(BASS, "b1 >> bass([0, 3], dur=1/2)")
+
+
+def test_fallback_missing_amp_counts_as_1() -> None:
+    code, fixes = direction.guard(PLAIN, PLAIN, ["make the hi-hats quieter"], fallback=True)
+    assert 'h1 >> play("-.-.-.-.", dur=1/4, amp=0.8)' in code
+    assert fixes == [{"player": "h1", "param": "amp", "old": "not set", "new": "0.8", "word": "quieter"}]
+    assert direction.guard(PLAIN, PLAIN, ["make the hi-hats quieter"]) == (PLAIN, [])  # Step 56: skipped
+
+
+def test_fallback_missing_lpf() -> None:
+    # darker, neither the loop nor the LLM sets lpf: 2000
+    code, fixes = direction.guard(PLAIN, PLAIN, ["make the bass darker"], fallback=True)
+    assert "b1 >> bass([0, 3], dur=1/2, lpf=2000)" in code and fixes[0]["new"] == "2000"
+    # darker, the LLM sets lpf: its value stays
+    llm = PLAIN.replace("dur=1/2)", "dur=1/2, lpf=900)")
+    assert direction.guard(PLAIN, llm, ["make the bass darker"], fallback=True) == (llm, [])
+    # brighter without lpf: nothing to do
+    assert direction.guard(PLAIN, PLAIN, ["make the bass brighter"], fallback=True) == (PLAIN, [])
+
+
+def test_graph_fallback_amp_in_a_direction_only_turn() -> None:
+    model = ScriptedModel(responses=[submit(PLAIN, "The loop."), submit(PLAIN, "Quieter hats.")])
+    graph = build_graph(chat_model=model, memory=LongTermMemory(enabled=False))
+    config = {"configurable": {"thread_id": f"dir-{next(_threads)}"}}
+    graph.invoke(initial_state("A loop with kick, hats and bass", play_enabled=False), config)
+    graph.invoke(Command(resume={"decision": "keep"}), config)
+    result = graph.invoke(Command(resume={"feedback": LEISER}), config)
+    payload = result["__interrupt__"][0].value
+    assert 'h1 >> play("-.-.-.-.", dur=1/4, amp=0.8)' in payload["code"]
+    assert player_notes.status_lines(payload) == ["🔧 Direction fixed: h1 amp not set → 0.8 (leiser)"]
+    assert payload["explanation"] == ""
+
+
+def test_params_line_format() -> None:
+    reset = [{"player": "h1", "params": ["pattern", "dur"]}, {"player": "b1", "params": ["removed"]}]
+    assert player_notes.params_line(reset) == "🔒 Unchanged - not requested: h1 pattern, dur; b1 removed"
+    assert player_notes.params_line([]) == "" and player_notes.params_line(None) == ""

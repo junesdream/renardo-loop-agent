@@ -55,6 +55,7 @@ KICK_RESTORED_TEXT = "Kick kept from the previous section."  # Appended to the e
 KICK_RESTORED_NOTE = "kick line restored from previous section"  # Event / tool result note
 PLAYERS_RESTORED_NOTE = "unrequested changes restored from the previous loop"  # Event / tool result note
 DIRECTION_FIXED_NOTE = "direction fixed to match the request"  # Tool result note (Step 56)
+PARAMS_RESTORED_NOTE = "only the requested parameter may change; reset"  # Tool result note (Step 57)
 
 Status = Literal[
     "running",
@@ -152,6 +153,10 @@ class AgentState(TypedDict):
     # "new", "word"}), shown as the line "🔧 Direction fixed: ..."; default [] (also mix turns,
     # arrangement mode, older checkpoints)
     direction_fixes: NotRequired[list[dict[str, str]]]
+    # Step 57: in a direction-only turn, what of the named players was reset to the old loop
+    # ({"player": "h1", "params": ["pattern", "dur", "sample"]}), shown as the line
+    # "🔒 Unchanged - not requested: ..."; default []
+    restored_params: NotRequired[list[dict[str, Any]]]
 
 
 class ArrangeRequest(BaseModel):

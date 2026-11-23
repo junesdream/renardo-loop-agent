@@ -210,6 +210,25 @@ def test_confirm_prints_the_restored_players_line(monkeypatch: pytest.MonkeyPatc
     assert "Hats.\n🔒 Unchanged (not requested): k1 (kick)\n" in capsys.readouterr().out
 
 
+def test_confirm_prints_the_reset_parameters_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Step 57: 🔒 parameter line before the 🔧 line; the empty explanation prints an empty line."""
+    feed(monkeypatch, "c")
+    payload = {
+        "type": "confirm",
+        "code": HATS_ONLY,
+        "explanation": "",
+        "next_idea": "",
+        "restored_params": [{"player": "h1", "params": ["pattern", "dur", "sample"]}],
+        "direction_fixes": [{"player": "h1", "param": "amp", "old": "[0.5, 1]", "new": "[0.32, 0.64]", "word": "leiser"}],
+    }
+    assert answer_confirm(payload) == {"decision": "copy"}
+    out = capsys.readouterr().out
+    assert (
+        "🔒 Unchanged - not requested: h1 pattern, dur, sample\n"
+        "🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (leiser)\n"
+    ) in out
+
+
 def test_confirm_prints_the_direction_fix_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Step 56: own line after the 🔒 line."""
     feed(monkeypatch, "c")
