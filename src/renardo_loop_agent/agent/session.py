@@ -630,8 +630,8 @@ def history_from_messages(
                 if call["name"] == SUBMIT_TOOL_NAME and call["id"] in passed:
                     proposals.append(len(history))
                     entry = {"role": "assistant", "text": _proposal_text(call["args"]), "code": str(call["args"].get("code", ""))}
-                    note = player_notes.restored_line(call["args"].get("restored_players"))
-                    if note:  # Step 55: the "unchanged" line, shown small below the text
+                    note = "\n".join(player_notes.status_lines(call["args"]))
+                    if note:  # Steps 55-56: the 🔒 / 🔧 lines, one per text line, shown small
                         entry["note"] = note
                     history.append(entry)
                 elif call["name"] == REPLY_TOOL_NAME:

@@ -758,6 +758,12 @@ def sentences_without(explanation: str, players: list[str]) -> list[str]:
     return [s for s in sentences if combined is None or not combined.search(s)]
 
 
+def first_sentences(text: str, count: int) -> str:
+    """The first `count` sentences of `text` (Step 56: the explanation length per level)."""
+    sentences = [part.strip() for part in _SENTENCE_END_RE.split(text.strip()) if part.strip()]
+    return " ".join(sentences[:count])
+
+
 def explanation_without_players(explanation: str, players: list[str], note: str = "") -> str:
     """After a restore: drop the sentences that name a restored player or its layer, then append
     `note` if given (param_note of a mix turn). The modification policy passes no note: since

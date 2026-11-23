@@ -217,6 +217,7 @@ def test_search_then_submit_reaches_confirm(fake_runner: FakeRunner) -> None:
             {"player": "k1", "instrument": "kick", "synth": "play", "why": "", "code": 'play, pattern "x...x...x...x...", dur 1/4'}
         ],
         "restored_players": [],  # Step 55: nothing restored on a first proposal
+        "direction_fixes": [],  # Step 56: no direction word in a first request
         "next_idea": NEXT_IDEA,
         "play_enabled": True,
     }

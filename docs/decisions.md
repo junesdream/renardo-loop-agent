@@ -1036,3 +1036,26 @@ C) **Detailed level with player notes.** On both levels the explanation is a sum
 
 **Learned:** Mixed-language prompts need the domain vocabulary taken out before a language detector can judge them; measuring the real sentences first showed that the obvious threshold could not work. And texts the app writes deterministically belong in UI elements with their own fields, not in the agent's text.
 
+
+## Step 56: Direction guard, deterministic labels and explanation length
+
+**What:** Four fixes after live tests (loop mode).
+1. **Direction guard** (`agent/direction.py`, used in `validate` after the modification policy). Live, *"make the hi-hats a bit quieter"* turned `h1` amp `[0.4, 0.8]` into `[0.5, 1]`.
+   - Direction words in the user's comments of the turn (`mod_comments`: chat messages and Reject comments, the same path as the policy): *quieter, less loud, lower the volume, leiser* → amp down; *louder, lauter* → amp up; *darker, dunkler* → lpf down; *brighter, heller* → lpf up. *softer* is not read as volume (it can mean timbre or attack).
+   - Only for players of the layers the same comment names (`comment_targets`); without an instrument ("make it darker") there is no guard, like the policy. A later comment wins; a comment with both directions for one parameter is ignored for it.
+   - Compared value: number; list → mean; `linvar` / `sinvar([a, b], …)` → mean of a and b. Every other form, and a value that is missing in the old or the new code, is skipped (documented in the module).
+   - Wrong direction or unchanged: the value is set from the OLD value in the same form (number, list element by element, ramp bounds; other ramp arguments kept): amp ×0.8 / ×1.2 (at most 1.0, 2 decimals), lpf ×0.7 / ×1.4 (100 to 20000 Hz, whole Hz). A value already at the limit is left alone. Then the full `check_code()` runs; the fix is no attempt.
+   - New field `direction_fixes` (player, param, old = the proposal's value, new, word) in state, payload and the stored `submit_code` call; the UI shows *🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)* as a caption below the 🔒 line, the same in the history (the message's `note`, one caption per line) and in the CLI. The tool result tells the LLM what was fixed. The player bullet's code part is built from the fixed code.
+   - Mix turns and arrangement mode do not use it.
+2. **Instrument label from the prefix:** the player note's instrument is the layer of the player prefix (`PREFIX_LAYER`, the policy's mapping); the LLM's value only for an unknown prefix. Live, `b1` was shown as *jbass (jbass)*, now *bass (jbass)*.
+3. **Explanation length enforced:** after validate the explanation is cut to the first sentence (short) or the first two (detailed) with the policy's sentence splitter (`modification.first_sentences`). Live, detailed got three sentences, one per player. Loop mode only, not on mix turns (their explanation is built in code).
+4. **Parameter names stay code:** new prompt rule `PARAMETER_NAMES_RULE`: `dur`, `lpf`, `hpf`, `amp`, `sus`, `oct`, `room`, `mix`, `pan` are never translated and are written as code. Live, *dur* became the German *Dur* (major key).
+
+**Why:** A request with a direction is easy to check in code, and a loop that gets louder after "quieter" breaks trust at once. Labels, length and parameter names are facts or format rules the LLM kept breaking; code can hold them every time.
+
+**Alternative:**
+- **A hint to the LLM with a retry** (like the policy's fix hint): rejected. It costs an attempt and an LLM call, and the retry can go wrong again (Step 52 showed that a retry can lose the request). The deterministic fix from the old value is predictable and visible to the user.
+- **A guard for every parameter:** rejected for now; for `dur`, `room` or `pan` the "right" direction of a comment is not clear enough.
+
+**Learned:** When the request has a measurable direction, check the direction, not the wording. And every rule the prompt states but the model keeps breaking (label, length, language of parameter names) is a candidate for code.
+

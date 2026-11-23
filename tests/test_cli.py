@@ -210,6 +210,25 @@ def test_confirm_prints_the_restored_players_line(monkeypatch: pytest.MonkeyPatc
     assert "Hats.\n🔒 Unchanged (not requested): k1 (kick)\n" in capsys.readouterr().out
 
 
+def test_confirm_prints_the_direction_fix_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Step 56: own line after the 🔒 line."""
+    feed(monkeypatch, "c")
+    payload = {
+        "type": "confirm",
+        "code": HATS_ONLY,
+        "explanation": "Quieter hats.",
+        "next_idea": "",
+        "restored_players": [{"player": "k1", "instrument": "kick"}],
+        "direction_fixes": [{"player": "h1", "param": "amp", "old": "[0.5, 1]", "new": "[0.32, 0.64]", "word": "quieter"}],
+    }
+    assert answer_confirm(payload) == {"decision": "copy"}
+    out = capsys.readouterr().out
+    assert (
+        "Quieter hats.\n🔒 Unchanged (not requested): k1 (kick)\n"
+        "🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)\n"
+    ) in out
+
+
 def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     scripted_llm(monkeypatch, two_section_plan(), submit(KICK_AND_HATS), submit(HATS_ONLY))
     feed(monkeypatch, "a", "k", "k", "q")  # q: no export

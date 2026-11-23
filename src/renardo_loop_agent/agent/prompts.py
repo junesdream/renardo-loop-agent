@@ -38,6 +38,16 @@ EXPLANATION_LEVELS: tuple[str, ...] = get_args(ExplanationLevel)
 # Step 55: the length of player_notes.why per explanation level; validate cuts a longer why
 WHY_MAX_WORDS_BY_LEVEL: dict[str, int] = {"short": 30, "detailed": 50}
 
+# Step 56: live, "dur" became the German "Dur" (major key) in a German explanation
+PARAMETER_NAMES = ("dur", "lpf", "hpf", "amp", "sus", "oct", "room", "mix", "pan")
+PARAMETER_NAMES_RULE = (
+    f"Renardo parameter names ({', '.join(PARAMETER_NAMES)}) are code: never translate them, in any "
+    "language (dur is not the German \"Dur\"), and write them as code in the text, e.g. `dur`, `lpf`."
+)
+
+# Step 56: validate cuts the explanation to this many sentences (loop mode, not on mix turns)
+EXPLANATION_SENTENCES_BY_LEVEL: dict[str, int] = {"short": 1, "detailed": 2}
+
 # Step 55: on both levels the explanation is a summary without player-by-player text; the
 # level sets how much each player_notes.why says
 EXPLANATION_RULES: dict[str, str] = {
@@ -211,7 +221,7 @@ subprocess, ...). Write plain player lines like k1 >> play("x...", dur=1/4) inst
 - Code comments in generated Renardo code stay English.
 
 ## Language
-{LANGUAGE_RULE} The same applies to reply_only messages. A message starting with \
+{LANGUAGE_RULE} The same applies to reply_only messages. {PARAMETER_NAMES_RULE} A message starting with \
 {LANGUAGE_INSTRUCTION_PREFIX} comes from the application, not from the user: follow it for the \
 reply language only and do not answer it.
 

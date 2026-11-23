@@ -106,11 +106,18 @@ the kick auto-repair in arrangement mode):
 3. If it happens again, those players' lines are put back from the previous loop; the repaired code
    passes the full guard again, and a small line below the explanation says what was kept
    (*🔒 Unchanged (not requested): h1 (hihat)*, [Step 55](docs/decisions.md#step-55-language-of-mixed-prompts-restore-note-as-ui-line-detailed-level-with-player-notes)).
+4. **Direction guard:** a comment that names an instrument and a direction (*quieter / less loud /
+   lower the volume / leiser*, *louder / lauter* → `amp`; *darker / dunkler*, *brighter / heller* →
+   `lpf`) must move that player's value that way. If the proposal moves it the wrong way or not at
+   all, `validate` sets it from the old value (amp ×0.8 / ×1.2, at most 1.0; lpf ×0.7 / ×1.4, 100 to
+   20000 Hz) in the same form (number, list, `linvar` / `sinvar` bounds), runs the full guard again
+   and shows *🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)*. No retry, no attempt
+   ([Step 56](docs/decisions.md#step-56-direction-guard-deterministic-labels-and-explanation-length)).
 
 ### Per-player explanation
 
-The explanation is one short sentence; below it the proposal shows one bullet per new or changed
-player (loop mode): **player · instrument (synth)**, *why* it is there (role in the track, sound
+The explanation is one short sentence (cut to one sentence on short and two on detailed, [Step 56](docs/decisions.md#step-56-direction-guard-deterministic-labels-and-explanation-length)); below it the proposal shows one bullet per new or changed
+player (loop mode): **player · instrument (synth)** (the instrument from the player prefix, e.g. `b1` → bass), *why* it is there (role in the track, sound
 character, why it fits the style; written by the LLM into `submit_code.player_notes`, based on the
 `search_sounds` hits with description and mood and on the style info), and *Code:* with the synth or
 pattern and its arguments, or old → new for a change. The code part is built in code from the diff,
@@ -278,6 +285,7 @@ the terminal and shown as a short error.
 | Unsupported genre (e.g. "polka") | Fixed message with the supported styles, no LLM call | No attempt counted; the session waits for a techno request |
 | Recording not started (sclang did not confirm within 5 s) | "SuperCollider did not start the recording …", before any music plays | No; restart SuperCollider (`Renardo.start;` once) and the app, then ⏺ Record again |
 | Save dialog cancelled | "Not saved (cancelled)." | The take stays until the next recording; press Save again |
+| A proposal moves a named instrument the wrong way ("hats quieter" → amp up) | The fixed value plus the line "🔧 Direction fixed: …" | No retry: fixed in code from the old value, no attempt counted |
 
 ---
 
@@ -658,6 +666,7 @@ Official list of the project (Easy 1-5, Medium 1-8, Hard 1-5), in its order.
 - **sc3-plugins are missing:** `crush`, `dist` and `piano` do not load; a possible cause of the weak industrial sounds (not proven).
 - **External knowledge is thin:** only acid, detroit, minimal and industrial techno have their own Wikipedia article (English only); the evaluation runs without `lookup_style_info`.
 - **Modification policy:** target detection is a word list (English, common German words, small typos via difflib); a comment without any instrument and without "add" ("make it darker") is not restricted, only the removal guard and the fixed kick after Keep apply; "add more energy" counts as a change, not a new layer. The policy protects the *other* players, not unrequested changes inside the named one ("make the hi-hat darker" also changed the hi-hat rhythm), and an "add a synth" request may still edit the existing synth. Restored players that were missing go to the top of the code.
+- **Direction guard is narrow:** only English and German direction words (no "softer", which is ambiguous), only `amp` and `lpf`, only simple value forms (a number, a list of numbers, `linvar` / `sinvar([a, b], …)`); other forms (`var`, patterns, expressions) and values that were not set before are skipped. It needs a named instrument ("make it darker" has no guard), and the fix is a fixed factor, not a musical judgement.
 - **Multi-part requests are done only in part:** *"a pad AND a third melody"* gave only one of the two. The policy allows both layers but does not check that each requested part is there. Improvement: split the comment into requested layers and let validate send one hint per missing layer (like the plan-layer check in arrangement mode).
 - **Inconsistent scales across players:** one loop had the pad in `Scale.minor`, the bass in `Scale.minorPentatonic` and the pluck in `Scale.majorPentatonic`, which can clash. Improvement: one `Scale.default` per loop (set by the first proposal, kept like the kick), plus a validate check that player `scale=` values fit it.
 - **Duplicate check vs. modification policy:** in the same live test, follow-up turns failed because, after the fix hint, the model's next loop (or the loop after the restore) was identical to a recent proposal, and the duplicate check counted that as a failed attempt. Improvement: skip the duplicate check for a code that only differs from the base by the requested layers, or compare against proposals of other turns only.

@@ -100,8 +100,8 @@ def user() -> str:
 
 
 def add_message(role: str, text: str, code: str | None = None, note: str = "") -> None:
-    """Append to the chat history; `note` is a small line below the text (the restored players,
-    Step 55), `code` is rendered with st.code below that."""
+    """Append to the chat history; `note` holds the small lines below the text (restored players,
+    direction fixes; one per text line), `code` is rendered with st.code below that."""
     message: dict[str, Any] = {"role": role, "text": text}
     if note:
         message["note"] = note
@@ -395,7 +395,7 @@ def decide(payload: dict[str, Any], decision: str, comment: str = "") -> None:
         "assistant",
         proposal.strip(),
         code=payload.get("code", ""),
-        note=player_notes.restored_line(payload.get("restored_players")),
+        note="\n".join(player_notes.status_lines(payload)),
     )
     if decision == "keep":  # Kept loops get stars (stored with the loop in the long-term memory)
         st.session_state.messages[-1].update(rate_code=payload.get("code", ""), rate_id=st.session_state.card_id)
@@ -506,9 +506,8 @@ def code_card(payload: dict[str, Any]) -> None:
         bullets = player_notes.notes_markdown(payload.get("player_notes"))
         if bullets:  # Step 54: one bullet per new or changed player
             st.markdown(bullets)
-        restored = player_notes.restored_line(payload.get("restored_players"))
-        if restored:  # Step 55: a small line, not part of the agent's text
-            st.caption(restored)
+        for line in player_notes.status_lines(payload):  # Steps 55-56: small lines, not agent text
+            st.caption(line)
         if payload.get("next_idea"):
             st.info(f"Next idea: {payload['next_idea']}")
         st.code(payload.get("code", ""), language="python", wrap_lines=True)
@@ -619,8 +618,8 @@ def main() -> None:
         with st.chat_message(message["role"]):
             if message["text"]:
                 st.markdown(message["text"])
-            if message.get("note"):
-                st.caption(message["note"])
+            for line in str(message.get("note") or "").splitlines():  # One caption per 🔒 / 🔧 line
+                st.caption(line)
             if message.get("code"):
                 st.code(message["code"], language="python", wrap_lines=True)
             if message.get("rate_code"):

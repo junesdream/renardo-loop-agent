@@ -455,6 +455,24 @@ def test_restored_players_are_a_small_line_on_the_card_and_in_the_history(fake: 
     assert proposal.caption[0].value == line  # Same line in the history
 
 
+def test_direction_fix_is_a_small_line_on_the_card_and_in_the_history(fake: FakeAgent) -> None:
+    """Step 56: 🔧 line below the 🔒 line, both as captions, the same in the history."""
+    at = start_app()
+    fixes = [{"player": "h1", "param": "amp", "old": "[0.5, 1]", "new": "[0.32, 0.64]", "word": "quieter"}]
+    restored = [{"player": "k1", "instrument": "kick"}]
+    payload = {**CONFIRM, "restored_players": restored, "direction_fixes": fixes}
+    fake.queue(payload, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    send(at, "make the hi-hats a bit quieter")
+    lines = ["🔒 Unchanged (not requested): k1 (kick)", "🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)"]
+    captions = [c.value for c in at.caption]
+    assert captions.index(lines[0]) < captions.index(lines[1])
+
+    fake.queue(FEEDBACK, status="awaiting_feedback")
+    card_button(at, "copy").click().run()
+    assert not at.exception
+    assert [c.value for c in at.chat_message[1].caption] == lines
+
+
 def test_restored_session_history_shows_the_note_line(fake: FakeAgent) -> None:
     fake.sessions = [T1]
     note = "🔒 Unchanged (not requested): c1 (percussion)"

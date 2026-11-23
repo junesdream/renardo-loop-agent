@@ -66,6 +66,7 @@ def make_hitl(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[s
             "explanation": state.get("explanation", ""),
             "player_notes": list(state.get("player_notes") or []),  # Step 54; missing: []
             "restored_players": list(state.get("restored_players") or []),  # Step 55; missing: []
+            "direction_fixes": list(state.get("direction_fixes") or []),  # Step 56; missing: []
             "next_idea": state.get("next_idea", ""),
             "play_enabled": state.get("play_enabled", False),
         }

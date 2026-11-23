@@ -54,6 +54,7 @@ SECTION_ACTIONS = ("retry",)
 KICK_RESTORED_TEXT = "Kick kept from the previous section."  # Appended to the explanation
 KICK_RESTORED_NOTE = "kick line restored from previous section"  # Event / tool result note
 PLAYERS_RESTORED_NOTE = "unrequested changes restored from the previous loop"  # Event / tool result note
+DIRECTION_FIXED_NOTE = "direction fixed to match the request"  # Tool result note (Step 56)
 
 Status = Literal[
     "running",
@@ -147,6 +148,10 @@ class AgentState(TypedDict):
     # "instrument": "hihat"}), shown as the line "🔒 Unchanged (not requested): ..." instead of a
     # sentence in the explanation; default [] (also for mix turns and older checkpoints)
     restored_players: NotRequired[list[dict[str, str]]]
+    # Step 56: values the direction guard fixed ({"player", "param", "old" (the proposal's value),
+    # "new", "word"}), shown as the line "🔧 Direction fixed: ..."; default [] (also mix turns,
+    # arrangement mode, older checkpoints)
+    direction_fixes: NotRequired[list[dict[str, str]]]
 
 
 class ArrangeRequest(BaseModel):

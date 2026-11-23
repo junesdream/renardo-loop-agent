@@ -13,6 +13,8 @@ turns them into the notes the user sees, deterministically and without a retry:
 The formatters are shared by the code card, the chat history (also after a restore from a
 checkpoint) and the CLI, so all show the same text. Step 55 adds the line for the players the
 modification policy restored (restored_line), which used to be a sentence in the explanation.
+Step 56: the instrument label comes from the player prefix (the LLM's value only for an unknown
+prefix), and the direction guard's fixes get their own line (direction_line).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from renardo_loop_agent.agent.graph_tools import PlayerNote
 from renardo_loop_agent.music.arrangement import PREFIX_LAYER
 
 RESTORED_LINE_PREFIX = "🔒 Unchanged (not requested): "
+DIRECTION_LINE_PREFIX = "🔧 Direction fixed: "
 
 # Keys of one built note (state["player_notes"], the confirm payload, the stored submit args)
 NOTE_KEYS = ("player", "instrument", "synth", "why", "code")
@@ -45,7 +48,8 @@ def build_player_notes(
         result.append(
             {
                 "player": player,
-                "instrument": (note.instrument if note is not None else "") or PREFIX_LAYER.get(player[0], ""),
+                # Step 56: from the prefix (live, the LLM labelled b1 "jbass", its synth)
+                "instrument": PREFIX_LAYER.get(player[0]) or (note.instrument if note is not None else ""),
                 "synth": synth,
                 "why": note.why if note is not None else "",
                 "code": modification.code_part(previous_code, code, player),
@@ -108,6 +112,27 @@ def restored_line(restored: Any) -> str:
         if isinstance(r, dict) and r.get("player")
     ]
     return RESTORED_LINE_PREFIX + ", ".join(labels) if labels else ""
+
+
+def direction_line(fixes: Any) -> str:
+    """'🔧 Direction fixed: h1 amp [0.5, 1] → [0.32, 0.64] (quieter)'; '' without fixes."""
+    if not isinstance(fixes, list):
+        return ""
+    parts = [
+        f"{f['player']} {f['param']} {f['old']} → {f['new']} ({f['word']})"
+        for f in fixes
+        if isinstance(f, dict) and all(f.get(key) for key in ("player", "param", "old", "new", "word"))
+    ]
+    return DIRECTION_LINE_PREFIX + "; ".join(parts) if parts else ""
+
+
+def status_lines(source: Any) -> list[str]:
+    """The small lines below the explanation, from a payload or stored submit args: restored
+    players (Step 55), then direction fixes (Step 56)."""
+    if not isinstance(source, dict):
+        return []
+    lines = [restored_line(source.get("restored_players")), direction_line(source.get("direction_fixes"))]
+    return [line for line in lines if line]
 
 
 def proposal_markdown(explanation: str, notes: Any) -> str:

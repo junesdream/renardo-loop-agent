@@ -13,7 +13,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from pydantic import ValidationError
 
-from renardo_loop_agent.agent import modification, player_notes, prompts
+from renardo_loop_agent.agent import direction, modification, player_notes, prompts
 from renardo_loop_agent.agent.graph_tools import (
     WHY_MAX_WORDS,
     WHY_MAX_WORDS_CONTEXT,
@@ -29,6 +29,7 @@ from renardo_loop_agent.agent.nodes.common import (
     opening_style,
 )
 from renardo_loop_agent.agent.state import (
+    DIRECTION_FIXED_NOTE,
     KICK_RESTORED_NOTE,
     KICK_RESTORED_TEXT,
     PLAYERS_RESTORED_NOTE,
@@ -127,6 +128,7 @@ def _with_submit_args(
     explanation: str,
     notes: list[dict[str, str]] | None = None,
     restored: list[dict[str, str]] | None = None,
+    fixes: list[dict[str, str]] | None = None,
 ) -> AIMessage:
     """Copy of `message` (same id) whose submit_code call `call_id` carries `code`,
     `explanation` and, if given, the built player notes (Step 54) and the restored players
@@ -136,6 +138,8 @@ def _with_submit_args(
         update["player_notes"] = notes
     if restored:
         update["restored_players"] = restored
+    if fixes:
+        update["direction_fixes"] = fixes
     calls = [
         {**call, "args": {**call["args"], **update}} if call["id"] == call_id else call for call in message.tool_calls
     ]
@@ -180,6 +184,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
         nothing_fixed = False
         unrequested: list[str] = []
         restored_players: list[str] = []
+        direction_fixes: list[dict[str, str]] = []
         hint_now = False
         schema = SectionCodeArgs if arrange else SubmitCodeArgs
         try:
@@ -240,6 +245,13 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                         args = args.model_copy(update={"code": restored})
                         restored_players = unrequested
                     unrequested = []
+                if not param_plan and not unrequested:
+                    # Step 56: "quieter" / "darker" on a named instrument must move its amp / lpf
+                    # that way; a wrong or missing move is fixed from the old value (no attempt).
+                    # The full check_code() below runs on the fixed code.
+                    guarded, direction_fixes = direction.guard(base, args.code, comments)
+                    if direction_fixes:
+                        args = args.model_copy(update={"code": guarded})
             result = check_code(args.code, kick_rule=kick_rule_from_state(state))
             error = None if result.ok else result.to_feedback()
             if error is None and arrange:
@@ -274,6 +286,9 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 ok_text = f"{SUBMIT_OK_TEXT} ({KICK_RESTORED_NOTE})" if kick_restored else SUBMIT_OK_TEXT
                 if restored_players:
                     ok_text = f"{SUBMIT_OK_TEXT} ({PLAYERS_RESTORED_NOTE}: {', '.join(restored_players)})"
+                if direction_fixes:
+                    fixed = ", ".join(f"{f['player']} {f['param']} {f['new']}" for f in direction_fixes)
+                    ok_text += f" ({DIRECTION_FIXED_NOTE}: {fixed})"
                 content = error or ok_text
             else:
                 content = f"Skipped: {SUBMIT_TOOL_NAME} was called in the same turn."
@@ -300,6 +315,11 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 # field (restored_players), shown as a small line by the UI and the CLI
                 explanation = modification.explanation_without_players(explanation, restored_players)
             restored_info = modification.restored_entries(restored_players) if restored_players and not param_plan else []
+            if not arrange and not param_plan:
+                # Step 56: the LLM did not keep the length the level asks for (live: 3 sentences
+                # on detailed, one per player); the details are in the player notes
+                count = prompts.EXPLANATION_SENTENCES_BY_LEVEL.get(ctx.explanation, 1)
+                explanation = modification.first_sentences(explanation, count)
             # Step 54: one note per new or changed player, with the code part from the diff
             # (replaces the Step 53 diff sentence in the explanation). Not in arrangement mode
             # and not on plugin parameter turns (mix): their explanation lists every change.
@@ -315,7 +335,9 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 # Same message id: add_messages replaces the stored submit_code call in place, so
                 # the history (and the restored chat) shows the repaired code that was accepted,
                 # with the explanation and the player notes the user saw
-                messages.insert(0, _with_submit_args(message, submit["id"], args.code, explanation, notes, restored_info))
+                messages.insert(
+                    0, _with_submit_args(message, submit["id"], args.code, explanation, notes, restored_info, direction_fixes)
+                )
             accepted: dict[str, Any] = {
                 "messages": messages,
                 "code": args.code,
@@ -330,6 +352,7 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 accepted["players_restored"] = restored_players
                 accepted["player_notes"] = notes or []
                 accepted["restored_players"] = restored_info
+                accepted["direction_fixes"] = direction_fixes
             if opening:
                 style = opening_style(state)
                 if style is None:
