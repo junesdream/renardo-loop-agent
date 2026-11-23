@@ -273,13 +273,16 @@ def make_validate(ctx: NodeContext) -> Callable[[AgentState], dict[str, Any]]:
                 explanation = merged_explanation(
                     str(merge_plan["plugin"]), label, base, args.code, args.explanation, restored_players, merge_auto  # type: ignore[index]
                 )
-            elif restored_players:
-                note = (
-                    modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
-                    if param_plan
-                    else None
-                )
+            elif restored_players and param_plan:
+                note = modification.param_note(str(param_plan.get("label") or ""), allowed, restored_players)
                 explanation = modification.explanation_without_players(explanation, restored_players, targets, note=note)
+            elif restored_players:
+                # Step 53: the requested change is explained from the diff when the LLM's
+                # remaining sentences do not mention it (they may have been dropped with a
+                # restored player)
+                explanation = modification.explanation_after_restore(
+                    explanation, base, args.code, restored_players, targets
+                )
             messages: list[AnyMessage] = list(tool_messages)
             if kick_restored or restored_players or merge_used:
                 # Same message id: add_messages replaces the stored submit_code call in place, so

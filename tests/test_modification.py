@@ -426,3 +426,72 @@ def test_graph_missing_request_keeps_the_hint_path() -> None:
     hints = [t for t in tool_texts(graph, config) if "asked only about: synth, pad" in t and "c1 (percussion)" in t]
     assert len(hints) == 1
     assert len(model.received) == 3
+
+
+# ---------------------------------------------------------------- Step 53: explanation from the diff after a restore
+
+
+def explained_turn(base: str, comment: str, code: str, explanation: str) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """`base` is proposed and kept, then `comment` is answered with `code` and `explanation`.
+    Returns (graph, config, proposal payload)."""
+    model = ScriptedModel(responses=[submit(base, "The loop."), submit(code, explanation)])
+    graph = build_graph(chat_model=model, memory=LongTermMemory(enabled=False))
+    config = {"configurable": {"thread_id": f"mod-{next(_threads)}"}}
+    graph.invoke(initial_state("A loop with kick, hats, bass and percussion", play_enabled=False), config)
+    graph.invoke(Command(resume={"decision": "keep"}), config)
+    result = graph.invoke(Command(resume={"feedback": comment}), config)
+    assert len(model.received) == 2  # No hint turn in these cases
+    return graph, config, proposal(result)
+
+
+def test_change_sentences_for_added_changed_and_removed_players() -> None:
+    new_pad = f"{BASE}\na1 >> pads([0, 2, 4, 5], dur=8, amp=0.3, scale=Scale.minor)"
+    assert modification.change_sentence(BASE, new_pad, "a1") == (
+        "Added a1 (pad): pads, notes [0, 2, 4, 5], dur 8, amp 0.3, Scale.minor."
+    )
+    loud = BASE.replace(BASS, "b1 >> bass([0, 3], dur=1/2, lpf=350, amp=0.8)")
+    quiet = BASE.replace(BASS, "b1 >> bass([0, 3], dur=1/2, lpf=250, amp=0.6)")
+    assert modification.change_sentence(loud, quiet, "b1") == "Changed b1 (bass): lpf 350 → 250, amp 0.8 → 0.6."
+    assert modification.change_sentence(BASE, f"{KICK}\n{BASS}", "h1") == "Removed h1 (hihat)."
+
+
+def test_live_case_pad_sentence_dropped_with_c1_is_explained_from_the_diff() -> None:
+    """Live test: the only LLM sentence named the pad and c1 together, so it was dropped with the
+    restored c1 and the user learned nothing about the new pad."""
+    graph, config, payload = explained_turn(
+        TRACE_BASE, IDEA, PAD_AND_PERC, "Added a soft pad for atmosphere and depth and made the snare in c1 busier."
+    )
+    assert payload["code"] == PAD_ONLY
+    assert graph.get_state(config).values["players_restored"] == ["c1"]
+    assert payload["explanation"] == (
+        "Added a1 (pad): pads, notes [0, 2, 4], dur 8, amp 0.4. "
+        "Kept unchanged as you asked only about synth, pad: c1 (percussion)."
+    )
+    assert "busier" not in payload["explanation"]  # Nothing about the restored c1 change
+
+
+def test_pad_explained_in_its_own_sentence_gets_no_diff_sentence() -> None:
+    _, _, payload = explained_turn(
+        TRACE_BASE, IDEA, PAD_AND_PERC, "Added a soft pad for atmosphere and depth. Made the snare busier."
+    )
+    assert payload["explanation"] == (
+        "Added a soft pad for atmosphere and depth. Kept unchanged as you asked only about synth, pad: c1 (percussion)."
+    )
+    assert "Added a1" not in payload["explanation"]
+
+
+def test_changed_requested_player_is_explained_with_old_and_new_values() -> None:
+    graph, config, payload = explained_turn(BASE, "Make the bass darker.", BASS_AND_KICK, "Punchier kick for more drive.")
+    assert payload["code"] == f"{KICK}\n{HATS}\n{DARK_BASS}"
+    assert graph.get_state(config).values["players_restored"] == ["k1"]
+    assert payload["explanation"] == (
+        "Changed b1 (bass): lpf 1200 → 400. Kept unchanged as you asked only about bass: k1 (kick)."
+    )
+
+
+def test_explanation_without_restore_stays_unchanged() -> None:
+    graph, config, payload = explained_turn(
+        BASE, "Make the bass darker.", f"{KICK}\n{HATS}\n{DARK_BASS}", "Lower filter for a warmer sound."
+    )
+    assert graph.get_state(config).values["players_restored"] == []
+    assert payload["explanation"] == "Lower filter for a warmer sound."  # No diff sentence, no note

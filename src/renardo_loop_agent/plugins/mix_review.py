@@ -42,7 +42,11 @@ from langchain_core.tools import StructuredTool
 from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, Field, ValidationError
 
-from renardo_loop_agent.agent.modification import changed_params, changes_text
+from renardo_loop_agent.agent.modification import (
+    changed_params,
+    changes_text,
+    value_change_text,
+)
 from renardo_loop_agent.music.arrangement import PREFIX_LAYER
 from renardo_loop_agent.plugins import PluginAction, PluginSpec, TurnPlan
 
@@ -490,7 +494,7 @@ def explain_turn(base: str, accepted: str) -> str:
     lines = []
     for player, param, old, new in changed_params(base, accepted):
         label = _label(players[player]) if player in players else player
-        change = f"{param} {old if old is not None else 'not set'} → {new if new is not None else 'removed'}"
+        change = value_change_text(param, old, new)
         issue = issue_of.get((player, param))
         lines.append(f"- {issue.rule} {label}: {change} – {issue.short}" if issue else f"- {label}: {change}")
     blocks = ["\n".join(lines) if lines else "No mix value changed."]

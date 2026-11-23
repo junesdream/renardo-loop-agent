@@ -965,3 +965,25 @@ Fix (`modification.restore_unrequested`, `requested_change_made`; used in `valid
 - **Restore at once also without targets.** Rejected for now: without targets there is no requested change to check, so the hint stays the way to get one.
 
 **Learned:** Step 44 rejected the immediate restore for consistency ("the hint lets the model write a fitting explanation"). The trace shows the price: the hint invites a new attempt that can lose the request. The deterministic note after the restore explains enough.
+
+
+## Step 53: Explanation from the diff after a restore
+
+**What:** Follow-up fix to Step 52 (live test). *"add a soft synth pad to create atmosphere and depth"*: `a1` (pads) was added and the `c1` change was restored correctly, but the explanation was only "Kept unchanged as you asked only about synth, pad: …". The LLM had described the pad and the restored player in the same sentence, so `sentences_without` dropped that sentence and the user learned nothing about the new pad.
+
+Fix (`modification.explanation_after_restore`, used in `validate` for every restore of the modification policy, at once (Step 52) and after the hint):
+- The LLM sentences that name no restored player stay, as before.
+- Each requested player (added, changed or removed against `mod_base`) that the remaining sentences do not mention by name or layer word gets one sentence from the diff:
+  - added: "Added a1 (pad): pads, notes [0, 2, 4, 5], dur 8, amp 0.3, Scale.minor."
+  - changed, in the style of the mix review lines: "Changed b1 (bass): lpf 350 → 250, amp 0.8 → 0.6." (synth, notes / pattern and keyword values)
+  - removed on request: "Removed h1 (hihat)."
+- Order: diff sentences, remaining LLM sentences, the "Kept unchanged" note.
+- Without a restore the explanation is unchanged. Arrangement mode, the kick rule and the mix-only policy (Step 48/50) are unchanged.
+- The value formatter of the mix review lines (`value_change_text`) moved next to `changed_params` in `modification.py`; the mix review plugin imports it, the graph knows no plugin names.
+
+**Why:** This is a coding agent for learning: the explanation of the requested change is required, not optional. The restore made the code right but could leave the explanation empty.
+
+**Alternative:**
+- **Ask the LLM for a new explanation after the restore.** Rejected: an extra call costs money and latency, and the new text can be wrong again (it may describe the restored change once more).
+
+**Learned:** Whoever filters text has to check that the important part is still there. Dropping sentences about restored players was right, but nothing checked that the requested change was still explained.

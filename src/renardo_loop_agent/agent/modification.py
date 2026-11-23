@@ -14,6 +14,10 @@ removed) and only changes other players on top, those players are put back at on
 the hint and without an attempt. The hint stays for proposals that miss the requested change,
 whose restored code fails the guard, or that come without targets ('make it darker').
 
+Step 53: after every restore, a requested player (added, changed or removed) that the remaining
+explanation does not mention gets one sentence built from the code diff, so the user always
+learns what the requested change does.
+
 Step 44 (live test): layer words in English and German, small typos (difflib, instrument words
 only), an "add ..." request without an instrument as a new layer (all existing players stay),
 no unrequested removal of a player, and the kick unchanged after the first Keep unless the user
@@ -698,6 +702,12 @@ def changed_params(previous_code: str, code: str) -> list[tuple[str, str, str | 
     return result
 
 
+def value_change_text(param: str, old: str | None, new: str | None) -> str:
+    """'amp 0.9 → 0.6'; a value that was not set or is gone reads 'not set' / 'removed'. Shared by
+    the mix review lines (Step 50) and the diff sentences after a restore (Step 53)."""
+    return f"{param} {old if old is not None else 'not set'} → {new if new is not None else 'removed'}"
+
+
 def changes_text(changes: dict[str, dict[str, str]]) -> str:
     """'c1 amp (suggested 0.7); a1 hpf (suggested 200)' for the hint."""
     return "; ".join(
@@ -750,6 +760,14 @@ def sentences_without(explanation: str, players: list[str]) -> list[str]:
     return [s for s in sentences if combined is None or not combined.search(s)]
 
 
+def restored_note(players: list[str], targets: list[str]) -> str:
+    """'Kept unchanged as you asked only about bass: k1 (kick).' (without targets: '... as you did
+    not ask to change or remove them: ...')."""
+    if targets:
+        return RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
+    return RESTORED_NOTE_UNTARGETED.format(players=players_text(players))
+
+
 def explanation_without_players(
     explanation: str, players: list[str], targets: list[str], note: str | None = None
 ) -> str:
@@ -757,8 +775,115 @@ def explanation_without_players(
     the note. Only the note if nothing is left."""
     kept = sentences_without(explanation, players)
     if note is None:  # Else a caller's own note (e.g. param_note of a mix turn)
-        if targets:
-            note = RESTORED_NOTE_TEMPLATE.format(targets=layer_text(targets), players=players_text(players))
-        else:
-            note = RESTORED_NOTE_UNTARGETED.format(players=players_text(players))
+        note = restored_note(players, targets)
     return " ".join([*kept, note]).strip()
+
+
+# ---------------------------------------------------------------- diff sentences (Step 53)
+
+ADDED_TEMPLATE = "Added {player}{details}."
+CHANGED_TEMPLATE = "Changed {player}{details}."
+REMOVED_TEMPLATE = "Removed {player}."
+
+
+def _call_parts(code: str) -> dict[str, tuple[str, list[str]]]:
+    """Per player of a `p1 >> synth(...)` line: the synth name and the positional argument
+    sources ('pads', ['[0, 2, 4]']). The last >> line of a player wins."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return {}
+    parts: dict[str, tuple[str, list[str]]] = {}
+    for statement in tree.body:
+        player = _statement_player(statement)
+        if player is None or not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.BinOp):
+            continue
+        call = _synth_call_of(statement.value.right)
+        if call is not None and isinstance(call.func, ast.Name):
+            parts[player] = (call.func.id, [ast.get_source_segment(code, arg) or "" for arg in call.args])
+    return parts
+
+
+def _positional_label(synth: str, index: int) -> str:
+    """'pattern' for the first argument of play(), 'notes' for the first of a synth."""
+    if index == 0:
+        return "pattern" if synth == "play" else "notes"
+    return f"argument {index + 1}"
+
+
+def _mentioned(player: str, text: str) -> bool:
+    """True if `text` names the player or a word of its layer ('a1', 'pad', 'chords')."""
+    patterns = [rf"\b{re.escape(player)}\b"]
+    layer = PREFIX_LAYER.get(player[0])
+    if layer is not None:
+        patterns.append(LAYER_WORDS[layer])
+    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+
+
+def changed_players(previous_code: str, code: str) -> list[str]:
+    """Players whose statements differ between the two codes: in the order of `code`, then the
+    players only `previous_code` has. [] if either code does not parse."""
+    before = player_statements(previous_code)
+    after = player_statements(code)
+    if before is None or after is None:
+        return []
+    order = [*after, *[p for p in before if p not in after]]
+    return [
+        p for p in order if [s.normalized for s in before.get(p, [])] != [s.normalized for s in after.get(p, [])]
+    ]
+
+
+def change_sentence(previous_code: str, code: str, player: str) -> str:
+    """One sentence from the diff for a changed player:
+    'Added a1 (pad): pads, notes [0, 2, 4], dur 8, amp 0.4, Scale.minor.'
+    'Changed b1 (bass): lpf 1200 → 400, amp 0.8 → 0.6.'
+    'Removed h1 (hihat).' (gone or stopped)"""
+    label = players_text([player])
+    if player in active_players(previous_code) and player not in active_players(code):
+        return REMOVED_TEMPLATE.format(player=label)
+    old_parts = _call_parts(previous_code).get(player)
+    new_parts = _call_parts(code).get(player)
+    if player not in (player_statements(previous_code) or {}):
+        details: list[str] = []
+        if new_parts is not None:
+            synth, positional = new_parts
+            details.append(synth)
+            details += [f"{_positional_label(synth, i)} {source}" for i, source in enumerate(positional)]
+        sources = param_sources(code)
+        for param, value in (sources[0].get(player, {}) if sources else {}).items():
+            details.append(value.source if param == "scale" else f"{param} {value.source}")
+        return ADDED_TEMPLATE.format(player=label, details=f": {', '.join(details)}" if details else "")
+    changes: list[str] = []
+    if old_parts is not None and new_parts is not None:
+        (old_synth, old_args), (new_synth, new_args) = old_parts, new_parts
+        if old_synth != new_synth:
+            changes.append(value_change_text("synth", old_synth, new_synth))
+        for i in range(max(len(old_args), len(new_args))):
+            old = old_args[i] if i < len(old_args) else None
+            new = new_args[i] if i < len(new_args) else None
+            if (_normalized_value(old) if old else None) != (_normalized_value(new) if new else None):
+                changes.append(value_change_text(_positional_label(new_synth, i), old, new))
+    changes += [
+        value_change_text(param, old, new)
+        for name, param, old, new in changed_params(previous_code, code)
+        if name == player
+    ]
+    return CHANGED_TEMPLATE.format(player=label, details=f": {', '.join(changes)}" if changes else "")
+
+
+def explanation_after_restore(
+    explanation: str, previous_code: str, code: str, players: list[str], targets: list[str]
+) -> str:
+    """Step 53, after a restore of the modification policy: the LLM's sentences that name no
+    restored player (explanation_without_players), plus one diff sentence in front for each
+    requested player (added, changed or removed against `previous_code`) that the remaining
+    sentences do not mention, so the user always learns what the requested change does.
+    Order: diff sentences, remaining LLM sentences, the "Kept unchanged" note."""
+    kept = sentences_without(explanation, players)
+    remaining = " ".join(kept)
+    diff = [
+        change_sentence(previous_code, code, player)
+        for player in changed_players(previous_code, code)
+        if player not in players and not _mentioned(player, remaining)
+    ]
+    return " ".join([*diff, *kept, restored_note(players, targets)]).strip()
