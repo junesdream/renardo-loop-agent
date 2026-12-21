@@ -73,7 +73,7 @@ def test_defaults_are_applied(api_key: None) -> None:
     settings = get_settings()
     assert settings.openrouter_api_key == "test-key"
     assert settings.openrouter_base_url == "https://openrouter.ai/api/v1"
-    assert settings.chat_model == "openai/gpt-4.1-mini"
+    assert settings.chat_model == "anthropic/claude-haiku-5.5"
     assert settings.embedding_model == "openai/text-embedding-3-small"
 
 
@@ -87,9 +87,9 @@ def test_env_values_override_defaults(monkeypatch: pytest.MonkeyPatch, api_key: 
 
 def test_chat_model_uses_settings(api_key: None) -> None:
     chat = get_chat_model()
-    assert chat.model_name == "openai/gpt-4.1-mini"
+    assert chat.model_name == "anthropic/claude-haiku-5.5"
     assert chat.openai_api_base == "https://openrouter.ai/api/v1"
-    assert chat.temperature == 0.7
+    assert chat.temperature is None  # Claude Haiku 5.5 (the default) is not sent a temperature
     assert chat.max_tokens is None
 
 

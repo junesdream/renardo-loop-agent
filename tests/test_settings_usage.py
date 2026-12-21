@@ -63,11 +63,12 @@ def config() -> dict[str, Any]:
 # ---------------------------------------------------------------- 1. model choices and prices
 
 
-def test_model_choices_have_default_openai_anthropic_and_google() -> None:
-    assert settings.DEFAULT_MODEL == "openai/gpt-4.1-mini"
+def test_model_choices_have_the_default_and_the_openai_models() -> None:
+    assert settings.DEFAULT_MODEL == "anthropic/claude-haiku-5.5"
     assert next(iter(settings.MODEL_CHOICES)) == settings.DEFAULT_MODEL
-    providers = {model.split("/")[0] for model in settings.MODEL_CHOICES}
-    assert {"openai", "anthropic", "google"} <= providers
+    app_models = set(settings.app_model_choices())
+    assert {"openai/gpt-4.1-mini", "openai/gpt-4.1"} <= app_models  # Still offered, no longer the default
+    assert "google/gemini-2.5-flash" not in settings.MODEL_CHOICES  # Gone from OpenRouter
     for choice in settings.MODEL_CHOICES.values():
         assert choice.input_usd_per_m > 0 and choice.output_usd_per_m > 0
 

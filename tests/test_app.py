@@ -2033,7 +2033,9 @@ def test_model_dropdown_offers_the_model_choices_with_prices(fake: FakeAgent) ->
     labels = list(at.selectbox(key="model").options)  # Formatted labels
     assert labels == [ui_dev.model_label(model) for model in settings.app_model_choices()]
     assert not any("judge" in label for label in labels)  # The evaluation's judge is not offered
-    assert labels[0].startswith("GPT-4.1 mini (default) · $0.40 / $1.60")
+    default = settings.MODEL_CHOICES[settings.DEFAULT_MODEL]  # The default comes first, with its prices
+    assert labels[0].startswith(f"{default.label} · ${default.input_usd_per_m:.2f} / ${default.output_usd_per_m:.2f}")
+    assert "(default)" in labels[0]
 
 
 def test_model_from_env_outside_the_choices_is_offered_too(fake: FakeAgent, monkeypatch: pytest.MonkeyPatch) -> None:

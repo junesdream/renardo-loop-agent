@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import fake_embed
-from helpers import GOOD_CODE, ai, call
+from helpers import GOOD_CODE, ai, call, fake_embed
 from langchain_core.messages import HumanMessage
 
 from renardo_loop_agent import cli

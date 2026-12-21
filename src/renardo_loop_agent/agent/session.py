@@ -77,6 +77,7 @@ RESULT_CHARS = 200
 HELP_QUESTION_CHARS = 500  # Longer help questions are cut
 SAVE_TRACK_OFF = "ERROR: saving is switched off (tool save_track) for this session."
 SESSION_NOT_FOUND = "ERROR: session not found."
+LOOP_NOT_KEPT = "ERROR: could not store the rating (the loop is not in your kept loops)."
 
 
 class SessionAccessError(PermissionError):
@@ -315,7 +316,7 @@ def rate_loop(session: Any, code: str, stars: int) -> str:
     except ValueError as exc:
         return f"ERROR: {exc}"
     if not stored:
-        return "ERROR: could not store the rating (the loop is not in your kept loops)."
+        return LOOP_NOT_KEPT
     return f"OK: rated {stars} star{'s' if stars != 1 else ''}."
 
 
@@ -477,9 +478,11 @@ def clear_memory(user_id: str = DEFAULT_USER) -> str:
     return f"OK: memory cleared ({kept} kept loops, {proposals} recent proposals)."
 
 
-def list_sessions(limit: int = session_index.DEFAULT_LIMIT, user_id: str = DEFAULT_USER) -> list[SessionInfo]:
-    """Saved sessions of `user_id`, most recently used first."""
-    return session_index.list_sessions(limit=limit, user_id=user_id)
+def list_sessions(
+    limit: int = session_index.DEFAULT_LIMIT, user_id: str = DEFAULT_USER, favorites_first: bool = False
+) -> list[SessionInfo]:
+    """Saved sessions of `user_id`, most recently used first (favorites first with the flag)."""
+    return session_index.list_sessions(limit=limit, user_id=user_id, favorites_first=favorites_first)
 
 
 LABEL_TITLE_CHARS = 40
@@ -574,6 +577,22 @@ def rename_session(thread_id: str, title: str | None, user_id: str = DEFAULT_USE
     if not renamed:
         return SESSION_NOT_FOUND
     return "OK: session renamed." if session_index.clean_custom_title(title) else "OK: session name reset."
+
+
+def set_favorite(thread_id: str, favorite: bool, user_id: str = DEFAULT_USER) -> str:
+    """Mark or unmark a saved session of `user_id` as favorite; the list order within a group and
+    updated_at stay. Another user's session is not changed (SESSION_NOT_FOUND).
+
+    Returns 'OK: ...' or 'ERROR: ...' for the UI.
+    """
+    try:
+        changed = session_index.set_favorite(thread_id, favorite, user_id=user_id)
+    except sqlite3.Error as exc:
+        logger.exception("Marking session %s as favorite failed", thread_id)
+        return f"ERROR: could not change the favorite flag: {exc}"
+    if not changed:
+        return SESSION_NOT_FOUND
+    return "OK: session marked as favorite." if favorite else "OK: favorite removed."
 
 
 def delete_session(thread_id: str, user_id: str = DEFAULT_USER) -> str:

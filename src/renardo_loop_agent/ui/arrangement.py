@@ -21,6 +21,13 @@ from pydantic import ValidationError
 from renardo_loop_agent.agent import session as agent
 from renardo_loop_agent.agent.kick_rhythm import kick_line_text
 from renardo_loop_agent.agent.state import SECTION_FAILED
+from renardo_loop_agent.core.ui_defaults import (
+    DEFAULT_MINUTES,
+    MAX_BPM,
+    MAX_MINUTES,
+    MIN_BPM,
+    MIN_MINUTES,
+)
 from renardo_loop_agent.music.arrangement import (
     MAX_SECTION_BARS,
     MIN_SECTION_BARS,
@@ -40,8 +47,6 @@ from renardo_loop_agent.ui import playback as ui_playback
 from renardo_loop_agent.ui import recording as ui_recording
 
 SECTION_NAMES: tuple[str, ...] = get_args(SectionName)
-MIN_MINUTES, MAX_MINUTES, DEFAULT_MINUTES = 3, 10, 6
-MIN_BPM, MAX_BPM = 100, 180
 KICK_BADGES = {
     "four_on_floor": ("kick: four on the floor", "blue"),
     "free": ("kick: free", "orange"),

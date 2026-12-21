@@ -23,6 +23,7 @@ from renardo_loop_agent.agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, T
 from renardo_loop_agent.agent.tools import sanitize_track_name
 from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
 from renardo_loop_agent.core.rate_limit import RateLimitExceededError
+from renardo_loop_agent.core.ui_defaults import DEFAULT_EXPLANATION
 from renardo_loop_agent.core.usage import BudgetExceededError
 from renardo_loop_agent.music import tempo
 from renardo_loop_agent.ui import arrangement as ui_arrangement
@@ -433,7 +434,11 @@ def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
         st.header("Persona")
         tone = st.radio("Tone", TONES, index=TONES.index(DEFAULT_TONE), horizontal=True, key="tone")
         explanation = st.radio(
-            "Explanation", EXPLANATION_LEVELS, index=0, horizontal=True, key="explanation"
+            "Explanation",
+            EXPLANATION_LEVELS,
+            index=EXPLANATION_LEVELS.index(DEFAULT_EXPLANATION),
+            horizontal=True,
+            key="explanation",
         )
 
         settings = {

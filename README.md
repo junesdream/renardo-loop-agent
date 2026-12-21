@@ -114,7 +114,7 @@ More examples: [docs/overview.md](docs/overview.md#-usage-examples).
 ## 📈 Evaluation
 
 - DeepEval GEval benchmark, 2 models × 13 cases × 2 repeats: both models 100 % on proposal, guard pass, instruments and injection blocked.
-- `openai/gpt-4.1-mini` stays the default: quality within 0.05 of Claude Sonnet 5.5 (0.84 vs 0.88) at 7 % of the cost per run.
+- `openai/gpt-4.1-mini` was the default in this benchmark: quality within 0.05 of Claude Sonnet 5.5 (0.84 vs 0.88) at 7 % of the cost per run. The default is now `anthropic/claude-haiku-5.5` (not part of this benchmark).
 - Human listening test: same mean by ear (3.84 of 5); preliminary benchmark (small, one judge), run before Steps 41-59.
 
 Details: [docs/observability-evaluation.md](docs/observability-evaluation.md) ·

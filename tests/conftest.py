@@ -3,7 +3,6 @@ LangSmith tracing never sends data."""
 
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 
@@ -14,6 +13,7 @@ os.environ.update(TRACING_OFF)
 
 import httpx
 import pytest
+from helpers import fake_embed
 from langsmith import utils as langsmith_utils
 
 from renardo_loop_agent.core import rate_limit
@@ -21,15 +21,6 @@ from renardo_loop_agent.external import wikipedia
 from renardo_loop_agent.memory import loops
 from renardo_loop_agent.memory.db import DB_ENV_VAR
 from renardo_loop_agent.music import recording, sc_server
-
-
-def fake_embed(texts: list[str]) -> list[list[float]]:
-    """Deterministic 8-dim embeddings: same text, same vector."""
-    vectors = []
-    for text in texts:
-        digest = hashlib.sha256(text.encode()).digest()
-        vectors.append([b / 255 + 0.01 for b in digest[:8]])
-    return vectors
 
 
 @pytest.fixture(autouse=True)

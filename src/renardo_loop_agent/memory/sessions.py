@@ -10,15 +10,21 @@ Rows from before login existed get user_id 'default' (column added by migration,
 A user can rename a session (Step 46): the custom title is a separate nullable column, so the
 first prompt (title) stays and NULL means "show the default label". Renaming never changes
 updated_at, so the list order stays.
+
+Step 1.5 (API): two more columns. `favorite` (0 / 1) marks a session; the list can put favorites
+first. Marking never changes updated_at. `settings` holds the session's agent settings as JSON
+(model, temperature, max tokens, tone, explanation, tools); NULL means "today's defaults".
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from renardo_loop_agent.memory import db
 from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
@@ -34,7 +40,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     user_id    TEXT NOT NULL DEFAULT 'default',
-    custom_title TEXT
+    custom_title TEXT,
+    favorite   INTEGER NOT NULL DEFAULT 0,
+    settings   TEXT
 )
 """
 # Tables from before login have no user_id column: add it, old rows become the default user's
@@ -42,6 +50,11 @@ _MIGRATE_USER = "ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT '
 _USER_INDEX = "CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id, updated_at)"
 # Tables from before Step 46 have no custom_title column: add it, old rows get NULL (default label)
 _MIGRATE_CUSTOM_TITLE = "ALTER TABLE sessions ADD COLUMN custom_title TEXT"
+# Tables from before the API (Step 1.5) have no favorite / settings columns: old rows are no
+# favorite (0) and have no stored settings (NULL)
+_MIGRATE_FAVORITE = "ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0"
+_MIGRATE_SETTINGS = "ALTER TABLE sessions ADD COLUMN settings TEXT"
+_FAVORITE_INDEX = "CREATE INDEX IF NOT EXISTS sessions_user_fav ON sessions (user_id, favorite, updated_at)"
 
 _lock = threading.Lock()  # Guards _connections and every statement on them
 _connections: dict[Path, sqlite3.Connection] = {}
@@ -57,6 +70,8 @@ class SessionInfo:
     updated_at: str
     user_id: str = DEFAULT_USER
     custom_title: str | None = None  # Set by the user (rename); None: the default label
+    favorite: bool = False
+    settings: dict[str, Any] | None = None  # The session's agent settings; None: not stored yet
 
 
 def _now() -> str:
@@ -86,16 +101,33 @@ def _connection(path: str | Path | None) -> sqlite3.Connection:
 
 def migrate(conn: sqlite3.Connection) -> bool:
     """Add the columns an older table lacks, each only if it is missing: user_id (from before
-    login, old rows: 'default') and custom_title (from before Step 46, old rows: NULL). True if
-    user_id was added. Safe to run on every connection."""
+    login, old rows: 'default'), custom_title (from before Step 46, old rows: NULL), favorite and
+    settings (from before the API, old rows: 0 / NULL). True if user_id was added. Additive and
+    idempotent: no data is changed, so it is safe to run on every connection."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
     added = "user_id" not in columns
     if added:
         conn.execute(_MIGRATE_USER)
     if "custom_title" not in columns:
         conn.execute(_MIGRATE_CUSTOM_TITLE)
+    if "favorite" not in columns:
+        conn.execute(_MIGRATE_FAVORITE)
+    if "settings" not in columns:
+        conn.execute(_MIGRATE_SETTINGS)
     conn.execute(_USER_INDEX)
+    conn.execute(_FAVORITE_INDEX)
     return added
+
+
+def _load_settings(raw: str | None) -> dict[str, Any] | None:
+    """The stored settings JSON as a dict; None if there is none or it is not a JSON object."""
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _row_to_info(row: sqlite3.Row) -> SessionInfo:
@@ -106,6 +138,8 @@ def _row_to_info(row: sqlite3.Row) -> SessionInfo:
         updated_at=row["updated_at"],
         user_id=row["user_id"],
         custom_title=row["custom_title"],
+        favorite=bool(row["favorite"]),
+        settings=_load_settings(row["settings"]),
     )
 
 
@@ -127,6 +161,38 @@ def rename(
         changed = conn.execute(
             "UPDATE sessions SET custom_title = ? WHERE thread_id = ? AND user_id = ?",
             (custom, thread_id, check_user_id(user_id)),
+        ).rowcount
+        conn.commit()
+    return changed > 0
+
+
+def set_favorite(
+    thread_id: str, favorite: bool, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
+) -> bool:
+    """Mark or unmark a session of `user_id` as favorite. True if the session exists and belongs
+    to the user (also when the flag does not change); another user's session is never changed.
+    updated_at stays, so the list order within the group does not change."""
+    with _lock:
+        conn = _connection(db_path)
+        changed = conn.execute(
+            "UPDATE sessions SET favorite = ? WHERE thread_id = ? AND user_id = ?",
+            (1 if favorite else 0, thread_id, check_user_id(user_id)),
+        ).rowcount
+        conn.commit()
+    return changed > 0
+
+
+def set_settings(
+    thread_id: str, settings: dict[str, Any] | None, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
+) -> bool:
+    """Store the agent settings (a JSON object; None clears them) of a session of `user_id`.
+    True if the session exists and belongs to the user. updated_at stays."""
+    raw = json.dumps(settings, ensure_ascii=False, sort_keys=True) if settings is not None else None
+    with _lock:
+        conn = _connection(db_path)
+        changed = conn.execute(
+            "UPDATE sessions SET settings = ? WHERE thread_id = ? AND user_id = ?",
+            (raw, thread_id, check_user_id(user_id)),
         ).rowcount
         conn.commit()
     return changed > 0
@@ -171,17 +237,21 @@ def touch(
 
 
 def list_sessions(
-    limit: int = DEFAULT_LIMIT, db_path: str | Path | None = None, *, user_id: str = DEFAULT_USER
+    limit: int = DEFAULT_LIMIT,
+    db_path: str | Path | None = None,
+    *,
+    user_id: str = DEFAULT_USER,
+    favorites_first: bool = False,
 ) -> list[SessionInfo]:
-    """Sessions of `user_id`, most recently used first."""
+    """Sessions of `user_id`, most recently used first; with favorites_first the favorites come
+    first (each group newest first)."""
+    order = "ORDER BY updated_at DESC, created_at DESC, rowid DESC"
+    if favorites_first:
+        order = "ORDER BY favorite DESC, updated_at DESC, created_at DESC, rowid DESC"
     with _lock:
         rows = (
             _connection(db_path)
-            .execute(
-                "SELECT * FROM sessions WHERE user_id = ? "
-                "ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT ?",
-                (check_user_id(user_id), limit),
-            )
+            .execute(f"SELECT * FROM sessions WHERE user_id = ? {order} LIMIT ?", (check_user_id(user_id), limit))
             .fetchall()
         )
     return [_row_to_info(row) for row in rows]

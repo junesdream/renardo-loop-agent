@@ -4,6 +4,7 @@ that build tool-call messages. Not a test module (no test_ prefix), so pytest do
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 from typing import Any
 
@@ -16,6 +17,15 @@ from pydantic import Field
 GOOD_CODE = 'k1 >> play("x...x...x...x...", dur=1/4)'
 NEXT_IDEA = "Add a rolling acid bassline."
 _call_ids = itertools.count()
+
+
+def fake_embed(texts: list[str]) -> list[list[float]]:
+    """Deterministic 8-dim embeddings: same text, same vector."""
+    vectors = []
+    for text in texts:
+        digest = hashlib.sha256(text.encode()).digest()
+        vectors.append([b / 255 + 0.01 for b in digest[:8]])
+    return vectors
 
 
 def call(name: str, **args: Any) -> dict[str, Any]:

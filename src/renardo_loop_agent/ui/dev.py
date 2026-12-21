@@ -22,24 +22,15 @@ from streamlit.delta_generator import DeltaGenerator
 from renardo_loop_agent.agent import prompts, tools
 from renardo_loop_agent.core import llm, observability, settings
 
-TOOL_HELP = {
-    "search_sounds": "RAG search in the sound library",
-    "search_docs": "RAG search in the Renardo docs",
-    "validate_code": "Code guard as an LLM tool (validate always runs the guard)",
-    "play_code": "Off: copy mode (no ▶ Play, no stop_playback)",
-    "save_track": "Off: Save in the sidebar is disabled",
-    "lookup_style_info": "Wikipedia background on a style (external, cached 7 days); off: not offered to the LLM",
-}
-
-
-def model_options() -> list[str]:
-    """The app's model choices (no judge-only models), plus CHAT_MODEL from .env if it is not
-    one of them."""
-    options = list(settings.app_model_choices())
-    configured = llm.default_chat_model()
-    if configured not in options:
-        options.append(configured)
-    return options
+# Defaults and help texts live in core/ui_defaults.py (shared with the API); re-exported here
+from renardo_loop_agent.core.ui_defaults import (  # noqa: F401  # isort: skip
+    TEMPERATURE_RANGE,
+    TEMPERATURE_STEP,
+    TOOL_HELP,
+    default_settings,
+    default_tools,
+    model_options,
+)
 
 
 def model_label(model: str) -> str:
@@ -56,21 +47,6 @@ PLUGIN_MARK = " (plugin)"
 def plugin_switches() -> tuple[str, ...]:
     """The plugin tool names, in load order (switches after the core ones)."""
     return tuple(tools.PLUGINS)
-
-
-def default_tools() -> tuple[str, ...]:
-    """The core switches and the plugins that are on by default."""
-    return settings.TOOL_SWITCHES + tuple(name for name in plugin_switches() if tools.PLUGINS[name].default_enabled)
-
-
-def default_settings() -> dict[str, Any]:
-    """What a user without DEV_MODE gets."""
-    return {
-        "model": llm.default_chat_model(),
-        "temperature": settings.DEFAULT_TEMPERATURE,
-        "max_tokens": settings.DEFAULT_MAX_TOKENS,
-        "tools": default_tools(),
-    }
 
 
 PROMPT_VIEW_HEIGHT = 300
@@ -94,7 +70,9 @@ def developer_settings() -> tuple[dict[str, Any], DeltaGenerator | None]:
         )
         if not settings.model_choice(model).supports_temperature:
             st.caption("This model rejects a custom temperature: it is not sent.")
-        temperature = st.slider("Temperature", 0.0, 1.0, settings.DEFAULT_TEMPERATURE, step=0.1, key="temperature")
+        temperature = st.slider(
+            "Temperature", *TEMPERATURE_RANGE, settings.DEFAULT_TEMPERATURE, step=TEMPERATURE_STEP, key="temperature"
+        )
         low, high = settings.MAX_TOKENS_RANGE
         max_tokens = st.slider(
             "Max tokens per answer", low, high, settings.DEFAULT_MAX_TOKENS, step=settings.MAX_TOKENS_STEP, key="max_tokens"

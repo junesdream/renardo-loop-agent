@@ -467,7 +467,7 @@ def test_cli_smoke_runs_only_the_default_model(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(runner, "run_eval", fake_run_eval)
     monkeypatch.setattr(preflight, "check_models", lambda *args, **kwargs: [])  # All models reachable
     assert eval_cli.main(["--smoke", "--no-judge", "--models", "x/other"]) == 0
-    assert seen == {"models": ["openai/gpt-4.1-mini"], "cases": 2, "repeats": 1}
+    assert seen == {"models": [settings.DEFAULT_MODEL], "cases": 2, "repeats": 1}
     assert (tmp_path / "run" / "report.md").exists()  # Smoke report next to the results, not docs/
 
 
