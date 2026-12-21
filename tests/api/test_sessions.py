@@ -259,3 +259,38 @@ def test_delete_removes_the_session(alice: TestClient) -> None:
     assert_error(alice.get(f"{SESSIONS}/s1"), 404, "session_not_found")
     assert_error(alice.delete(f"{SESSIONS}/s1"), 404, "session_not_found")
     assert session_index.get("s1") is None
+
+
+# ---------------------------------------------------------------- a stored model that is no longer offered
+
+
+def store(thread_id: str, settings: dict) -> None:  # type: ignore[type-arg]
+    assert session_index.set_settings(thread_id, settings, user_id="alice")
+
+
+def test_a_stored_retired_model_reads_as_the_current_default(alice: TestClient, memory_db: Path) -> None:
+    add("old")
+    store("old", {**default_session_settings(), "tools": list(default_session_settings()["tools"]), "model": "google/gemini-2.5-flash", "tone": "formal"})
+    settings = alice.get(f"{SESSIONS}/old").json()["settings"]
+    assert settings["model"] == default_session_settings()["model"]  # The default, not the retired model
+    assert settings["tone"] == "formal"  # Everything else stored stays
+
+
+def test_a_stored_retired_model_does_not_block_other_changes(alice: TestClient, memory_db: Path) -> None:
+    add("old")
+    store("old", {"model": "google/gemini-2.5-flash", "tone": "formal"})
+    response = alice.patch(f"{SESSIONS}/old", json={"settings": {"temperature": 0.4}})
+    assert response.status_code == 200, response.text  # Was: 422 "Unknown model"
+    saved = stored_settings(memory_db, "old")
+    assert saved is not None and saved["model"] == default_session_settings()["model"] and saved["temperature"] == 0.4
+    assert_error(alice.patch(f"{SESSIONS}/old", json={"settings": {"model": "no/such-model"}}), 422, "validation_error")  # Asked for: still refused
+
+
+def test_a_run_uses_the_default_for_a_stored_retired_model(alice: TestClient) -> None:
+    from renardo_loop_agent.api import session_settings
+
+    add("old")
+    store("old", {"model": "google/gemini-2.5-flash"})
+    info = session_index.get("old")
+    assert info is not None
+    assert session_settings.effective_settings(info.settings)["model"] == default_session_settings()["model"]

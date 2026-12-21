@@ -5,7 +5,8 @@ created and read on every request, so the client does not resend them (docs/v2/a
 The defaults and ranges come from core/ui_defaults.py, the same module the Streamlit UI uses.
 
 - effective_settings(stored): the defaults, overridden by what is stored. Lenient (nothing is
-  validated), so an old row can always be read. NULL (sessions from before the API) = defaults.
+  validated), so an old row can always be read; only a model that is no longer offered is replaced
+  by the current default (ui_defaults.usable_model). NULL (sessions from before the API) = defaults.
 - resolve_settings(changes, base): `base` (stored or defaults) plus the client's changes, checked
   against the models and tools that exist now; ApiError 422 with the field name otherwise.
 - build_session(settings, user_id, thread_id): agent.create_session with the same arguments the
@@ -20,7 +21,11 @@ from renardo_loop_agent.agent import session as agent
 from renardo_loop_agent.agent import tools
 from renardo_loop_agent.api.errors import ApiError
 from renardo_loop_agent.core import settings as core_settings
-from renardo_loop_agent.core.ui_defaults import default_session_settings, model_options
+from renardo_loop_agent.core.ui_defaults import (
+    default_session_settings,
+    model_options,
+    usable_model,
+)
 
 SETTING_KEYS = ("model", "temperature", "max_tokens", "explanation", "tone", "tools")
 
@@ -35,6 +40,7 @@ def effective_settings(stored: dict[str, Any] | None) -> dict[str, Any]:
     defaults = default_session_settings()
     merged = {key: (stored or {}).get(key, defaults[key]) for key in SETTING_KEYS}
     merged["tools"] = list(merged["tools"])
+    merged["model"] = usable_model(merged["model"])
     return merged
 
 

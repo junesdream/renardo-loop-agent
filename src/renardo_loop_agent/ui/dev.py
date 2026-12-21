@@ -65,6 +65,8 @@ def developer_settings() -> tuple[dict[str, Any], DeltaGenerator | None]:
         st.caption(observability.status_line())  # LangSmith: on/off and project
         options = model_options()
         default = llm.default_chat_model()
+        if "model" in st.session_state and st.session_state["model"] not in options:  # From before the list changed
+            st.session_state.pop("model", None)
         model = st.selectbox(
             "Model", options, index=options.index(default), format_func=model_label, key="model"
         )

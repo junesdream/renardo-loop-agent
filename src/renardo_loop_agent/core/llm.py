@@ -59,10 +59,23 @@ def get_settings() -> Settings:
     )
 
 
+_warned_override = False
+
+
 def default_chat_model() -> str:
-    """CHAT_MODEL from .env / the environment, or the default; needs no API key."""
+    """CHAT_MODEL from .env / the environment, or the default; needs no API key. A CHAT_MODEL that
+    differs from the default wins over it, so a stale line in .env keeps an old model alive: that is
+    logged once (a changed default is otherwise silently ignored)."""
+    global _warned_override
     load_dotenv()
-    return _env_or_default("CHAT_MODEL", DEFAULT_CHAT_MODEL)
+    model = _env_or_default("CHAT_MODEL", DEFAULT_CHAT_MODEL)
+    if model != DEFAULT_CHAT_MODEL and not _warned_override:
+        _warned_override = True
+        logger.warning(
+            "CHAT_MODEL=%s (.env or environment) overrides the default model %s. Remove or change the "
+            "CHAT_MODEL line to use the default.", model, DEFAULT_CHAT_MODEL,
+        )
+    return model
 
 
 def get_chat_model(
@@ -133,9 +146,14 @@ def is_model_blocked(exc: BaseException) -> bool:
     return exc.status_code == 403 or (exc.status_code == 404 and bool(BLOCKED_PATTERN.search(_provider_text(exc))))
 
 
-def provider_error_message(exc: BaseException, model: str | None = None) -> str | None:
+CHOOSE_MODEL = "Choose another model in Developer settings (DEV_MODE=true) or set CHAT_MODEL in .env"
+
+
+def provider_error_message(exc: BaseException, model: str | None = None, choose_hint: bool = True) -> str | None:
     """A clear message for an error of the model provider (OpenRouter), or None if `exc` is not
-    one (the caller then shows its own text). Never a traceback."""
+    one (the caller then shows its own text). Never a traceback. For a refused or unknown model
+    (403 / 404) the message says where to pick another one (`choose_hint`: the app's wording, off
+    for the evaluation, which has no Developer settings)."""
     subject = f"The model `{model}`" if model else "The selected model"  # Starts a sentence
     name = f"`{model}`" if model else "the selected model"  # Inside a sentence
     if isinstance(exc, openai.APIConnectionError):  # Includes timeouts
@@ -144,12 +162,14 @@ def provider_error_message(exc: BaseException, model: str | None = None) -> str 
         return None
     status, text = exc.status_code, _provider_text(exc)
     if is_model_blocked(exc):
+        pick = f"{CHOOSE_MODEL}, " if choose_hint else "Choose another model, "
         return (
-            f"{subject} is blocked by the provider for this API key ({status}: {text}). Choose another "
-            "model, or allow it in your OpenRouter settings (guardrails / data policy)."
+            f"{subject} is blocked by the provider for this API key ({status}: {text}). {pick}"
+            "or allow it in your OpenRouter settings (guardrails / data policy)."
         )
     if status == 404:
-        return f"{subject} was not found at the provider (404: {text}). Check the model ID."
+        pick = f" {CHOOSE_MODEL}." if choose_hint else ""
+        return f"{subject} was not found at the provider (404: {text}). Check the model ID.{pick}"
     if status == 401:
         return "The provider rejected the API key (401). Check OPENROUTER_API_KEY in .env."
     if status == 402:

@@ -23,11 +23,12 @@ from renardo_loop_agent.agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, T
 from renardo_loop_agent.agent.tools import sanitize_track_name
 from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
 from renardo_loop_agent.core.rate_limit import RateLimitExceededError
-from renardo_loop_agent.core.ui_defaults import DEFAULT_EXPLANATION
+from renardo_loop_agent.core.ui_defaults import DEFAULT_EXPLANATION, loop_starter_prompt
 from renardo_loop_agent.core.usage import BudgetExceededError
 from renardo_loop_agent.music import tempo
 from renardo_loop_agent.ui import arrangement as ui_arrangement
 from renardo_loop_agent.ui import dev as ui_dev
+from renardo_loop_agent.ui import genres as ui_genres
 from renardo_loop_agent.ui import help as ui_help
 from renardo_loop_agent.ui import login as ui_login
 from renardo_loop_agent.ui import playback as ui_playback
@@ -669,6 +670,10 @@ def main() -> None:
         placeholder = "Decide on the proposal first"
     else:
         placeholder = "Describe a loop or give feedback"
+    if not st.session_state.messages and payload is None:  # Empty session: what can I make?
+        style = ui_genres.overview(button_label="Make a loop", disabled=blocked)
+        if style:  # Like a typed message: "hypnotic techno loop at 130 bpm"
+            send_prompt(loop_starter_prompt(style), settings)
     prompt = st.chat_input(placeholder, disabled=confirm_pending or blocked, key="chat")
     if prompt:
         send_prompt(prompt, settings)

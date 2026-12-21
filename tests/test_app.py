@@ -2333,3 +2333,83 @@ def test_blocked_model_error_is_clear_in_the_help_guide(fake: FakeAgent, monkeyp
     at.button(key="help_ask").click().run()
     errors = " ".join(e.value for e in at.error)
     assert "is blocked by the provider for this API key" in errors and "NotFoundError" not in errors
+
+
+# ---------------------------------------------------------------- start screen: style overview
+
+
+def genre_keys(at: AppTest) -> set[str]:
+    return {b.key for b in at.button if b.key and b.key.startswith("genre_")}
+
+
+def test_empty_loop_session_shows_one_card_per_style(fake: FakeAgent) -> None:
+    from renardo_loop_agent.core.ui_defaults import style_overview
+
+    at = start_app()
+    assert any(s.value == "What do you want to make?" for s in at.subheader)
+    styles = style_overview()
+    assert genre_keys(at) == {f"genre_{info.name}" for info in styles}
+    captions = [c.value for c in at.caption]
+    for info in styles:  # Description and typical BPM on every card
+        assert info.description in captions
+        assert f"typically {info.bpm} BPM" in captions
+    assert at.chat_input  # Typing still works
+
+
+def test_clicking_a_loop_card_sends_the_starter_prompt_like_a_chat_message(fake: FakeAgent) -> None:
+    at = start_app()
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    at.button(key="genre_hypnotic").click().run()
+    assert not at.exception
+    assert fake.inputs[-1]["text"] == "hypnotic techno loop at 130 bpm"
+    assert at.chat_message[0].markdown[0].value == "hypnotic techno loop at 130 bpm"
+    assert {"play", "copy", "reject"} <= button_keys(at)  # The usual proposal card
+    assert genre_keys(at) == set()  # The session has messages now: no overview
+
+
+def test_the_loop_overview_is_gone_after_a_typed_message_too(fake: FakeAgent) -> None:
+    at = at_code_card(fake)
+    assert genre_keys(at) == set()
+
+
+def test_the_arrangement_form_shows_the_cards_and_a_click_preselects_the_style(fake: FakeAgent) -> None:
+    at = arrangement_app(fake)
+    assert genre_keys(at) >= {"genre_acid", "genre_detroit"}
+    assert at.selectbox(key="arr_style").value == "hypnotic"
+    at.slider(key="arr_minutes").set_value(4).run()
+
+    at.button(key="genre_acid").click().run()
+    assert not at.exception
+    assert at.selectbox(key="arr_style").value == "acid"
+    assert at.slider(key="arr_minutes").value == 4  # The user still sets the length
+    assert fake.inputs == []  # Nothing is planned by a click
+
+    fake.queue(plan_payload(), status="awaiting_plan")
+    at.button(key="arr_plan").click().run()
+    assert fake.inputs[-1]["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": None}
+    assert genre_keys(at) == set()  # The plan is showing, no overview
+
+
+# ---------------------------------------------------------------- models: a leftover value never blocks the page
+
+
+def test_a_model_choice_from_before_the_list_changed_falls_back_to_the_default(fake: FakeAgent) -> None:
+    from renardo_loop_agent.core import ui_defaults
+
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT)
+    at.session_state["user_id"] = TEST_USER
+    at.session_state["model"] = "google/gemini-2.5-flash"  # Retired: not in the list any more
+    at.run()
+    assert not at.exception
+    assert at.selectbox(key="model").value == ui_defaults.usable_model(None)
+
+
+def test_a_provider_404_in_a_turn_tells_where_to_pick_another_model(fake: FakeAgent) -> None:
+    from helpers import provider_error
+
+    at = start_app()
+    error = provider_error(404, "No endpoints found for this model")
+    fake.queue_error(error)
+    send(at, "Make a raw techno kick")
+    shown = " ".join(e.value for e in at.error)
+    assert "was not found at the provider" in shown and "Developer settings" in shown

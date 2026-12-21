@@ -171,3 +171,53 @@ def test_non_provider_errors_get_no_provider_message() -> None:
     assert connection is not None and "Cannot reach the model provider" in connection
     assert "the selected model" in str(llm.provider_error_message(openai.APIStatusError(
         "boom", response=httpx2.Response(500, request=request), body=None)))
+
+
+# ---------------------------------------------------------------- where to pick another model
+
+
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [(403, "Forbidden"), (404, "Model blocked by guardrail"), (404, "No such model")],
+)
+def test_a_refused_or_unknown_model_points_to_the_developer_settings(status: int, text: str) -> None:
+    from helpers import provider_error
+
+    message = llm.provider_error_message(provider_error(status, text), "a/model")
+    assert message is not None and str(status) in message
+    assert "another model in Developer settings (DEV_MODE=true)" in message and "CHAT_MODEL" in message
+
+
+def test_other_provider_errors_do_not_mention_the_model_picker() -> None:
+    from helpers import provider_error
+
+    for status in (401, 402, 429, 500):
+        message = llm.provider_error_message(provider_error(status, "x"), "a/model")
+        assert message is not None and "Developer settings" not in message
+
+
+def test_the_evaluation_wording_has_no_developer_settings() -> None:
+    from helpers import provider_error
+
+    message = llm.provider_error_message(provider_error(403, "Forbidden"), "a/judge", choose_hint=False)
+    assert message is not None and "Developer settings" not in message and "Choose another model" in message
+    assert "Developer settings" not in (llm.provider_error_message(provider_error(404, "No such"), "a/judge", choose_hint=False) or "")
+
+
+def test_a_chat_model_that_differs_from_the_default_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(llm, "_warned_override", False)
+    monkeypatch.setenv("CHAT_MODEL", "openai/gpt-4.1-mini")
+    with caplog.at_level("WARNING", logger=llm.logger.name):
+        assert llm.default_chat_model() == "openai/gpt-4.1-mini"
+        llm.default_chat_model()
+    warnings = [r for r in caplog.records if "overrides the default model" in r.getMessage()]
+    assert len(warnings) == 1 and llm.DEFAULT_CHAT_MODEL in warnings[0].getMessage()
+
+    monkeypatch.setattr(llm, "_warned_override", False)
+    monkeypatch.setenv("CHAT_MODEL", llm.DEFAULT_CHAT_MODEL)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=llm.logger.name):
+        llm.default_chat_model()
+    assert not caplog.records

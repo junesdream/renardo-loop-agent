@@ -405,6 +405,7 @@ class StyleTemplate(BaseModel):
     """Typical arrangement of one style."""
 
     default_bpm: int = Field(ge=100, le=180)
+    description: str = Field(default="", max_length=80)  # One short line for the style overview
     notes: str
     sections: list[TemplateSection] = Field(min_length=1, max_length=12)
 

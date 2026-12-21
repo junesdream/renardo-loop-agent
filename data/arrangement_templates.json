@@ -1,6 +1,7 @@
 {
   "hypnotic": {
     "default_bpm": 130,
+    "description": "Long, trance-like grooves that slowly pull you in.",
     "notes": "Long sections and few changes: the loop slowly pulls the listener in. Layers come in one at a time, the breakdown is a short pad/synth wash without kick.",
     "sections": [
       {"name": "intro", "share": 0.14, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats only, set the trance-like pulse."},
@@ -13,6 +14,7 @@
   },
   "raw": {
     "default_bpm": 135,
+    "description": "Gritty, loop-based and percussion-heavy.",
     "notes": "Gritty, loop-based and percussion-heavy. Few melodic elements; the breakdown keeps distorted percussion and noise instead of pads.",
     "sections": [
       {"name": "intro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Dry kick with rough percussion."},
@@ -25,6 +27,7 @@
   },
   "deep": {
     "default_bpm": 124,
+    "description": "Warm, smooth and atmospheric, with pads from the start.",
     "notes": "Warm and smooth: pads are present from the start, transitions are soft and the breakdown is long and atmospheric.",
     "sections": [
       {"name": "intro", "share": 0.14, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Soft kick, hats and a warm pad."},
@@ -37,6 +40,7 @@
   },
   "driving": {
     "default_bpm": 132,
+    "description": "Constant forward energy that never lets go.",
     "notes": "Constant forward energy. A short breakdown is followed by a second build where the kick returns freely (rolls, half-time) before the last main.",
     "sections": [
       {"name": "intro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Punchy kick and offbeat hats."},
@@ -50,6 +54,7 @@
   },
   "groove": {
     "default_bpm": 128,
+    "description": "Swing and percussion carry the track.",
     "notes": "Percussion and swing carry the track. The breakdown keeps percussion and bass so the groove never stops completely.",
     "sections": [
       {"name": "intro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Kick with swung percussion."},
@@ -62,6 +67,7 @@
   },
   "hardgroove": {
     "default_bpm": 140,
+    "description": "Fast, loopy and relentless dance-floor techno.",
     "notes": "Fast, loopy and relentless. Long main parts and only a very short breakdown, so the dance floor keeps moving.",
     "sections": [
       {"name": "intro", "share": 0.10, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Kick with busy percussion loop."},
@@ -74,6 +80,7 @@
   },
   "berlin_minimal": {
     "default_bpm": 126,
+    "description": "Reduced and gradual: small changes over long stretches.",
     "notes": "Reduced and gradual: small changes over long stretches. The breakdown only removes the kick and keeps clicks and fx.",
     "sections": [
       {"name": "intro", "share": 0.14, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Dry kick and ticking hats."},
@@ -86,6 +93,7 @@
   },
   "detroit": {
     "default_bpm": 128,
+    "description": "Melodic and soulful, led by pads and synth chords.",
     "notes": "Melodic and soulful: pads and synth chords are the heart of the track, so the breakdown is long and keeps pad and synth.",
     "sections": [
       {"name": "intro", "share": 0.12, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Kick, hats and a string-like pad."},
@@ -98,6 +106,7 @@
   },
   "industrial": {
     "default_bpm": 138,
+    "description": "Harsh and mechanical, with noise throughout.",
     "notes": "Harsh and mechanical: noise fx throughout, a sparse free kick in intro and outro, and only a short breakdown.",
     "sections": [
       {"name": "intro", "share": 0.10, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Sparse, broken kick with metallic noise."},
@@ -110,6 +119,7 @@
   },
   "acid": {
     "default_bpm": 132,
+    "description": "A squelchy acid bass line with an opening filter.",
     "notes": "The squelchy acid bass is the lead. It enters early, and the breakdown leaves the acid line alone with fx while its filter opens.",
     "sections": [
       {"name": "intro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats."},
@@ -122,6 +132,7 @@
   },
   "hard": {
     "default_bpm": 150,
+    "description": "Fast and intense, built for the peak of the night.",
     "notes": "Fast and intense: short sections, a very short breakdown and a quick rebuild where the kick returns freely before the peak.",
     "sections": [
       {"name": "intro", "share": 0.08, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Hard kick and hats right away."},

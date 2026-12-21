@@ -149,6 +149,6 @@ def judge_run(run: dict[str, Any], metrics: dict[str, GEval]) -> dict[str, dict[
             results[name] = {"score": float(metric.score), "reason": str(metric.reason or "")}
         except Exception as exc:  # noqa: BLE001 - budget, network, unparsable answer: recorded, never fatal
             judge_name = metric.model.get_model_name() if metric.model is not None else None
-            message = llm.provider_error_message(exc, judge_name) or f"{type(exc).__name__}: {exc}"
+            message = llm.provider_error_message(exc, judge_name, choose_hint=False) or f"{type(exc).__name__}: {exc}"
             results[name] = {"score": None, "reason": message, "error": True}
     return results

@@ -163,7 +163,7 @@ def run_case(
     except GraphRecursionError:
         result.status, result.error = "failed", "too many steps without a proposal"
     except Exception as exc:  # One broken run must not end the evaluation
-        message = llm.provider_error_message(exc, model)  # e.g. blocked by the provider for this key
+        message = llm.provider_error_message(exc, model, choose_hint=False)  # e.g. blocked by the provider for this key
         if message:
             logger.warning("Eval run %s / %s failed: %s", model, case.id, message)  # Known: no traceback
         else:

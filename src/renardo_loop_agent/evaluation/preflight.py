@@ -49,7 +49,7 @@ def check_models(
             chat = chat_factory(model=model, temperature=0.0, max_tokens=PING_MAX_TOKENS)
             tracker.record(chat.invoke([HumanMessage(content=PING)]))
         except Exception as exc:  # noqa: BLE001
-            message = llm.provider_error_message(exc, model) or f"{type(exc).__name__}: {exc}"
+            message = llm.provider_error_message(exc, model, choose_hint=False) or f"{type(exc).__name__}: {exc}"
             problems.append(ModelProblem(model, role, llm.is_model_blocked(exc), message))
         finally:
             if budget is not None:

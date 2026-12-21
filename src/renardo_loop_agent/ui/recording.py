@@ -23,6 +23,7 @@ import streamlit as st
 
 from renardo_loop_agent.music import autoplay, recording
 from renardo_loop_agent.music.export import clock
+from renardo_loop_agent.ui import mastering as ui_mastering
 from renardo_loop_agent.ui import save_dialog
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ def start_recording(start: Callable[[], recording.Recording]) -> None:
         except Exception:  # Cleaning up must never block a new recording
             logger.exception("Could not delete the previous temporary recording")
     st.session_state.perf_save_message = None
+    st.session_state.perf_master_message = None
     try:
         st.session_state.perf_recording = start()
         st.session_state.perf_error = None
@@ -85,13 +87,13 @@ def start_recording(start: Callable[[], recording.Recording]) -> None:
         )
 
 
-def finished_view(rec: Any, key_prefix: str) -> None:
+def finished_view(rec: Any, key_prefix: str, style: str | None = None) -> None:
     """The result of a finished recording; an error if there is none (never silent)."""
     if rec.result is None:
         logger.error("Recording %s finished without a result", getattr(rec, "path", "?"))
         st.error(NO_RESULT)
         return
-    result_view(rec.result, key_prefix)
+    result_view(rec.result, key_prefix, style)
 
 
 def _file_reader(path: Path) -> Callable[[], bytes]:
@@ -150,8 +152,8 @@ def save_buttons(files: list[Path], key_prefix: str) -> None:
         {"success": st.success, "info": st.info}.get(kind, st.error)(text)
 
 
-def result_view(result: recording.RecordingResult | None, key_prefix: str) -> None:
-    """A player and the Save buttons for the files of a finished recording."""
+def result_view(result: recording.RecordingResult | None, key_prefix: str, style: str | None = None) -> None:
+    """A player, the Save buttons and the Master section for a finished recording."""
     if result is None:
         return
     if result.error:  # A failed recording: only the error, no player or Save buttons
@@ -167,6 +169,7 @@ def result_view(result: recording.RecordingResult | None, key_prefix: str) -> No
     st.audio(files[0].read_bytes(), format=MIME.get(files[0].suffix, "audio/wav"))
     st.caption(TEMPORARY_NOTE)
     save_buttons(files, key_prefix)
+    ui_mastering.master_section(result, key_prefix, save_buttons, style)
 
 
 def _progress() -> None:
@@ -228,7 +231,7 @@ def arrangement_controls(values: dict[str, Any]) -> None:
         progress_panel()
         rec = st.session_state.perf_recording
         if rec is not None and rec.done.is_set():
-            finished_view(rec, "arrangement_recording")
+            finished_view(rec, "arrangement_recording", (values.get("plan") or {}).get("style"))
 
 
 def loop_controls() -> None:

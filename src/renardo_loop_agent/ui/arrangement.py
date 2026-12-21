@@ -43,6 +43,7 @@ from renardo_loop_agent.music.export import (
 from renardo_loop_agent.music.tempo import plan_tempo, tempo_line
 from renardo_loop_agent.rag.sound_library import INSTRUMENTS
 from renardo_loop_agent.security.code_guard import KICK_RULES
+from renardo_loop_agent.ui import genres as ui_genres
 from renardo_loop_agent.ui import playback as ui_playback
 from renardo_loop_agent.ui import recording as ui_recording
 
@@ -86,6 +87,11 @@ def start_form(settings: dict[str, Any], ui: AppHelpers) -> None:
     """Style, length and optional BPM; 'Plan arrangement' starts the planner."""
     templates = load_templates()
     styles = list(templates)
+    if not st.session_state.messages:  # Empty session: a card preselects the style below
+        picked = ui_genres.overview(button_label="Select style", selected=st.session_state.get("arr_style", styles[0]))
+        if picked:
+            st.session_state.arr_style = picked
+            st.rerun()  # Redraw the cards with the new selection
     with st.container(border=True):
         st.subheader("New arrangement")
         style = st.selectbox(

@@ -41,11 +41,18 @@ a place in the Save dialog (save_dialog.py). outputs/recordings/ is never writte
 Conversion (macOS afconvert, subprocess without a shell and with a timeout):
 AIFF -> WAV (16-bit PCM); MP3 from the WAV with lameenc; without lameenc an M4A (AAC) with
 afconvert instead. Without afconvert (not macOS) the AIFF stays and the result says so.
+
+Mastering source: the 16-bit WAV is already clipped where the float take went over 0 dBFS, so a
+third file keeps the take as it was recorded: <name>_float.wav (32-bit float, same sample rate).
+It is not in RecordingResult.files (no Save button, no player); RecordingResult.float_wav holds it
+and music/mastering.py reads it. Masters (<name>_master.wav, <name>_master_2.wav, ...) are
+temporary too and are deleted with the take (discard()).
 """
 
 from __future__ import annotations
 
 import atexit
+import glob
 import logging
 import os
 import shutil
@@ -67,7 +74,9 @@ from renardo_loop_agent.security.safe_files import free_stem, inside, sanitize_n
 logger = logging.getLogger(__name__)
 
 TEMP_PREFIX = "renardo-loop-agent-recordings-"  # Temp folder of this app process
-SUFFIXES = (".aiff", ".wav", ".mp3", ".m4a")  # One recording's files share a free name
+FLOAT_SUFFIX = "_float.wav"  # 32-bit float copy of the take, the source for mastering
+MASTER_SUFFIX = "_master.wav"  # Mastered copy (music/mastering.py); more masters: _master_2.wav, ...
+SUFFIXES = (".aiff", ".wav", ".mp3", ".m4a", FLOAT_SUFFIX, MASTER_SUFFIX)  # One recording's files share a free name
 TAIL_S = 2.0  # Reverb tail after the last section
 LOOP_SECONDS = 30.0
 CONVERT_TIMEOUT_S = 300
@@ -112,6 +121,7 @@ EMPTY_RECORDING = (
 )
 NO_AFCONVERT = "afconvert was not found (it is part of macOS): the recording stays an AIFF file."
 NO_LAMEENC = "lameenc is not installed: wrote an M4A (AAC) file instead of MP3."
+NO_FLOAT = "Could not keep the 32-bit float take, so mastering is not available for this recording."
 
 
 class RecordingError(Exception):
@@ -121,6 +131,7 @@ class RecordingError(Exception):
 @dataclass
 class RecordingResult:
     files: list[Path] = field(default_factory=list)  # WAV and MP3/M4A, or the AIFF
+    float_wav: Path | None = None  # 32-bit float WAV of the take (source for mastering), not in `files`
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
     cancelled: bool = False  # Stopped early: the files hold the part recorded so far
@@ -196,11 +207,15 @@ def discard(rec: Any) -> list[Path]:
     if rec is None or (done is not None and not done.is_set()):
         return []
     path = Path(rec.path)
-    candidates = {path.with_suffix(suffix) for suffix in SUFFIXES}
+    candidates = {path.with_name(path.stem + suffix) for suffix in SUFFIXES}
     candidates |= {marker_path(path), started_marker_path(path)}
+    # More masters of this take: <stem>_master_2.wav, ... (never another take's <stem>_2_master.wav)
+    candidates |= set(path.parent.glob(f"{glob.escape(path.stem)}_master_*.wav"))
     result = getattr(rec, "result", None)
     if result is not None:
         candidates |= {Path(p) for p in result.files}
+        if result.float_wav is not None:
+            candidates.add(Path(result.float_wav))
     deleted: list[Path] = []
     for candidate in sorted(candidates):
         if candidate.is_file() and _in_temp_dir(candidate):
@@ -385,8 +400,22 @@ def encode_mp3(wav_path: Path, mp3_path: Path) -> None:
         target.write(data)
 
 
+def _keep_float_take(afconvert: str, aiff_path: Path, result: RecordingResult) -> Path | None:
+    """<name>_float.wav: the AIFF as 32-bit float WAV (keeps the sample rate and peaks above
+    0 dBFS). A failure is only a warning: the take itself is fine, only mastering is missing."""
+    float_path = aiff_path.with_name(aiff_path.stem + FLOAT_SUFFIX)
+    try:
+        _afconvert([afconvert, "-f", "WAVE", "-d", "LEF32", str(aiff_path), str(float_path)])
+    except (subprocess.SubprocessError, OSError):
+        logger.exception("Converting %s to a float WAV failed", aiff_path)
+        result.warnings.append(NO_FLOAT)
+        float_path.unlink(missing_ok=True)
+        return None
+    return float_path
+
+
 def convert(aiff_path: Path) -> RecordingResult:
-    """AIFF -> WAV + MP3 (or M4A); without afconvert the AIFF stays (with a warning)."""
+    """AIFF -> WAV + MP3 (or M4A) + float WAV; without afconvert the AIFF stays (with a warning)."""
     result = RecordingResult()
     afconvert = shutil.which("afconvert")
     if afconvert is None:
@@ -420,7 +449,8 @@ def convert(aiff_path: Path) -> RecordingResult:
         except (subprocess.SubprocessError, OSError) as exc:
             logger.exception("Converting %s to M4A failed", wav_path)
             result.warnings.append(f"Converting to M4A failed: {exc}")
-    aiff_path.unlink(missing_ok=True)  # WAV holds the same audio
+    result.float_wav = _keep_float_take(afconvert, aiff_path, result)
+    aiff_path.unlink(missing_ok=True)  # The WAVs hold the same audio
     return result
 
 
