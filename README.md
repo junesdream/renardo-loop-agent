@@ -18,6 +18,12 @@ can play and waits for your decision.
 
 ---
 
+## 🎬 Demo video
+
+[▶ Watch the demo (MP4)](web/public/demo.mp4)
+
+---
+
 ## 🏗️ Architecture
 
 ```
@@ -50,7 +56,24 @@ can play and waits for your decision.
                                   └──────────────────────┘
 ```
 
+An HTTP API (FastAPI, `src/renardo_loop_agent/api/`) uses the same agent session layer
+([API design](docs/v2/api.md)). `web/` is a static demo page; it does not run the agent.
+
 File table, LangGraph nodes and design rationale: [docs/architecture.md](docs/architecture.md).
+
+---
+
+## 🧰 Tech stack
+
+| Area | Tools |
+|---|---|
+| Language, packaging | Python 3.12, uv |
+| Agent, LLM | LangGraph, OpenRouter (chat and embeddings) |
+| Retrieval, memory | Chroma, SQLite |
+| Interfaces | Streamlit, CLI, FastAPI |
+| Sound | Renardo, SuperCollider |
+| Tracing, evaluation, tests | LangSmith, DeepEval, pytest |
+| Demo page | Next.js, React, Tailwind CSS |
 
 ---
 
@@ -152,6 +175,13 @@ All findings and limitations: [docs/findings.md](docs/findings.md).
 | [`docs/findings.md`](docs/findings.md) | Findings from live tests, limitations, next steps |
 | [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-61: what, why, alternatives, learned |
 | [`docs/chatgpt_review.md`](docs/chatgpt_review.md) | ChatGPT's critique of the project and what I adopted (E1); raw answer in [`chatgpt_review_raw.md`](docs/chatgpt_review_raw.md) |
+
+---
+
+## 📄 License
+
+Copyright (c) 2026 RainbowDev. All rights reserved. You may view this repository; use, copying,
+modification and distribution require written permission. See [LICENSE](LICENSE).
 
 ---
 
