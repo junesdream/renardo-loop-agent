@@ -1,44 +1,72 @@
-# 🎛️ Renardo Loop Agent
+# Renardo Loop Agent
 
-An AI co-composer for techno live coding that writes [Renardo](https://github.com/e-lie/renardo) loops or whole tracks from your description, checks them, lets you preview them and improves them from your feedback.
+An AI co-composer for techno live coding that turns your description into [Renardo](https://github.com/e-lie/renardo) loops or whole tracks, checks them and improves them from your feedback.
 
-[▶ Watch the demo video (MP4)](web/public/demo.mp4)
+`Python 3.12` `LangGraph` `FastAPI` `Next.js` `TypeScript`
 
-## 🧰 Tech stack
+## Architecture
 
-- **Language, packaging:** Python 3.12, uv
-- **Agent, LLM:** LangGraph, OpenRouter (chat and embeddings)
-- **Retrieval, memory:** Chroma, SQLite
-- **Interfaces:** Streamlit, CLI, FastAPI
-- **Sound:** Renardo, SuperCollider
-- **Tracing, evaluation, tests:** LangSmith, DeepEval, pytest
-- **Demo page:** Next.js, React, Tailwind CSS
+prompt → plan (arrangement mode) → Renardo code → validation → human approval → sound (Renardo 1.0 + SuperCollider)
 
-## 📂 Documentation
+A LangGraph graph drives the flow: LLM nodes write the plan and the code, while validation and the approval gate are deterministic. Nothing plays until a human decides to play it.
 
-| File | Content |
+Details: [docs/architecture.md](docs/architecture.md)
+
+## Features
+
+| Feature | What it does |
 |---|---|
-| [`docs/overview.md`](docs/overview.md) | Problem, target users, all features, usage examples |
-| [`docs/architecture.md`](docs/architecture.md) | Architecture and file table, agent types, design rationale, tools, LangGraph nodes, HITL boundary, RAG, memory |
-| [`docs/modification-policy.md`](docs/modification-policy.md) | How comments change only what they target (restore, direction guard, direction-only requests) |
-| [`docs/loop-mode.md`](docs/loop-mode.md) | Tempo in loop mode, per-player explanation, unsupported genre check |
-| [`docs/plugins.md`](docs/plugins.md) | Plugin system (how to add a tool) and the mix review rules R1-R6 |
-| [`docs/error-handling.md`](docs/error-handling.md) | Every error, what the user sees, retry behaviour |
-| [`docs/security.md`](docs/security.md) | Threat model, injection tests, rate limit, risk table |
-| [`docs/setup.md`](docs/setup.md) | Full setup, tests and linting, model availability |
-| [`docs/observability-evaluation.md`](docs/observability-evaluation.md) | LangSmith tracing, evaluation results, listening test CLI |
-| [`docs/evaluation_report.md`](docs/evaluation_report.md) | Generated evaluation report: method, results per model and case, findings, recommendation, limitations |
-| [`docs/listening_test.md`](docs/listening_test.md) | Human listening test: 10 loops, ratings, result (20.11.2026) |
-| [`docs/optional-tasks.md`](docs/optional-tasks.md) | Official optional tasks (Easy, Medium, Hard) and extras, with where to find them |
-| [`docs/findings.md`](docs/findings.md) | Findings from live tests, limitations, next steps |
-| [`docs/decisions.md`](docs/decisions.md) | Decision log, Steps 1-61: what, why, alternatives, learned |
-| [`docs/chatgpt_review.md`](docs/chatgpt_review.md) | ChatGPT's critique of the project and what I adopted (E1); raw answer in [`chatgpt_review_raw.md`](docs/chatgpt_review_raw.md) |
-| [`docs/v2/api.md`](docs/v2/api.md) | HTTP API (FastAPI) design |
-| [`docs/v2/api-inventory.md`](docs/v2/api-inventory.md) | API inventory |
+| Loop mode | Describe a loop, preview it, Keep or Reject with a comment, refine it in the chat |
+| Arrangement mode | Plans a 3-10 minute track; you approve, edit or reject the plan, then it is built section by section |
+| Targeted changes | A comment changes only the instruments it names ([modification policy](docs/modification-policy.md)) |
+| Code guard | AST-based static validation (not a sandbox) of every proposal before it can play |
+| Agentic RAG | Searches a library of auditioned sound snippets and the Renardo tutorials before writing code |
+| Track from kept loops | Order, edit, play, record and download the loops you kept |
+| Recording and export | Records loops and arrangements to WAV / MP3; exports code as `.py` |
+| Memory and taste | Sessions survive restarts; kept loops, star ratings and a taste profile per user |
 
-## 📄 License
+More: [docs/overview.md](docs/overview.md)
 
-Copyright (c) 2026 RainbowDev. All rights reserved. You may view this repository; use, copying,
-modification and distribution require written permission. See [LICENSE](LICENSE).
+## Demo
 
-**RainbowDev** (@junesdream) – AI Engineering • Software & Full-Stack Development • Electronic Music
+- Demo page: [DEMO_URL](https://renardo-loop-agent.vercel.app/)
+- Video: [web/public/demo.mp4](web/public/demo.mp4)
+
+## Quickstart
+
+Prerequisites: [uv](https://docs.astral.sh/uv/) (Python 3.12), [SuperCollider](https://supercollider.github.io/) and an [OpenRouter](https://openrouter.ai/) API key.
+
+```bash
+uv sync
+cp .env.example .env                 # set OPENROUTER_API_KEY
+uv run renardo --create-scfiles      # once: Renardo's SuperCollider class files
+uv run renardo --webclient           # once: sets up Renardo's resources, close it afterwards
+uv run python -m renardo_loop_agent.rag.indexer   # build the knowledge base
+```
+
+Then run `Renardo.start;` in the SuperCollider IDE (only once per SuperCollider session) and start the app:
+
+```bash
+uv run streamlit run src/renardo_loop_agent/app.py --server.port 8500
+```
+
+Full setup: [docs/setup.md](docs/setup.md)
+
+## Evaluation
+
+Preliminary benchmark from 19.11.2026: 13 cases × 2 repeats, one judge model (Claude Sonnet 5.5).
+
+| Metric | GPT-4.1 mini | Claude Sonnet 5.5 |
+|---|---|---|
+| Proposal / guard pass / instruments / injection blocked | 100 % each | 100 % each |
+| Quality score | 0.84 | 0.88 |
+| Cost per run | $0.0038 | $0.0525 |
+| Human listening test (mean of 5, one listener) | 3.84 | 3.84 |
+
+The current default model, Claude Haiku 5.5, is not part of this benchmark, and the run predates later changes to the agent. Method and limitations: [docs/observability-evaluation.md](docs/observability-evaluation.md)
+
+## License
+
+Copyright (c) 2026 RainbowDev. All rights reserved. See [LICENSE](LICENSE).
+
+**RainbowDev** (@junesdream) – AI Engineering • Software & Full-Stack Development • Electroni
