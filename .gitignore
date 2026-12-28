@@ -36,3 +36,10 @@ outputs/
 # DeepEval working folder (evaluation)
 .deepeval/
 data/*_backup_*/
+
+# Demo site (web/)
+node_modules/
+.next/
+web/out/
+web/next-env.d.ts
+*.tsbuildinfo

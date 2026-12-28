@@ -1249,3 +1249,115 @@ Fix:
 
 **Learned:** Two test files with the same basename (`tests/test_arrangement.py`, `tests/api/test_arrangement.py`) break pytest collection; API tests get the prefix `test_api_`.
 
+
+## Step 70: Track from kept loops
+
+**What:** Loop mode gets a **🎼 Track** expander: the loops kept in the open session (oldest first), each with a length in bars, ↑ / ↓ / ✕ and its code, one tempo, ▶ Play track, ⏺ Record track (WAV + MP3) and Download .py. Logic in `music/track.py` (no Streamlit), view in `ui/track.py`, one call in `app.py`. `record_arrangement()` is split into a general `record_cues(cues, name, player)` used by both; the 30-second loop recorder now only shows loop takes.
+
+**Why:** Kept loops so far ended as single snippets. Playing them in a row is the shortest way from a few good loops to a piece of music, without the plan and section building of arrangement mode.
+
+**Alternative:** A new background player for the track. Rejected: the track is just another list of cues, so `autoplay.AutoPlayer`, `stop_lines()`, the tempo-first cue and the recording code are reused unchanged, and ■ Stop works without a new path.
+
+**Learned:** The loops must come from the long-term memory filtered by `thread_id`, not from the chat history in `st.session_state`, or the track is empty after reopening a session. A loop that no longer passes the code guard is skipped and takes no time, so later loops move up instead of leaving a silent gap.
+
+## Step 71: Play and edit loops in the track
+
+**What:** Each loop in the 🎼 Track gets **▶ Play** (only this loop, at the track tempo, through `agent.play_code` with the code guard, so ■ Stop playback stops it; disabled while the track plays or records; errors shown at the loop) and a code editor with **Save** (only if `check_code(..., kick_rule="free")` passes) and **Reset** (back to the kept code). `TrackLoop` now has `origin` (the code as kept) next to `code` (what plays); edited loops show *✎ edited*.
+
+**Why:** A kept loop is often almost right for its place in the track: one player too many, a different hat pattern. Fixing it in place is faster than a new chat turn, and hearing one loop alone is needed to judge the edit.
+
+**Alternative:** Send the edit back to the agent as feedback and keep the new loop. Rejected: it costs an LLM call, adds a second kept loop and loses the loop's place and length in the track.
+
+**Learned:** Once code can change, the code cannot be the identity: the track matches kept loops, removed loops and widget keys by `origin`, otherwise an edited loop is appended again as "new" on the next rerun. Streamlit only lets Save and Reset set the editor's text in an `on_click` callback, before the widget is drawn.
+
+## Step 72: Limit LLM context per loop
+
+**What:** `agent/context_window.limit_context()` picks what goes along with an LLM call: the first request of the session plus the last `LOOP_CONTEXT_MESSAGES` messages (`.env`, default 12, 0 = whole history). The current code is always in the system prompt. Used by the agent node (loop and arrangement mode share it) and the planner (`plan_messages`). The state keeps every message: chat history, track, Keep and long-term memory are unchanged.
+
+**Why:** Every call sent all of `state["messages"]`, so each loop cost more than the one before. After 30 loops that is more than 200 messages, mostly old tool results the LLM no longer needs. With the limit the call stays the same size from loop 3 on.
+
+**Alternative:** LangChain `trim_messages` with a token counter. Rejected: it cannot keep the first request, a token count depends on the model, and a message count is easy to test. Summarizing old turns with an extra LLM call was rejected too: it costs a call per turn and the code in the system prompt already carries the result of the old turns.
+
+**Learned:** A tool call and its results always follow each other, so the only cut that breaks a pair is a window that starts on a ToolMessage; starting after those results is enough (one or two messages fewer, never an orphan result that the provider would reject). In arrangement mode the loop agent shares `state["messages"]` across all sections, so the limit matters there just as much.
+
+## Step 73: Bars per section
+
+**What:** The arrangement start form has **Bars per section** (8 / 16 / 32, default 16), stored as `ArrangeRequest.block_bars` (also `block_bars` in `POST /arrangement`). The planner gets it as a rule (every section a multiple of the block; fill the length with more sections or repeated ones, e.g. main twice) and `plan_check` enforces it with `check_plan(plan, block_bars)`. `template_plan()` scales in blocks too and leaves out inner sections that do not fit even with one block each. In the plan editor the user's bars win: on Apply the length (minutes) is computed from the bars instead of the error "The plan is too short", and a note shows it ("16 × 6 = 96 bars ≈ 2:57 at 130 BPM"). **Fit to length** repeats main sections in block size (or removes repeats) until the requested length is as close as blocks allow. Helpers in `music/plan_blocks.py`.
+
+**Why:** I work in 16-bar blocks. The planner suggested 24/56/40 bars, and setting everything to 16 in the editor was refused as too short, so the editor fought the way I arrange.
+
+**Alternative:** Keep the length fixed and scale my 16-bar sections up to it. Rejected: that changes the numbers I just typed. Making the block rule part of `check_plan` for edits too was also rejected: the block is the planner's rule, and my edit may use a 4-bar fill on purpose.
+
+**Learned:** With 32-bar blocks the totals move in steps of 32, so the fixed ±8 bar tolerance can be out of reach; the tolerance is now half a block for large blocks. `ArrangementPlan.minutes` had to lose its 3-minute minimum (a plan's length now follows its bars), while requests keep the 3-10 minutes of the form. Short tracks at a slow tempo cannot hold six 16-bar sections, so the template drops inner sections (smallest share first) and keeps intro and outro.
+
+## Step 74: Language setting
+
+**What:** The sidebar (Persona) has **Language**: Auto / English / Deutsch. A fixed choice replaces the detected `reply_language` in the agent's and the planner's per-call language message, so agent answers, explanations, player notes and plan text come in that language; **Auto** keeps the detection from the user's messages. The genre cards send their starter prompt in the chosen language ("hypnotic Techno-Loop mit 130 bpm"). It is a session setting like tone and explanation: `create_session(language=...)` → `build_graph` → `NodeContext.language`; in the API it is `settings.language` (stored per session, listed in `GET /config` as `languages`). The UI texts stay English.
+
+**Why:** Detection guesses from short music messages full of English terms ("add a 303 acid line"), so a German user often got English answers. A fixed setting is predictable, and the next front end (Next.js) needs it as a setting anyway.
+
+**Alternative:** Write the fixed language into `state["reply_language"]` at the start. Rejected: every later comment runs the detection again and would overwrite it; keeping the setting outside the state (like the tone) means detection can keep running and simply loses.
+
+**Learned:** The starter prompt is parsed by code, not only by the LLM (style lookup, tempo, unsupported-genre check), so each language's template must keep the style label, "techno" and "<bpm> bpm"; a test checks this for every choice. Korean and Italian only need an entry in `LanguageSetting` and a starter template (their native names are already there).
+
+## Step 75: Tracks up to 10 minutes
+
+**What:** Loop mode and arrangement mode now handle tracks up to 10 minutes.
+- **Loop take:** a length box next to **⏺ Record loop** offers 30 s / 1 / 2 / 5 / 10 min (`recording.LOOP_LENGTHS_S`, default 30 s). `record_loop` refuses lengths outside 0-10 min. A progress bar shows "1:02 of 5:00" (`LoopRecording.elapsed()`).
+- **Track:** one loop may be up to `track.MAX_BARS` = 512 bars (10 min at 200 BPM = 500 bars). The track itself has no length or loop limit. Above 15 minutes the track shows a note that the take cannot be mastered (`mastering.MAX_SECONDS`).
+- **Arrangement:** `ArrangementPlan.sections` allows `MAX_SECTIONS` = 32 sections (was 12). Requests stay at 3-10 minutes. The planner rules say how many blocks the length needs ("about 20 blocks of 16 bars") and to repeat main as often as needed.
+
+**Why:** In 16-bar blocks, 10 minutes at 130 BPM is 325 bars, about 20 sections, and 8-bar blocks need even more. A fixed 30-second take could not record a long loop or a whole set.
+
+**Alternative:** Allow longer sections instead of more sections. Rejected: the user works in 16-bar blocks (Step 73), and a 128-bar main is not what they plan in the editor. A free number field for the take length was also rejected: five fixed choices are faster to pick and easy to test.
+
+**Learned:** The other limits were already large enough for 10 minutes:
+- conversion timeout 300 s (afconvert needs seconds);
+- stop timeout 10 s (SuperCollider only closes the file);
+- mastering limit 15 min;
+- WAV/AIFF 4 GB limit (about 3 hours).
+
+A 10-minute take uses about 230 MB as float AIFF while recording, then about 115 MB 16-bit WAV, 230 MB float WAV and 14 MB MP3. Downloads read the file only on click. Two limits that are not about length can still stop a long arrangement:
+- `MAX_SESSION_COST_USD` (0.50 by default): about 20 sections means about 20 or more LLM calls;
+- the long-term memory reads at most 1000 kept loops per user.
+
+## Step 76: Arrangement forms per style
+
+**What:** The arrangement start form has a **Form** dropdown with a short description under it:
+- **Standard:** the existing template of the style. It is the default, and old sessions without a form use it.
+- **Rolling DJ tool:** long intro and outro (aim for 32 bars), no breakdown, and the kick never stops. Changes come only from the filter or one layer every 16-32 bars.
+- **Peak time:** short intro, two breakdowns, a strong drop, and the highest energy in the last main.
+- **Long journey:** slow two-step build-up, a long breakdown with pad and fx, and the kick returning freely before a late peak. It is made for 8-10 minutes.
+- **Short edit:** 8-16 bar intro and straight to the point. It is made for 3-4 minutes.
+
+How it works:
+- Each of the 11 styles has these four forms under `forms` in `data/arrangement_templates.json`: sections with share, layers, kick_rule and notes. Every note starts with an energy value (e.g. "Energy 7/10.").
+- Labels, descriptions and typical lengths are in `data/arrangement_forms.json`.
+- `ArrangeRequest.form` (default `standard`) goes to `template_plan(..., form=...)`.
+- The planner context names the form, its description and its style notes, and shows that form's template.
+- The LLM decides the details, and code only checks the plan with `check_plan`. The block size of Step 73 still applies.
+- API: `ArrangementStartIn.form`; `GET /config` lists `arrangement.forms`.
+
+**Why:** One template per style led every track to the same arc. A DJ tool, a peak-time track and a long journey need different shapes, not just a different length. Giving the form to the planner as information keeps the LLM free to adapt it, while the template gives it a concrete starting point.
+
+**Alternative:**
+- Describe the forms only in the prompt, without templates. Rejected: the planner follows a concrete JSON template much more reliably than prose, and the template is also the fallback after failed plans.
+- Fixed bar counts per section (e.g. intro = 32 bars). Rejected: a template is share-based and scaled to 3-10 minutes, so "32 bars" is a note for the planner, not a rule in code.
+
+**Learned:**
+- The forms were generated from each style's own layers and the dramaturgy notes (`docs/track-dramaturgie.md` on the branch `docs/track-dramaturgie`), then checked.
+- Breakdowns are weighted by style: their share follows the style's standard breakdown, from 0.06 (hard, hardgroove, industrial) to 0.14 (deep, detroit). Styles with a rebuild (driving, hard) keep it in Peak time.
+- The typical length of Long journey and Short edit is only a hint. The form shows it, but the user's length wins, so every form must also give a valid plan at 4, 6 and 10 minutes.
+- All 2475 combinations (11 styles × 5 forms × 5 lengths × 3 tempos × 3 block sizes) pass `check_plan`.
+- The standard sections in the JSON were left unchanged byte for byte.
+
+
+## Step 77: Static demo site for the portfolio
+
+**What:** New folder `web/`: a one-page demo site in English (Next.js App Router, TypeScript, Tailwind) with `output: "export"`: hero with GitHub link, demo video, four loop cards (style, BPM, prompt, highlighted Renardo code, audio player), how it works, tech stack, challenges and footer. No backend, no API keys, no LLM calls. Texts are in `web/data/content.ts`, the cards in `web/data/loops.ts`. The card code comes from four full loops of the sound library; the prompts are marked as placeholders. A missing `demo.mp4` or MP3 shows a placeholder (`web/lib/media.ts`). The Python app and Streamlit are unchanged.
+
+**Why:** A portfolio visitor cannot run SuperCollider, Renardo and an OpenRouter key to see what the project does. A static page shows code, sound and video, costs nothing to run and has no secrets to leak.
+
+**Alternative:** A hosted live demo of the agent. Rejected: it needs a server with SuperCollider and audio output, user login and an LLM budget. A player that hides a failed file with client JavaScript was rejected too: checking the files at build time needs no script and causes no 404 requests.
+
+**Learned:** Because the file check runs at build time, a new video or MP3 needs a new build and deploy. Code highlighting with Shiki also runs at build time, so the page ships no highlighter to the browser.
