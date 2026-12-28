@@ -2,7 +2,7 @@
 
 An AI co-composer for techno live coding that turns your description into [Renardo](https://github.com/e-lie/renardo) loops or whole tracks, checks them and improves them from your feedback.
 
-`Python 3.12` `LangGraph` `FastAPI` `Next.js` `TypeScript`
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?logo=langchain&logoColor=white) ![Next.js](https://img.shields.io/badge/Next.js-000000?logo=nextdotjs&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 
 ## Architecture
 
