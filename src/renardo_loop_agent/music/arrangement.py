@@ -3,6 +3,10 @@
 Pure Python, no LLM: the models the planner fills, the timing of each section, a plan check whose
 messages go back to the LLM as retry feedback, stop lines for players that end with a section,
 and per-style templates (data/arrangement_templates.json) scaled to the requested length.
+
+Step 76: each style has several forms (data/arrangement_forms.json names them: label, description,
+typical length). The style's own sections are the form "standard"; the other forms are under
+"forms" in the template file. The form only changes the template the planner starts from.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ import functools
 import json
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -26,6 +30,11 @@ from renardo_loop_agent.security.code_guard import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TEMPLATES_PATH = PROJECT_ROOT / "data" / "arrangement_templates.json"
+DEFAULT_FORMS_PATH = PROJECT_ROOT / "data" / "arrangement_forms.json"
+# Step 76: forms of a track; "standard" is the style's own template (old sessions use it)
+FormName = Literal["standard", "rolling_dj_tool", "peak_time", "long_journey", "short_edit"]
+FORM_NAMES: tuple[str, ...] = get_args(FormName)
+DEFAULT_FORM = "standard"
 
 SectionName = Literal["intro", "build", "main", "breakdown", "outro"]
 
@@ -35,6 +44,17 @@ TEMPLATE_BAR_STEP = 8  # Templates are scaled in 8-bar phrases, the usual unit i
 MIN_SECTION_BARS = 4
 MAX_SECTION_BARS = 128
 BAR_TOLERANCE = 8  # check_plan(): total bars may differ this much from the target
+# Step 73: the user works in blocks of this many bars; the planner and the template keep every
+# section a multiple of it (the Section model and the plan editor still allow 4-bar steps)
+BlockBars = Literal[8, 16, 32]
+BLOCK_SIZES: tuple[int, ...] = (8, 16, 32)
+DEFAULT_BLOCK_BARS = 16
+# Step 75: sections per plan. 10 minutes in 16-bar blocks need about 20 sections (10 min at 130 BPM
+# = 325 bars), 8-bar blocks even more; 32 leaves room for repeats (was 12)
+MAX_SECTIONS = 32
+# A plan's length follows its bars when the user edits them (Step 73), so it is not limited to the
+# 3-10 minutes of a request; this bound is only a sanity limit (requests stay at 3-10 minutes)
+MAX_PLAN_MINUTES = 120
 NO_KICK_SECTIONS: frozenset[str] = frozenset({"intro", "breakdown", "outro"})
 _SHARE_TOLERANCE = 0.01
 
@@ -64,8 +84,8 @@ class ArrangementPlan(BaseModel):
 
     style: Style
     bpm: int = Field(ge=100, le=180)
-    minutes: float = Field(ge=3, le=10)
-    sections: list[Section] = Field(min_length=1, max_length=12)
+    minutes: float = Field(gt=0, le=MAX_PLAN_MINUTES)  # Requests keep 3-10 (ArrangeRequest)
+    sections: list[Section] = Field(min_length=1, max_length=MAX_SECTIONS)
 
 
 class SectionTiming(BaseModel):
@@ -79,6 +99,12 @@ class SectionTiming(BaseModel):
     duration_s: float
 
 
+def max_sections() -> int:
+    """The section limit of ArrangementPlan (max_length of its sections field)."""
+    metadata = ArrangementPlan.model_fields["sections"].metadata
+    return next(int(m.max_length) for m in metadata if getattr(m, "max_length", None) is not None)
+
+
 # ---------------------------------------------------------------- timing
 
 
@@ -90,6 +116,17 @@ def seconds_per_bar(bpm: int) -> float:
 def bars_for_minutes(minutes: float, bpm: int) -> int:
     """Target number of 4/4 bars for a track of `minutes` at `bpm`."""
     return round(minutes * 60 / seconds_per_bar(bpm))
+
+
+def minutes_for_bars(bars: int, bpm: int) -> float:
+    """Length in minutes of `bars` 4/4 bars at `bpm`, rounded to 2 decimals (Step 73)."""
+    return round(bars * seconds_per_bar(bpm) / 60, 2)
+
+
+def bar_tolerance(block_bars: int | None = None) -> int:
+    """How far the total may be from the target: BAR_TOLERANCE, or half a block for larger blocks
+    (with 32-bar blocks the totals move in steps of 32, so +-8 could be out of reach)."""
+    return max(BAR_TOLERANCE, (block_bars or 0) // 2)
 
 
 def section_timing(plan: ArrangementPlan) -> list[SectionTiming]:
@@ -115,19 +152,33 @@ def section_timing(plan: ArrangementPlan) -> list[SectionTiming]:
 # ---------------------------------------------------------------- plan check
 
 
-def check_plan(plan: ArrangementPlan) -> list[str]:
-    """Problems with the plan as short texts for the LLM retry; an empty list means ok."""
+def check_plan(plan: ArrangementPlan, block_bars: int | None = None) -> list[str]:
+    """Problems with the plan as short texts for the LLM retry; an empty list means ok.
+    block_bars (Step 73, the planner): every section must be a multiple of it; None (the user's
+    own edit) only keeps the Section model's 4-bar steps."""
     errors: list[str] = []
 
     target = bars_for_minutes(plan.minutes, plan.bpm)
     total = sum(section.bars for section in plan.sections)
-    if abs(total - target) > BAR_TOLERANCE:
+    tolerance = bar_tolerance(block_bars)
+    step = block_bars or BAR_STEP
+    if abs(total - target) > tolerance:
         direction = "short" if total < target else "long"
+        fill = " or repeat a section (e.g. main)" if block_bars else ""
         errors.append(
             f"The sections add up to {total} bars, but {plan.minutes:g} minutes at {plan.bpm} BPM "
-            f"need about {target} bars (allowed: {target - BAR_TOLERANCE}-{target + BAR_TOLERANCE}). "
-            f"The plan is too {direction}: change the bars of some sections (multiples of {BAR_STEP})."
+            f"need about {target} bars (allowed: {target - tolerance}-{target + tolerance}). "
+            f"The plan is too {direction}: change the bars of some sections (multiples of {step}){fill}."
         )
+
+    if block_bars:
+        for index, section in enumerate(plan.sections, start=1):
+            if section.bars % block_bars:
+                errors.append(
+                    f"Section {index} ({section.name}) has {section.bars} bars: the user works in "
+                    f"{block_bars}-bar blocks, so use a multiple of {block_bars}. To fill the length, "
+                    "add sections or repeat one (e.g. main) instead."
+                )
 
     if not any(section.name == "main" for section in plan.sections):
         errors.append("The plan needs at least one 'main' section.")
@@ -188,12 +239,15 @@ def _stopped_players(tree: ast.AST) -> set[str]:
     }
 
 
-def stop_lines(prev_code: str, curr_code: str) -> list[str]:
+def stop_lines(prev_code: str | None, curr_code: str) -> list[str]:
     """`p1.stop()` for every player of the previous section that the current one no longer sets.
 
     Renardo keeps players running until they are stopped, so these lines go before the next
-    section. Players the current code already stops are skipped. Invalid code: empty list.
+    section. Players the current code already stops are skipped. No previous code or invalid code:
+    empty list.
     """
+    if prev_code is None:
+        return []
     try:
         prev_tree = ast.parse(prev_code)
         curr_tree = ast.parse(curr_code)
@@ -401,20 +455,72 @@ class TemplateSection(BaseModel):
     notes: str = ""
 
 
+def _check_shares(sections: list[TemplateSection]) -> None:
+    total = sum(section.share for section in sections)
+    if abs(total - 1) > _SHARE_TOLERANCE:
+        raise ValueError(f"section shares must add up to 1, got {total:.3f}")
+
+
+class FormTemplate(BaseModel):
+    """One form of a style (Step 76): notes for the planner and the sections with their shares."""
+
+    notes: str
+    sections: list[TemplateSection] = Field(min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def _shares_add_up(self) -> FormTemplate:
+        _check_shares(self.sections)
+        return self
+
+
 class StyleTemplate(BaseModel):
-    """Typical arrangement of one style."""
+    """Typical arrangement of one style; `forms` holds its other forms (Step 76)."""
 
     default_bpm: int = Field(ge=100, le=180)
     description: str = Field(default="", max_length=80)  # One short line for the style overview
     notes: str
     sections: list[TemplateSection] = Field(min_length=1, max_length=12)
+    forms: dict[FormName, FormTemplate] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _shares_add_up(self) -> StyleTemplate:
-        total = sum(section.share for section in self.sections)
-        if abs(total - 1) > _SHARE_TOLERANCE:
-            raise ValueError(f"section shares must add up to 1, got {total:.3f}")
+        _check_shares(self.sections)
+        if DEFAULT_FORM in self.forms:
+            raise ValueError(f"'{DEFAULT_FORM}' is the style's own sections, not an entry under forms")
+        missing = set(FORM_NAMES) - {DEFAULT_FORM} - set(self.forms)
+        if self.forms and missing:
+            raise ValueError(f"forms are missing: {sorted(missing)}")
         return self
+
+    def form(self, name: str = DEFAULT_FORM) -> FormTemplate:
+        """The sections and notes of form `name`; "standard" is the style's own template."""
+        if name == DEFAULT_FORM:
+            return FormTemplate(notes=self.notes, sections=self.sections)
+        if name not in self.forms:
+            raise ValueError(f"unknown form {name!r}; expected one of {', '.join(FORM_NAMES)}")
+        return self.forms[name]  # type: ignore[index]
+
+
+class FormInfo(BaseModel):
+    """What a form is, for the start form and the planner (data/arrangement_forms.json)."""
+
+    label: str = Field(min_length=1, max_length=40)
+    description: str = Field(min_length=1, max_length=120)
+    minutes: tuple[float, float] | None = None  # Typical length, a hint only (requests stay 3-10)
+
+
+@functools.cache
+def _load_forms_cached(path: Path) -> dict[str, FormInfo]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    forms = {name: FormInfo.model_validate(data) for name, data in raw.items()}
+    if set(forms) != set(FORM_NAMES):
+        raise ValueError(f"arrangement forms do not match FormName (got {sorted(forms)}, expected {sorted(FORM_NAMES)})")
+    return forms
+
+
+def load_forms(path: str | Path | None = None) -> dict[str, FormInfo]:
+    """Label, description and typical length of every form, in the order of the file (loaded once)."""
+    return _load_forms_cached(Path(path) if path is not None else DEFAULT_FORMS_PATH)
 
 
 @functools.cache
@@ -455,17 +561,39 @@ def _scale_bars(shares: list[float], target: int, bar_step: int = TEMPLATE_BAR_S
     return bars
 
 
+def _fitting_sections(sections: list[TemplateSection], target: int, block_bars: int) -> list[TemplateSection]:
+    """The template sections that fit `target` bars with at least one block each: while one block
+    per section is already too long, the section with the smallest share goes. The first and last
+    section (they open and close the track) and the mains go last; one main always stays.
+    E.g. 3 minutes at 100 BPM (75 bars) in 16-bar blocks: 6 -> 5 sections, the breakdown goes."""
+    kept = list(sections)
+    limit = target + bar_tolerance(block_bars)
+    while len(kept) > 1 and len(kept) * block_bars > limit:
+        inner = [i for i, s in enumerate(kept) if s.name != "main" and 0 < i < len(kept) - 1]
+        others = [i for i, s in enumerate(kept) if s.name != "main"]
+        candidates = inner or others or list(range(len(kept)))
+        kept.pop(min(candidates, key=lambda i: (kept[i].share, i)))  # Smallest share, earlier on a tie
+    return kept
+
+
 def template_plan(
     style: Style,
     minutes: float,
     bpm: int | None = None,
     path: str | Path | None = None,
+    block_bars: int = DEFAULT_BLOCK_BARS,
+    form: str = DEFAULT_FORM,
 ) -> ArrangementPlan:
-    """The style's template scaled to `minutes` in 8-bar steps (bpm: the template default if
-    None). Every section is a multiple of TEMPLATE_BAR_STEP; the plan passes check_plan()."""
+    """The template of the style's `form` (Step 76) scaled to `minutes` in blocks of `block_bars`
+    (bpm: the template default if None). Every section is a multiple of block_bars; sections that do not fit even
+    with one block each are left out (_fitting_sections). The plan passes
+    check_plan(plan, block_bars)."""
     template = load_templates(path)[style]
     tempo = bpm if bpm is not None else template.default_bpm
-    bars = _scale_bars([s.share for s in template.sections], bars_for_minutes(minutes, tempo))
+    target = bars_for_minutes(minutes, tempo)
+    parts = _fitting_sections(list(template.form(form).sections), target, block_bars)
+    total_share = sum(s.share for s in parts)
+    bars = _scale_bars([s.share / total_share for s in parts], target, block_bars)
     sections = [
         Section(
             name=section.name,
@@ -474,6 +602,6 @@ def template_plan(
             kick_rule=section.kick_rule,
             notes=section.notes,
         )
-        for section, section_bars in zip(template.sections, bars, strict=True)
+        for section, section_bars in zip(parts, bars, strict=True)
     ]
     return ArrangementPlan(style=style, bpm=tempo, minutes=minutes, sections=sections)

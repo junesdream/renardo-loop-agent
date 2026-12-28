@@ -16,6 +16,12 @@ from renardo_loop_agent.agent import modification, variation
 from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, detect_request_language
 from renardo_loop_agent.memory.openings import request_style
 from renardo_loop_agent.music import tempo
+from renardo_loop_agent.music.arrangement import (
+    DEFAULT_BLOCK_BARS,
+    DEFAULT_FORM,
+    BlockBars,
+    FormName,
+)
 from renardo_loop_agent.rag.sound_library import Style
 
 MAX_ATTEMPTS = 3
@@ -187,6 +193,10 @@ class ArrangeRequest(BaseModel):
     style: Style
     minutes: float = Field(ge=3, le=10)
     bpm: int | None = Field(default=None, ge=100, le=180)  # None: the template's tempo
+    # Step 73: every planned section is a multiple of this; old checkpoints get the default
+    block_bars: BlockBars = DEFAULT_BLOCK_BARS
+    # Step 76: the form the template comes from; old checkpoints get the style's standard form
+    form: FormName = DEFAULT_FORM
 
 
 def initial_state(user_message: str, code: str = "", play_enabled: bool = True) -> dict[str, Any]:
@@ -225,12 +235,16 @@ def initial_arrange_state(
     bpm: int | None = None,
     user_message: str = "",
     play_enabled: bool = True,
+    block_bars: int = DEFAULT_BLOCK_BARS,
+    form: str = DEFAULT_FORM,
 ) -> dict[str, Any]:
     """Input for an arrangement session: the planner starts, the loop agent's messages stay empty.
 
     Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
     """
-    request = ArrangeRequest.model_validate({"style": style, "minutes": minutes, "bpm": bpm})
+    request = ArrangeRequest.model_validate(
+        {"style": style, "minutes": minutes, "bpm": bpm, "block_bars": block_bars, "form": form}
+    )
     text = user_message.strip() or f"Plan a {request.minutes:g}-minute {request.style} techno track."
     return {
         "mode": "arrange",

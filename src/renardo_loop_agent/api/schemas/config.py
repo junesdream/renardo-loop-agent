@@ -37,8 +37,19 @@ class StyleOut(BaseModel):
     default_bpm: int
 
 
+class FormOut(BaseModel):
+    """Step 76: a form of the arrangement (ArrangementStartIn.form)."""
+
+    name: str
+    label: str
+    description: str
+    minutes: tuple[float, float] | None = None  # Typical length, a hint only
+    default: bool
+
+
 class ArrangementConfig(BaseModel):
     styles: list[StyleOut]
+    forms: list[FormOut] = []
     minutes_range: RangeOut
     bpm_range: RangeOut
 
@@ -48,6 +59,7 @@ class ConfigOut(BaseModel):
     default_settings: SessionSettings
     tones: list[str]
     explanation_levels: list[str]
+    languages: list[str]  # Step 74: choices of settings.language ("auto" = detected)
     tools: list[ToolOut]
     temperature_range: RangeOut
     max_tokens_range: RangeOut

@@ -21,8 +21,9 @@ from langgraph.types import interrupt
 from pydantic import ValidationError
 
 from renardo_loop_agent.agent import prompts
+from renardo_loop_agent.agent.context_window import limit_context
 from renardo_loop_agent.agent.graph_tools import SubmitPlanArgs
-from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, language_name
+from renardo_loop_agent.agent.language import language_name
 from renardo_loop_agent.agent.nodes.common import NodeContext, next_language
 from renardo_loop_agent.agent.state import (
     AWAITING_PLAN,
@@ -36,13 +37,14 @@ from renardo_loop_agent.agent.state import (
 )
 from renardo_loop_agent.agent.tools import required_args_text, validation_error_text
 from renardo_loop_agent.music.arrangement import (
-    BAR_STEP,
-    BAR_TOLERANCE,
     NO_KICK_SECTIONS,
-    TEMPLATE_BAR_STEP,
     ArrangementPlan,
+    bar_tolerance,
     bars_for_minutes,
     check_plan,
+    load_forms,
+    load_templates,
+    max_sections,
     section_timing,
     template_plan,
 )
@@ -56,29 +58,29 @@ def plan_language_message(code: str) -> str:
     return f"{prompts.LANGUAGE_INSTRUCTION_PREFIX} {instruction}"
 
 
-def _max_sections() -> int:
-    """The section limit of ArrangementPlan (max_length of the sections field)."""
-    metadata = ArrangementPlan.model_fields["sections"].metadata
-    return next(int(m.max_length) for m in metadata if getattr(m, "max_length", None) is not None)
-
-
 def plan_context_message(request: ArrangeRequest, template: ArrangementPlan) -> str:
     """The transient plan context: request, the style template as JSON and the plan rules."""
     target = bars_for_minutes(template.minutes, template.bpm)
+    block, tolerance = request.block_bars, bar_tolerance(request.block_bars)
     rules = prompts.PLAN_RULES_TEMPLATE.format(
         target=target,
         minutes=template.minutes,
         bpm=template.bpm,
-        low=target - BAR_TOLERANCE,
-        high=target + BAR_TOLERANCE,
-        bar_step=BAR_STEP,
-        phrase=TEMPLATE_BAR_STEP,
+        low=target - tolerance,
+        high=target + tolerance,
+        block=block,
+        blocks=max(1, round(target / block)),
+        block_examples=", ".join(str(block * n) for n in (1, 2, 3, 4)),
         no_kick_sections=", ".join(sorted(NO_KICK_SECTIONS)),
-        max_sections=_max_sections(),
+        max_sections=max_sections(),
     )
+    info = load_forms()[request.form]
     return prompts.PLAN_CONTEXT_TEMPLATE.format(
         prefix=prompts.PLAN_CONTEXT_PREFIX,
         style=request.style,
+        form_label=info.label,
+        form_description=info.description,
+        form_notes=load_templates()[request.style].form(request.form).notes,
         minutes=template.minutes,
         bpm=template.bpm,
         template=json.dumps(template.model_dump(mode="json"), indent=1),
@@ -92,7 +94,9 @@ def _request(state: AgentState) -> ArrangeRequest:
 
 
 def _template_for(request: ArrangeRequest) -> ArrangementPlan:
-    return template_plan(request.style, request.minutes, request.bpm)
+    return template_plan(
+        request.style, request.minutes, request.bpm, block_bars=request.block_bars, form=request.form
+    )
 
 
 def request_errors(plan: ArrangementPlan, request: ArrangeRequest) -> list[str]:
@@ -139,6 +143,7 @@ def make_planner(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dic
     """The planner node, bound to the graph's planner model and prompt."""
     planner_prompt, planner_model = ctx.planner_prompt, ctx.planner_model
     auto_style_lookup, call_llm = ctx.auto_style_lookup, ctx.call_llm
+    context_messages = ctx.context_messages
 
     def planner(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         """Ask the LLM for an arrangement plan, starting from the style template. Before the first
@@ -147,8 +152,9 @@ def make_planner(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dic
         looked_up, style_update = auto_style_lookup(state, str(request.style), config)
         # Transient like the agent's language / memory messages: sent with every call, never stored
         context = HumanMessage(content=plan_context_message(request, _template_for(request)))
-        language = HumanMessage(content=plan_language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
-        history = [*(state.get("plan_messages") or []), *looked_up]
+        language = HumanMessage(content=plan_language_message(ctx.reply_language(state)))  # Step 74
+        # Step 72: as for the loop agent, the request and the latest plan messages only
+        history = [*limit_context(state.get("plan_messages") or [], context_messages), *looked_up]
         messages = [SystemMessage(content=planner_prompt), *history, context, language]
         response, counted = call_llm(planner_model, messages)
         return {"plan_messages": [*looked_up, response], "status": "running", **style_update, **counted}
@@ -204,7 +210,8 @@ def plan_check(state: AgentState) -> dict[str, Any]:
     else:
         plan = ArrangementPlan.model_validate(args.model_dump(exclude={"explanation"}))
         explanation = args.explanation.strip()
-        errors = check_plan(plan) + request_errors(plan, _request(state))
+        request = _request(state)
+        errors = check_plan(plan, request.block_bars) + request_errors(plan, request)
 
     feedback = (
         prompts.PLAN_ERRORS_TEMPLATE.format(errors="\n".join(f"- {e}" for e in errors))
@@ -245,6 +252,7 @@ def plan_approved(plan: dict[str, Any]) -> dict[str, Any]:
 def plan_hitl(state: AgentState) -> dict[str, Any]:
     """Show the plan with its timing; the user approves, edits or rejects it."""
     current = ArrangementPlan.model_validate(state.get("plan"))
+    request = _request(state)
     answer = interrupt(
         {
             "type": "plan",
@@ -252,6 +260,9 @@ def plan_hitl(state: AgentState) -> dict[str, Any]:
             "timing": [timing.model_dump() for timing in section_timing(current)],
             "explanation": state.get("plan_explanation", ""),
             "errors": list(state.get("plan_errors") or []),
+            # Step 73: for the editor's length note and "Fit to length"
+            "block_bars": request.block_bars,
+            "requested_minutes": request.minutes,
         }
     )
     action = answer.get("action") if isinstance(answer, dict) else None

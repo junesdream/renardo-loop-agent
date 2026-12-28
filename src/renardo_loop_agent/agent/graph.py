@@ -23,6 +23,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 
 from renardo_loop_agent.agent import prompts
+from renardo_loop_agent.agent.language import AUTO_LANGUAGE
 from renardo_loop_agent.agent.nodes.arrangement import next_section, section_failed
 from renardo_loop_agent.agent.nodes.common import build_context, last_ai_message
 from renardo_loop_agent.agent.nodes.hitl import feedback, make_hitl, play
@@ -160,6 +161,7 @@ def build_graph(
     tone: prompts.Tone = prompts.DEFAULT_TONE,
     usage: UsageTracker | None = None,
     user_id: str = DEFAULT_USER,
+    language: str = AUTO_LANGUAGE,
 ) -> CompiledStateGraph:
     """Build and compile the agent graph (interrupts need a checkpointer; default in-memory).
 
@@ -170,7 +172,8 @@ def build_graph(
     tone: persona tone for agent and planner. usage: the session's UsageTracker; every LLM call
     checks the budget first (BudgetExceededError, no call) and records its tokens afterwards.
     user_id: the logged-in user; the default memory reads and writes only this user's data
-    (search_sounds gets the user from the run config, see session.py).
+    (search_sounds gets the user from the run config, see session.py). language (Step 74): the
+    Language setting, "auto" or a fixed code ("en", "de") that replaces the detected reply language.
     """
     ctx = build_context(
         chat_model=chat_model,
@@ -181,6 +184,7 @@ def build_graph(
         tone=tone,
         usage=usage,
         user_id=user_id,
+        language=language,
     )
 
     builder = StateGraph(AgentState)

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from renardo_loop_agent.music import arrangement
 from renardo_loop_agent.music.arrangement import (
+    MAX_SECTIONS,
     ArrangementPlan,
     Section,
     bars_for_minutes,
@@ -148,10 +149,17 @@ def test_unknown_layer_and_section_name() -> None:
         Section(name="drop", bars=16, layers=DRUMS)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("minutes", [2, 11])
+@pytest.mark.parametrize("minutes", [0, -1, arrangement.MAX_PLAN_MINUTES + 1])
 def test_minutes_out_of_range(minutes: float) -> None:
     with pytest.raises(ValidationError):
         plan([section()], minutes=minutes)
+
+
+@pytest.mark.parametrize("minutes", [0.5, 2, 11])
+def test_plan_minutes_follow_the_bars_below_and_above_the_request_range(minutes: float) -> None:
+    """Step 73: an edited plan's length comes from its bars, so it is not limited to 3-10 minutes
+    (requests still are: ArrangeRequest)."""
+    assert plan([section()], minutes=minutes).minutes == minutes
 
 
 @pytest.mark.parametrize("bpm", [99, 181])
@@ -164,7 +172,8 @@ def test_section_count_limits() -> None:
     with pytest.raises(ValidationError):
         plan([])
     with pytest.raises(ValidationError):
-        plan([section("main", 8)] * 13)
+        plan([section("main", 8)] * (MAX_SECTIONS + 1))
+    assert len(plan([section("main", 8)] * MAX_SECTIONS).sections) == MAX_SECTIONS  # Step 75: 32 (was 12)
 
 
 # ---------------------------------------------------------------- stop_lines

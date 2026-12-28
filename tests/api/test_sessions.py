@@ -169,7 +169,7 @@ def test_create_with_defaults(alice: TestClient, memory_db: Path) -> None:
 
 def test_create_stores_the_settings_and_get_returns_them(alice: TestClient, memory_db: Path) -> None:
     sent = {"model": "openai/gpt-4.1", "temperature": 0.3, "max_tokens": 2048, "explanation": "detailed",
-            "tone": "formal", "tools": ["play_code", "search_sounds", "search_sounds"]}
+            "tone": "formal", "language": "de", "tools": ["play_code", "search_sounds", "search_sounds"]}
     created = alice.post(SESSIONS, json={"settings": sent})
     assert created.status_code == 201, created.text
     expected = {**sent, "tools": ["search_sounds", "play_code"]}  # Canonical order, no duplicates
@@ -200,7 +200,7 @@ def test_unknown_model_or_tool_is_refused(alice: TestClient, settings: dict, fie
 @pytest.mark.parametrize(
     "settings",
     [{"temperature": 1.5}, {"temperature": -0.1}, {"max_tokens": 10}, {"max_tokens": 10**6}, {"tone": "rude"},
-     {"explanation": "long"}, {"tools": "play_code"}, {"surprise": True}],
+     {"explanation": "long"}, {"tools": "play_code"}, {"surprise": True}, {"language": "fr"}],
 )
 def test_out_of_range_settings_are_refused(alice: TestClient, settings: dict) -> None:  # type: ignore[type-arg]
     assert_error(alice.post(SESSIONS, json={"settings": settings}), 422, "validation_error")

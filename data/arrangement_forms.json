@@ -1,0 +1,30 @@
+{
+  "standard": {
+    "label": "Standard",
+    "description": "The style's typical arrangement: build, main, breakdown, main, outro."
+  },
+  "rolling_dj_tool": {
+    "label": "Rolling DJ tool",
+    "description": "Long 32-bar intro and outro, no big breakdown; only filter or layer changes every 16-32 bars."
+  },
+  "peak_time": {
+    "label": "Peak time",
+    "description": "Short intro, two breakdowns and a strong drop; the highest energy is in the last main."
+  },
+  "long_journey": {
+    "label": "Long journey",
+    "description": "Slow build-up and a long breakdown with pad and fx; made for 8-10 minutes.",
+    "minutes": [
+      8,
+      10
+    ]
+  },
+  "short_edit": {
+    "label": "Short edit",
+    "description": "Quick 8-16 bar intro and straight to the point; made for 3-4 minutes.",
+    "minutes": [
+      3,
+      4
+    ]
+  }
+}

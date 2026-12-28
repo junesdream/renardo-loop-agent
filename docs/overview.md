@@ -42,7 +42,7 @@ remembers what the user liked.
 | 🔎 Agentic RAG | Searches the sound library (187 snippets auditioned, 183 kept) and the Renardo tutorials before writing code |
 | 🌐 External knowledge | Background on a style (origin, sound, structure, tempo) from Wikipedia, cached for 7 days and treated as untrusted data |
 | 🛡️ Code guard | AST-based static validation (not a sandbox) of every proposal: imports, files, network, Renardo server access and invented names are rejected |
-| 🎧 Preview, auto-play, recording | Plays through Renardo / SuperCollider; records a loop (30 s) or a whole arrangement to WAV + MP3 (M4A fallback) |
+| 🎧 Preview, auto-play, recording | Plays through Renardo / SuperCollider; records a loop (30 s to 10 min) or a whole arrangement to WAV + MP3 (M4A fallback) |
 | 💾 Export | Save / download the loop as `.py`; export an arrangement as JSON and as a commented `.py` with timing |
 | 🧠 Memory + taste | Sessions survive restarts and can be renamed (✏️) or deleted in the sidebar; kept loops, 1-5 star ratings and a taste profile per user |
 | 🌍 Languages | Answers in the language of the user (e.g. English, German, Korean); code comments stay English |
@@ -66,11 +66,11 @@ remembers what the user liked.
    recent loop, your current loop stays and an info asks for a more specific wish.
 
 **Arrangement mode**
-1. Switch the mode to *Arrangement*, choose a style (e.g. hypnotic), 3-10 minutes and optionally the tempo.
+1. Switch the mode to *Arrangement*, choose a style (e.g. hypnotic), a form (Standard, Rolling DJ tool, Peak time, Long journey or Short edit), 3-10 minutes and optionally the tempo.
 2. Approve, edit or reject the plan (sections, bars, layers, kick rule).
 3. Each section is built and previewed; accept it to move on. A failed section can be retried.
 
 **Record and export**
-- **⏺ Record loop (30 s)** records the playing loop; **⏺ Record arrangement** auto-plays the finished sections and records them. You get WAV + MP3 (M4A if `lameenc` is missing).
+- **⏺ Record loop** records the playing loop for the chosen length (30 s, 1, 2, 5 or 10 min); **⏺ Record arrangement** auto-plays the finished sections and records them. You get WAV + MP3 (M4A if `lameenc` is missing).
 - **Recordings are temporary until you click Save.** After a recording you get a player and **Save WAV…** / **Save MP3…**. Each button opens the native macOS "Save as" dialog (default folder `~/Downloads`, default file name with style and time, e.g. `hypnotic_arrangement_2026-11-20_1839.wav`); you pick folder and file name, and the app copies the file there ("Saved to …"; Cancel saves nothing). Until then the take lives in a temporary folder: a new recording deletes the previous take, and the folder is removed when the app stops. Nothing is written to `outputs/recordings/`. Without macOS the buttons are browser downloads.
 - **Save** writes the loop to `outputs/`, **Download .py** downloads it; an arrangement exports as JSON and as a commented `.py` with the timing of each section.

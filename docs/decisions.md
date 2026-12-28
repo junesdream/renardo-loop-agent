@@ -1361,3 +1361,15 @@ How it works:
 **Alternative:** A hosted live demo of the agent. Rejected: it needs a server with SuperCollider and audio output, user login and an LLM budget. A player that hides a failed file with client JavaScript was rejected too: checking the files at build time needs no script and causes no 404 requests.
 
 **Learned:** Because the file check runs at build time, a new video or MP3 needs a new build and deploy. Code highlighting with Shiki also runs at build time, so the page ships no highlighter to the browser.
+
+## Step 78: Tool answers that end a tool loop
+
+**What:** Two tool answers now say what to do next.
+- `search_sounds` / `search_docs`: a 401 or 403 from the embedding provider returns `SEARCH_UNAVAILABLE` ("do not call search again, continue and submit").
+- `validate_code`: instead of a bare `OK` it returns `OK: the code is valid. Do not validate it again; call submit_code now.`
+
+**Why:** A loop request ended with "too many steps without a result". Every embedding call was refused (403, "violation of provider Terms Of Service"), so each search failed while the prompt says "Always call search_sounds". The model kept searching, then validated one variant after the other (only the kick character changed) and never called `submit_code`. In loop mode tool rounds do not count as attempts, so only the recursion limit of 50 stopped it. The Step 72 window made it worse: older results fell out and the model looked up the style and searched again.
+
+**Alternative:** A higher recursion limit: rejected, it only makes the loop longer and more expensive. A hard cap on tool rounds that forces `submit_code` would be a guarantee instead of a hint; it is the next step if the loop comes back.
+
+**Learned:** A tool result is the best place to tell the model the next step. The 403 itself is an account or provider problem that code cannot fix: without embeddings the agent writes loops without the sound library.

@@ -41,7 +41,13 @@ def start(info: SessionInfo, user_id: str, body: ArrangementStartIn) -> RunOut:
     play_enabled = "play_code" in session_settings.effective_settings(info.settings)["tools"]
     try:
         graph_input = agent.arrange_input(
-            body.style, body.minutes, bpm=body.bpm, message=body.message, play_enabled=play_enabled
+            body.style,
+            body.minutes,
+            bpm=body.bpm,
+            message=body.message,
+            play_enabled=play_enabled,
+            block_bars=body.block_bars,
+            form=body.form,
         )
     except ValidationError as exc:  # The schema checks the same ranges: a guard against drift
         first = exc.errors()[0]

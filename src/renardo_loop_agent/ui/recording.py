@@ -36,6 +36,8 @@ FALLBACK_NOTE = (
     "they go to the browser's download folder."
 )
 CANCELLED_TEXT = "Not saved (cancelled)."
+TRACK_TAKE_KEY = "track_take"  # The recording ui/track.py started (its result is shown there)
+LOOP_LENGTH_KEY = "record_loop_seconds"  # Step 75: the chosen length of a loop take
 
 
 def init_state() -> None:
@@ -235,21 +237,35 @@ def arrangement_controls(values: dict[str, Any]) -> None:
 
 
 def loop_controls() -> None:
-    """Record the loop that is playing for 30 seconds."""
+    """Record the loop that is playing for a chosen length (30 s to 10 min, Step 75). A take of
+    the track (Step 70, marked under TRACK_TAKE_KEY) is shown in the Track expander, not here."""
     init_state()
     rec = st.session_state.perf_recording
-    running = _recording_running()
-    columns = st.columns(2)
-    seconds = int(recording.LOOP_SECONDS)
-    if columns[0].button(
-        f"⏺ Record loop ({seconds} s)",
+    if rec is not None and rec is st.session_state.get(TRACK_TAKE_KEY):  # Shown in the Track expander
+        rec = None
+    running = rec is not None and not rec.done.is_set()
+    columns = st.columns([2, 3, 2], vertical_alignment="center")
+    seconds = float(
+        columns[0].selectbox(
+            "Take length",
+            recording.LOOP_LENGTHS_S,
+            index=recording.LOOP_LENGTHS_S.index(recording.LOOP_SECONDS),
+            format_func=recording.length_label,
+            key=LOOP_LENGTH_KEY,
+            disabled=busy(),
+            label_visibility="collapsed",
+            help="How long the loop take is",
+        )
+    )
+    if columns[1].button(
+        f"⏺ Record loop ({recording.length_label(seconds)})",
         key="record_loop",
-        disabled=running or not st.session_state.get("playing"),
+        disabled=busy() or not st.session_state.get("playing"),
         help="Play a loop first",
     ):
-        start_recording(lambda: recording.record_loop(recording.LOOP_SECONDS))
+        start_recording(lambda: recording.record_loop(seconds))
         st.rerun()
-    if running and columns[1].button("■ Stop recording", key="record_loop_stop"):
+    if running and columns[2].button("■ Stop recording", key="record_loop_stop"):
         rec.cancel()
         st.rerun()
     if st.session_state.perf_error:
@@ -262,8 +278,14 @@ def loop_controls() -> None:
 
 
 def _loop_progress() -> None:
-    if _recording_running():
-        st.caption("Recording the loop ...")
+    rec = st.session_state.get("perf_recording")
+    if rec is not None and rec is not st.session_state.get(TRACK_TAKE_KEY) and not rec.done.is_set():
+        total = float(getattr(rec, "seconds", 0) or 0)
+        elapsed = float(rec.elapsed()) if total and hasattr(rec, "elapsed") else 0.0
+        if total:  # Long takes (up to 10 min) show how far they are
+            st.progress(min(elapsed / total, 1.0), text=f"Recording the loop · {clock(elapsed)} of {clock(total)}")
+        else:
+            st.caption("Recording the loop ...")
     elif st.session_state.get("perf_was_busy"):
         st.session_state.perf_was_busy = False
         st.rerun(scope="app")

@@ -698,7 +698,7 @@ def test_restored_history_shows_the_repaired_code(monkeypatch: pytest.MonkeyPatc
 def test_arrange_input_validates_the_request() -> None:
     graph_input = arrange_input("acid", 4, bpm=140)
     assert graph_input["mode"] == "arrange"
-    assert graph_input["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": 140}
+    assert graph_input["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": 140, "block_bars": 16, "form": "standard"}  # Step 73 + 76 defaults
     with pytest.raises(ValidationError):
         arrange_input("polka", 4)
 

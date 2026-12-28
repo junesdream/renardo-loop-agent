@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
+import openai
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt import InjectedState
@@ -144,6 +145,28 @@ def _safe(func: Callable[..., str]) -> Callable[..., str]:
     return wrapper
 
 
+# Step 78: the embedding provider refuses the key or the request; asking again cannot help
+SEARCH_UNAVAILABLE = (
+    "ERROR: search is unavailable (the embedding provider refused the request: {status}). Do not call "
+    "search_sounds or search_docs again. Continue without search results, from your Renardo "
+    "knowledge, and submit your result now."
+)
+
+
+def _search(func: Callable[..., str]) -> Callable[..., str]:
+    """For the search tools (inside _safe): a 401 / 403 of the embedding provider is permanent."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> str:
+        try:
+            return func(*args, **kwargs)
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
+            logger.warning("Tool %s unavailable: %s", func.__name__, exc)
+            return SEARCH_UNAVAILABLE.format(status=exc.status_code)
+
+    return wrapper
+
+
 def _short(text: str) -> str:
     """Trim text to MAX_ERROR_CHARS, keeping the end (where Python errors are)."""
     text = text.strip()
@@ -158,6 +181,10 @@ def _guard_error(code: str, kick_rule: KickRule = "four_on_floor") -> str | None
     if result.ok:
         return None
     return f"{CODE_ERROR_PREFIX}{result.to_feedback()}"
+
+
+# Step 78: a bare "OK" left the model tweaking and validating until the recursion limit
+VALIDATE_OK = "OK: the code is valid. Do not validate it again; call submit_code now."
 
 
 def kick_rule_from_state(state: Any) -> KickRule:
@@ -471,6 +498,7 @@ def _sample_hits(hits: list[SoundHit], size: int) -> list[SoundHit]:
 
 
 @_safe
+@_search
 def search_sounds_tool(
     query: str,
     style: str | None = None,
@@ -500,6 +528,7 @@ def search_sounds_tool(
 
 
 @_safe
+@_search
 def search_docs_tool(query: str, k: int = 4) -> str:
     """Search the Renardo tutorials and return hits as compact JSON."""
     hits = rag_search.search_docs(query, k=k)
@@ -516,7 +545,7 @@ def lookup_style_info_tool(style: Style | None = None) -> str:
 @_safe
 def validate_code_tool(code: str, state: dict[str, Any] | None = None) -> str:
     """Run the static code guard with the kick rule of the current section (from the state)."""
-    return _guard_error(code, kick_rule_from_state(state)) or "OK"
+    return _guard_error(code, kick_rule_from_state(state)) or VALIDATE_OK
 
 
 @_safe

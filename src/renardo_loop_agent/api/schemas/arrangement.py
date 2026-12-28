@@ -18,6 +18,12 @@ from renardo_loop_agent.core.ui_defaults import (
     MIN_BPM,
     MIN_MINUTES,
 )
+from renardo_loop_agent.music.arrangement import (
+    DEFAULT_BLOCK_BARS,
+    DEFAULT_FORM,
+    BlockBars,
+    FormName,
+)
 from renardo_loop_agent.rag.sound_library import Style
 
 MAX_COMMENT_CHARS = 2000
@@ -41,7 +47,7 @@ class ArrangementStartIn(BaseModel):
         extra="forbid",
         json_schema_extra={
             "examples": [
-                {"style": "hypnotic", "minutes": 5, "bpm": 130},
+                {"style": "hypnotic", "minutes": 5, "bpm": 130, "block_bars": 16, "form": "peak_time"},
                 {"style": "acid", "minutes": 6, "message": "start with a long intro"},
             ]
         },
@@ -51,6 +57,8 @@ class ArrangementStartIn(BaseModel):
     minutes: float = Field(ge=MIN_MINUTES, le=MAX_MINUTES)
     bpm: int | None = Field(default=None, ge=MIN_BPM, le=MAX_BPM)  # null: the style's default tempo
     message: str = Field(default="", max_length=1000)  # An optional wish for the planner
+    block_bars: BlockBars = DEFAULT_BLOCK_BARS  # Step 73: every planned section is a multiple of it
+    form: FormName = DEFAULT_FORM  # Step 76: the template form the planner starts from (GET /config: forms)
 
 
 class PlanActionIn(BaseModel):

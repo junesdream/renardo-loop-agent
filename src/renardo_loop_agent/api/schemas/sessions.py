@@ -11,6 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from renardo_loop_agent.agent.language import LanguageSetting
 from renardo_loop_agent.agent.prompts import ExplanationLevel, Tone
 from renardo_loop_agent.core import settings as core_settings
 from renardo_loop_agent.core.ui_defaults import TEMPERATURE_RANGE
@@ -35,6 +36,7 @@ class SessionSettingsIn(BaseModel):
     max_tokens: int | None = Field(default=None, ge=MAX_TOKENS_MIN, le=MAX_TOKENS_MAX)
     explanation: ExplanationLevel | None = None
     tone: Tone | None = None
+    language: LanguageSetting | None = None  # Step 74: "auto" detects the reply language
     tools: list[str] | None = Field(default=None, max_length=50)
 
 
@@ -46,6 +48,7 @@ class SessionSettings(BaseModel):
     max_tokens: int
     explanation: ExplanationLevel
     tone: Tone
+    language: LanguageSetting = "auto"
     tools: list[str]
 
 

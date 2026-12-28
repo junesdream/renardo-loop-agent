@@ -129,10 +129,11 @@ HATS_ONLY = 'h1 >> play("-.-.", dur=1/4)'
 
 
 def two_section_plan() -> Any:
-    """submit_plan: 3 minutes at 130 BPM, an 88-bar main and an 8-bar breakdown without kick."""
+    """submit_plan: 3 minutes at 130 BPM, an 80-bar main and a 16-bar breakdown without kick (the
+    CLI plans in the default 16-bar blocks, Step 73)."""
     sections = [
-        {"name": "main", "bars": 88, "layers": ["kick", "hihat"]},
-        {"name": "breakdown", "bars": 8, "layers": ["hihat"], "kick_rule": "none"},
+        {"name": "main", "bars": 80, "layers": ["kick", "hihat"]},
+        {"name": "breakdown", "bars": 16, "layers": ["hihat"], "kick_rule": "none"},
     ]
     return ai(call("submit_plan", style="hypnotic", bpm=130, minutes=3, sections=sections, explanation="Long main, short break."))
 
@@ -299,8 +300,8 @@ def test_cli_arrange_runs_until_done(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert "Section" in out and "kick_rule" in out
     assert "breakdown" in out and "none" in out
     assert "Long main, short break." in out
-    assert "=== Section 1/2 – main – bars 1–88 – 0:00–2:42 ===" in out
-    assert "=== Section 2/2 – breakdown – bars 89–96 – 2:42–2:57 ===" in out
+    assert "=== Section 1/2 – main – bars 1–80 – 0:00–2:28 ===" in out
+    assert "=== Section 2/2 – breakdown – bars 81–96 – 2:28–2:57 ===" in out
     assert "Arrangement finished: all sections are done." in out
     assert "=== Arrangement: hypnotic, 3 min, 130 BPM ===" in out
     assert out.index(KICK_AND_HATS) < out.rindex(HATS_ONLY)

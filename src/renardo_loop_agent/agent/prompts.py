@@ -382,16 +382,21 @@ PLAN_RULES_TEMPLATE = """\
 Rules for the plan:
 - The bars of all sections add up to about {target} bars ({minutes:g} minutes at {bpm} BPM; \
 allowed: {low}-{high} bars).
-- Section bars are multiples of {bar_step}; prefer {phrase}-bar phrases (multiples of {phrase}).
+- The user works in {block}-bar blocks: the bars of every section are a multiple of {block} \
+({block_examples}, ...). Fill the length with more sections or by repeating sections (e.g. main \
+twice, main - breakdown - main), never with other lengths.
 - At least one section is 'main'.
 - kick_rule 'none' is only allowed for {no_kick_sections}.
 - A section with kick_rule 'none' must not list 'kick' in its layers.
-- At most {max_sections} sections."""
+- At most {max_sections} sections. This length is about {blocks} blocks of {block} bars: a long \
+track needs many sections, so repeat main (and its variations) as often as needed."""
 
 PLAN_CONTEXT_TEMPLATE = """\
 {prefix}
 Requested: style {style}, {minutes:g} minutes, {bpm} BPM.
-Template plan for this style (a starting point, adapt it to the user's wishes):
+Form: {form_label}: {form_description} {form_notes}
+Template plan for this style and form (a starting point, adapt it to the user's wishes and the \
+form; the section notes give the energy 1-10):
 ```json
 {template}
 ```

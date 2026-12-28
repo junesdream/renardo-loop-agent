@@ -19,11 +19,16 @@ from langgraph.errors import GraphRecursionError
 
 from renardo_loop_agent.agent import player_notes
 from renardo_loop_agent.agent import session as agent
+from renardo_loop_agent.agent.language import LANGUAGE_SETTINGS, setting_label
 from renardo_loop_agent.agent.prompts import DEFAULT_TONE, EXPLANATION_LEVELS, TONES
 from renardo_loop_agent.agent.tools import sanitize_track_name
 from renardo_loop_agent.core.llm import LLMConfigError, provider_error_message
 from renardo_loop_agent.core.rate_limit import RateLimitExceededError
-from renardo_loop_agent.core.ui_defaults import DEFAULT_EXPLANATION, loop_starter_prompt
+from renardo_loop_agent.core.ui_defaults import (
+    DEFAULT_EXPLANATION,
+    DEFAULT_LANGUAGE_SETTING,
+    loop_starter_prompt,
+)
 from renardo_loop_agent.core.usage import BudgetExceededError
 from renardo_loop_agent.music import tempo
 from renardo_loop_agent.ui import arrangement as ui_arrangement
@@ -35,6 +40,7 @@ from renardo_loop_agent.ui import playback as ui_playback
 from renardo_loop_agent.ui import rating as ui_rating
 from renardo_loop_agent.ui import recording as ui_recording
 from renardo_loop_agent.ui import sessions as ui_sessions
+from renardo_loop_agent.ui import track as ui_track
 from renardo_loop_agent.ui import usage as ui_usage
 
 logger = logging.getLogger(__name__)
@@ -183,6 +189,7 @@ def build_session(settings: dict[str, Any], thread_id: str | None = None) -> boo
             enabled_tools=tools,
             explanation=settings["explanation"],
             tone=settings["tone"],
+            language=settings["language"],
             thread_id=thread_id,
             user_id=user(),
         )
@@ -441,6 +448,16 @@ def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
             horizontal=True,
             key="explanation",
         )
+        # Step 74: the reply language (agent, explanations, player notes, plan); the UI stays English
+        language = st.radio(
+            "Language",
+            LANGUAGE_SETTINGS,
+            index=LANGUAGE_SETTINGS.index(DEFAULT_LANGUAGE_SETTING),
+            format_func=setting_label,
+            horizontal=True,
+            key="language",
+            help="Auto answers in the language you write in",
+        )
 
         settings = {
             "model": str(dev["model"]).strip(),
@@ -448,6 +465,7 @@ def sidebar(dev: dict[str, Any]) -> dict[str, Any]:
             "max_tokens": dev["max_tokens"],
             "explanation": explanation,
             "tone": tone,
+            "language": language,
             "tools": tuple(dev["tools"]),
             "play_enabled": "play_code" in dev["tools"],  # play_code off = copy mode
         }
@@ -660,6 +678,7 @@ def main() -> None:
     recording_shown = st.session_state.playing or st.session_state.get("perf_recording") is not None
     if not recording_shown and st.session_state.status == "failed":
         st.error(f"The agent stopped: {st.session_state.last_error or 'unknown error'}")
+    ui_track.track_section(st.session_state.session, current_tempo())  # Kept loops as a track (Step 70)
     # Stop / Play again / record loop, directly above the chat input (Step 51)
     ui_playback.control_bar(playback_helpers(loop_mode=True))
 
@@ -673,7 +692,7 @@ def main() -> None:
     if not st.session_state.messages and payload is None:  # Empty session: what can I make?
         style = ui_genres.overview(button_label="Make a loop", disabled=blocked)
         if style:  # Like a typed message: "hypnotic techno loop at 130 bpm"
-            send_prompt(loop_starter_prompt(style), settings)
+            send_prompt(loop_starter_prompt(style, settings["language"]), settings)  # Step 74: sidebar language
     prompt = st.chat_input(placeholder, disabled=confirm_pending or blocked, key="chat")
     if prompt:
         send_prompt(prompt, settings)

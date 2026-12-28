@@ -1424,7 +1424,23 @@ def test_start_form_plans_with_own_bpm(fake: FakeAgent) -> None:
     assert not at.exception
     graph_input = fake.inputs[-1]
     assert graph_input["mode"] == "arrange"
-    assert graph_input["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": 140}
+    assert graph_input["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": 140, "block_bars": 16, "form": "standard"}
+
+
+def test_start_form_plans_with_the_chosen_form(fake: FakeAgent) -> None:
+    """Step 76: the Form dropdown (labels, Standard first) reaches the request and the chat line."""
+    at = arrangement_app(fake)
+    box = at.selectbox(key="arr_form")
+    assert box.value == "standard"
+    assert box.options == ["Standard", "Rolling DJ tool", "Peak time", "Long journey", "Short edit"]
+    box.set_value("long_journey").run()
+    assert any("Your length is 6 min" in c.value for c in at.caption)  # Typical length: 8-10 min
+    at.selectbox(key="arr_style").set_value("deep")
+    fake.queue(plan_payload(), status="awaiting_plan")
+    at.button(key="arr_plan").click().run()
+    assert not at.exception
+    assert fake.inputs[-1]["arrange_request"]["form"] == "long_journey"
+    assert any("(Long journey)" in m["text"] for m in at.session_state["messages"])
 
 
 def test_plan_is_shown_and_approved(fake: FakeAgent) -> None:
@@ -1458,7 +1474,8 @@ def test_plan_editor_shows_errors_of_an_invalid_plan(fake: FakeAgent) -> None:
     at.button(key="plan_edit").click().run()
     assert not at.exception
     assert at.button(key="plan_apply") is not None
-    # No 'main' section and too short: check_plan reports both, nothing is sent
+    # No 'main' section: reported, nothing is sent. Step 73: 16 bars are not "too short", the
+    # length follows the bars
     at.session_state["plan_draft"] = [{"name": "intro", "bars": 16, "layers": ["pad"], "kick_rule": "none"}]
     at.run()
     inputs = len(fake.inputs)
@@ -1466,7 +1483,7 @@ def test_plan_editor_shows_errors_of_an_invalid_plan(fake: FakeAgent) -> None:
     assert not at.exception
     errors = " ".join(e.value for e in at.error)
     assert "at least one 'main' section" in errors
-    assert "add up to 16 bars" in errors
+    assert "too short" not in errors
     assert len(fake.inputs) == inputs
 
 
@@ -1980,6 +1997,26 @@ def test_loop_record_button_records_the_playing_loop(
     assert recording_downloads(at) == []
 
 
+def test_loop_take_length_can_be_chosen_up_to_10_minutes(
+    fake: FakeAgent, idle_player: IdlePlayer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Step 75: the length box offers 30 s to 10 min; the button and the take follow the choice."""
+    from renardo_loop_agent.music import recording
+
+    seconds: list[float] = []
+    monkeypatch.setattr(recording, "record_loop", lambda s: seconds.append(s) or DoneRecording(tmp_path))
+    at = at_code_card(fake)
+    at.session_state["playing"] = True
+    at.run()
+    box = at.selectbox(key="record_loop_seconds")
+    assert box.options == ["30 s", "1 min", "2 min", "5 min", "10 min"]
+    box.set_value(600.0).run()
+    assert at.button(key="record_loop").label == "⏺ Record loop (10 min)"
+    at.button(key="record_loop").click().run()
+    assert not at.exception
+    assert seconds == [600.0]
+
+
 # ---------------------------------------------------------------- settings package: developer settings
 
 
@@ -2093,6 +2130,25 @@ def test_tone_choice_reaches_the_session(fake: FakeAgent) -> None:
     at.radio(key="tone").set_value("formal")
     at.button(key="new_session").click().run()
     assert fake.created[-1]["tone"] == "formal"
+
+
+def test_language_choice_reaches_the_session(fake: FakeAgent) -> None:
+    """Step 74: a session setting like the tone; the UI itself stays English."""
+    at = start_app()
+    assert list(at.radio(key="language").options) == ["Auto", "English", "Deutsch"]
+    assert at.radio(key="language").value == "auto"
+    at.radio(key="language").set_value("de")
+    at.button(key="new_session").click().run()
+    assert fake.created[-1]["language"] == "de"
+
+
+def test_starter_prompt_is_written_in_the_chosen_language(fake: FakeAgent) -> None:
+    at = start_app()
+    at.radio(key="language").set_value("de").run()
+    fake.queue(CONFIRM, status="awaiting_confirmation", code=CODE, next_idea=IDEA)
+    at.button(key="genre_hypnotic").click().run()
+    assert not at.exception
+    assert fake.inputs[-1]["text"] == "hypnotic Techno-Loop mit 130 bpm"
 
 
 def test_save_track_switch_off_disables_save(fake: FakeAgent) -> None:
@@ -2386,7 +2442,7 @@ def test_the_arrangement_form_shows_the_cards_and_a_click_preselects_the_style(f
 
     fake.queue(plan_payload(), status="awaiting_plan")
     at.button(key="arr_plan").click().run()
-    assert fake.inputs[-1]["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": None}
+    assert fake.inputs[-1]["arrange_request"] == {"style": "acid", "minutes": 4.0, "bpm": None, "block_bars": 16, "form": "standard"}
     assert genre_keys(at) == set()  # The plan is showing, no overview
 
 

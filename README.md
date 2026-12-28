@@ -155,4 +155,4 @@ All findings and limitations: [docs/findings.md](docs/findings.md).
 
 ---
 
-**Jun** (@junesdream) – AI Engineering • Software & Full-Stack Development • Electronic Music
+**RainbowDev** (@junesdream) – AI Engineering • Software & Full-Stack Development • Electronic Music

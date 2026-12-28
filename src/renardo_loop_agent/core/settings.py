@@ -62,6 +62,8 @@ HELP_MAX_TOKENS = 400  # Help answers are short
 
 DEFAULT_MAX_SESSION_COST_USD = 0.50
 BUDGET_ENV_VAR = "MAX_SESSION_COST_USD"
+DEFAULT_CONTEXT_MESSAGES = 12  # Step 72: messages of the chat history per LLM call (plus the first request)
+CONTEXT_ENV_VAR = "LOOP_CONTEXT_MESSAGES"
 DEV_MODE_ENV_VAR = "DEV_MODE"
 TRUE_VALUES = {"1", "true", "yes", "on"}
 
@@ -115,4 +117,23 @@ def max_session_cost_usd() -> float:
     if value < 0:
         logger.warning("%s must not be negative, using %.2f", BUDGET_ENV_VAR, DEFAULT_MAX_SESSION_COST_USD)
         return DEFAULT_MAX_SESSION_COST_USD
+    return value
+
+
+def context_messages() -> int:
+    """LOOP_CONTEXT_MESSAGES from the environment (default 12): how many of the latest messages go
+    along with an LLM call (agent/context_window.py); 0 sends the whole history. Invalid or
+    negative -> default."""
+    load_dotenv()
+    raw = os.getenv(CONTEXT_ENV_VAR, "").strip()
+    if not raw:
+        return DEFAULT_CONTEXT_MESSAGES
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("%s=%r is not a whole number, using %d", CONTEXT_ENV_VAR, raw, DEFAULT_CONTEXT_MESSAGES)
+        return DEFAULT_CONTEXT_MESSAGES
+    if value < 0:
+        logger.warning("%s must not be negative, using %d", CONTEXT_ENV_VAR, DEFAULT_CONTEXT_MESSAGES)
+        return DEFAULT_CONTEXT_MESSAGES
     return value

@@ -21,9 +21,12 @@ from renardo_loop_agent.agent.graph_tools import (
     submit_plan_tool,
 )
 from renardo_loop_agent.agent.language import (
+    AUTO_LANGUAGE,
     COMMENT_MIN_WORDS,
     DEFAULT_LANGUAGE,
+    LANGUAGE_SETTINGS,
     detect_language,
+    reply_language,
 )
 from renardo_loop_agent.agent.state import (
     AUTO_STYLE_CALL_PREFIX,
@@ -44,7 +47,7 @@ from renardo_loop_agent.agent.tools import (
     plugin_prompt_hints,
     plugin_turn_hooks,
 )
-from renardo_loop_agent.core import llm
+from renardo_loop_agent.core import llm, settings
 from renardo_loop_agent.core.usage import UsageTracker
 from renardo_loop_agent.memory import context as memory_context
 from renardo_loop_agent.memory.db import DEFAULT_USER
@@ -73,6 +76,14 @@ class NodeContext:
     bound_model: Any  # The chat model bound to the agent tools, submit_code and reply_only
     # Plugins that can take over a user turn with the current code (turn_hook, Step 48)
     turn_hooks: list[tuple[str, Callable[[str, str], Any]]] = field(default_factory=list)
+    # Step 72: latest messages per LLM call (context_window.limit_context); 0 = whole history
+    context_messages: int = settings.DEFAULT_CONTEXT_MESSAGES
+    # Step 74: the Language setting; "auto" = the language detected from the user's messages
+    language: str = AUTO_LANGUAGE
+
+    def reply_language(self, state: AgentState) -> str:
+        """The language of agent replies, explanations, player notes and plan text."""
+        return reply_language(self.language, state.get("reply_language"))
 
     def auto_style_lookup(
         self, state: AgentState, style: str | None, config: RunnableConfig
@@ -118,11 +129,14 @@ def build_context(
     tone: prompts.Tone = prompts.DEFAULT_TONE,
     usage: UsageTracker | None = None,
     user_id: str = DEFAULT_USER,
+    language: str = AUTO_LANGUAGE,
 ) -> NodeContext:
     """The build-time part of build_graph() (see its docstring): memory, model and tool bindings."""
     mem = memory if memory is not None else memory_context.default_memory(user_id)
     remember = keep_loop if keep_loop is not None else mem.remember_kept
     prompts.effective_system_prompt(explanation, tone)  # Fails early on an unknown level / tone
+    if language not in LANGUAGE_SETTINGS:  # Same for the Language setting (Step 74)
+        raise ValueError(f"Unknown language setting {language!r}; expected one of {', '.join(LANGUAGE_SETTINGS)}")
     model = chat_model if chat_model is not None else llm.get_chat_model()
     llm_tools: list[BaseTool] = [
         tool
@@ -158,6 +172,8 @@ def build_context(
         hint_hooks=hint_hooks,
         bound_model=bound_model,
         turn_hooks=turn_hooks,
+        context_messages=settings.context_messages(),
+        language=language,
     )
 
 

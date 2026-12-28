@@ -27,7 +27,7 @@ from renardo_loop_agent.core.ui_defaults import (
     usable_model,
 )
 
-SETTING_KEYS = ("model", "temperature", "max_tokens", "explanation", "tone", "tools")
+SETTING_KEYS = ("model", "temperature", "max_tokens", "explanation", "tone", "language", "tools")
 
 
 def allowed_tools() -> tuple[str, ...]:
@@ -79,6 +79,7 @@ def build_session(settings: dict[str, Any], user_id: str, thread_id: str | None 
         enabled_tools=enabled,
         explanation=settings["explanation"],
         tone=settings["tone"],
+        language=settings["language"],
         thread_id=thread_id,
         user_id=user_id,
     )

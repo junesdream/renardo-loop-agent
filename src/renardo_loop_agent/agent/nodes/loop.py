@@ -20,8 +20,9 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import ValidationError
 
 from renardo_loop_agent.agent import genres, prompts, variation
+from renardo_loop_agent.agent.context_window import limit_context
 from renardo_loop_agent.agent.graph_tools import ReplyOnlyArgs
-from renardo_loop_agent.agent.language import DEFAULT_LANGUAGE, language_instruction
+from renardo_loop_agent.agent.language import language_instruction
 from renardo_loop_agent.agent.nodes.arrangement import (
     has_section_proposal,
     section_context_message,
@@ -185,6 +186,7 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
     direct_hooks, hint_hooks, bound_model = ctx.direct_hooks, ctx.hint_hooks, ctx.bound_model
     turn_hooks = ctx.turn_hooks
     auto_style_lookup, call_llm = ctx.auto_style_lookup, ctx.call_llm
+    context_messages = ctx.context_messages
 
     def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         """Ask the LLM for the next step, with the current code and reply language as context.
@@ -223,7 +225,8 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
         ))
         # Transient and last, so it outweighs the English tool results; never stored in state.
         # A HumanMessage, because some providers only accept system text at the start.
-        language = HumanMessage(content=language_message(state.get("reply_language") or DEFAULT_LANGUAGE))
+        # Step 74: a fixed Language setting wins over the detected language
+        language = HumanMessage(content=language_message(ctx.reply_language(state)))
         # Same mechanism for long-term memory (recent loops, taste) and the variations of this
         # proposal; read on every call, empty if the memory cannot be read. In arrangement mode
         # the section message replaces the memory context: sections build on each other, so
@@ -255,7 +258,10 @@ def make_agent(ctx: NodeContext) -> Callable[[AgentState, RunnableConfig], dict[
             text = new_user_text(state)
             if text is not None:
                 looked_up, style_update = auto_style_lookup(state, request_style(text), config)
-        response, counted = call_llm(bound_model, [system, *state["messages"], *looked_up, *transient, language])
+        # Step 72: the first request and the latest messages only (the code is in the system
+        # prompt); the state keeps the whole history. Same for loop and arrangement mode.
+        history = limit_context(state["messages"], context_messages)
+        response, counted = call_llm(bound_model, [system, *history, *looked_up, *transient, language])
         return {"messages": [*looked_up, response], "status": "running", **style_update, **counted, **turn_update}
 
     return agent

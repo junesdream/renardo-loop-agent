@@ -46,3 +46,26 @@ loop, or ask for a techno loop inspired by polka."* The session stays open like 
 answer. *"Techno with jazz chords"* and later comments (*"add a rock drum fill"*) are not checked.
 Arrangement mode is not affected: its style comes from the dropdown. The check is in the graph, so
 CLI and Streamlit behave the same.
+
+## Track from kept loops
+
+Every loop kept with **Keep** in a session joins the **🎼 Track** expander above the playback bar,
+oldest first ([Step 70](decisions.md#step-70-track-from-kept-loops)). The list comes from the
+long-term memory, filtered by the session's thread, so a reopened session shows its loops again.
+Per loop: its length in bars (4 to 512, in steps of 4, default 16), **▶ Play** to hear only this
+loop at the track tempo, ↑ / ↓ to move it, ✕ to take it out of the track (*Restore removed loops*
+brings it back) and its code in an editor: **Save** keeps the change only if it passes the code
+guard, **Reset** goes back to the kept code; an edited loop shows *✎ edited* and plays, records and
+exports with its new code ([Step 71](decisions.md#step-71-play-and-edit-loops-in-the-track)). One tempo applies to the whole
+track (default: the session's loop tempo). **▶ Play track** plays the loops from top to bottom
+with auto-play: each loop starts at a bar boundary, players the next loop does not have are
+stopped, and `Clock.clear()` ends the track; **■ Stop playback** stops it at any time. **⏺ Record
+track** records it as WAV + MP3 (same Save and Master buttons as the arrangement), **Download .py**
+gives one block per loop with its stop lines and `Clock.bpm` on top. Every loop is checked by the code
+guard again before it is sent; a loop that fails is skipped with a warning and takes no time.
+Logic in `music/track.py`, view in `ui/track.py`.
+
+Tracks may run 10 minutes and longer ([Step 75](decisions.md#step-75-tracks-up-to-10-minutes)):
+the track has no length or loop limit. Above 15 minutes a note says the take cannot be mastered.
+**⏺ Record loop** in the playback bar records the playing loop for 30 s, 1, 2, 5 or 10 minutes,
+with a progress bar.

@@ -28,10 +28,16 @@ from renardo_loop_agent.core.ui_defaults import (
     MIN_BPM,
     MIN_MINUTES,
 )
+from renardo_loop_agent.music import plan_blocks
 from renardo_loop_agent.music.arrangement import (
+    BLOCK_SIZES,
+    DEFAULT_BLOCK_BARS,
+    DEFAULT_FORM,
     MAX_SECTION_BARS,
     MIN_SECTION_BARS,
     SectionName,
+    bars_for_minutes,
+    load_forms,
     load_templates,
 )
 from renardo_loop_agent.music.export import (
@@ -74,6 +80,7 @@ def init_state() -> None:
         "plan_edit_errors": [],  # Problems of the last edit, shown above the editor
         "arr_notes": [],  # Hints shown once at the top (e.g. kick removed from a no-kick section)
         "arr_error": None,  # Error of the last ▶ Play section (e.g. SuperCollider not running)
+        "plan_editor_rev": 0,  # Step 73: a new number gives the editor a new key (Fit to length)
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -83,9 +90,18 @@ def init_state() -> None:
 # ---------------------------------------------------------------- start
 
 
+def form_note(description: str, typical: tuple[float, float] | None, minutes: float) -> str:
+    """The caption under Form: its description, plus the typical length when the chosen length is
+    outside it (a hint only, the planner keeps the chosen length)."""
+    if typical is None or typical[0] <= minutes <= typical[1]:
+        return description
+    return f"{description} Your length is {minutes:g} min; the planner keeps it."
+
+
 def start_form(settings: dict[str, Any], ui: AppHelpers) -> None:
-    """Style, length and optional BPM; 'Plan arrangement' starts the planner."""
+    """Style, form (Step 76), length and optional BPM; 'Plan arrangement' starts the planner."""
     templates = load_templates()
+    forms = load_forms()
     styles = list(templates)
     if not st.session_state.messages:  # Empty session: a card preselects the style below
         picked = ui_genres.overview(button_label="Select style", selected=st.session_state.get("arr_style", styles[0]))
@@ -100,7 +116,24 @@ def start_form(settings: dict[str, Any], ui: AppHelpers) -> None:
             key="arr_style",
             format_func=lambda name: f"{name} ({templates[name].default_bpm} BPM)",
         )
+        form = st.selectbox(
+            "Form",
+            list(forms),
+            index=list(forms).index(DEFAULT_FORM),
+            key="arr_form",
+            format_func=lambda name: forms[name].label,
+            help="The shape of the track; the planner starts from this form of the style's template",
+        )
         minutes = st.slider("Length (minutes)", MIN_MINUTES, MAX_MINUTES, DEFAULT_MINUTES, key="arr_minutes")
+        st.caption(form_note(forms[form].description, forms[form].minutes, float(minutes)))
+        block_bars = st.radio(
+            "Bars per section",
+            BLOCK_SIZES,
+            index=BLOCK_SIZES.index(DEFAULT_BLOCK_BARS),
+            horizontal=True,
+            key="arr_block_bars",
+            help="The planner makes every section a multiple of this and fills the length with more sections",
+        )
         custom_bpm = st.checkbox("Own BPM", key="arr_custom_bpm")
         bpm: int | None = None
         if custom_bpm:
@@ -112,14 +145,22 @@ def start_form(settings: dict[str, Any], ui: AppHelpers) -> None:
         if not st.button("Plan arrangement", key="arr_plan", type="primary"):
             return
     try:
-        graph_input = agent.arrange_input(style, float(minutes), bpm=bpm, play_enabled=settings["play_enabled"])
+        graph_input = agent.arrange_input(
+            style,
+            float(minutes),
+            bpm=bpm,
+            play_enabled=settings["play_enabled"],
+            block_bars=int(block_bars),
+            form=form,
+        )
     except ValidationError as exc:
         st.error(f"Invalid arrangement request: {exc.errors()[0]['msg']}")
         return
     if st.session_state.session is None and not ui.new_session():
         st.rerun()  # Show the config error at the top
     tempo = f" at {bpm} BPM" if bpm else ""
-    ui.add_message("user", f"Plan a {minutes}-minute {style} arrangement{tempo}.")
+    shape = "" if form == DEFAULT_FORM else f" ({forms[form].label})"
+    ui.add_message("user", f"Plan a {minutes}-minute {style} arrangement{shape}{tempo} in {block_bars}-bar blocks.")
     ui.run(graph_input)
 
 
@@ -154,7 +195,7 @@ def plan_view(payload: dict[str, Any], ui: AppHelpers) -> None:
         for error in payload.get("errors") or []:
             st.error(error)
         if st.session_state.plan_editing:
-            plan_editor(plan, ui)
+            plan_editor(plan, ui, payload)
             return
         comment = st.text_input(
             "Comment for Reject (optional)", key="plan_reject_comment", placeholder="e.g. longer breakdown"
@@ -167,6 +208,7 @@ def plan_view(payload: dict[str, Any], ui: AppHelpers) -> None:
             st.session_state.plan_editing = True
             st.session_state.plan_draft = editor_rows(plan)
             st.session_state.plan_edit_errors = []
+            st.session_state.plan_editor_rev += 1  # No edits of an earlier editor carry over
             st.rerun()
         if columns[2].button("Reject", key="plan_reject"):
             ui.add_message("user", "Reject plan" + (f": {comment.strip()}" if comment.strip() else ""))
@@ -221,15 +263,21 @@ def drop_kick_from_no_kick_sections(plan: dict[str, Any]) -> list[int]:
     return changed
 
 
-def plan_editor(plan: dict[str, Any], ui: AppHelpers) -> None:
-    """Edit names, bars, layers and kick_rule; add or delete rows. Checked before it is sent."""
+def plan_editor(plan: dict[str, Any], ui: AppHelpers, payload: dict[str, Any] | None = None) -> None:
+    """Edit names, bars, layers and kick_rule; add or delete rows. Checked before it is sent.
+    Step 73: the user's bars win, the length is computed from them (shown as a note); Fit to
+    length repeats main sections in blocks until the requested length is reached."""
+    payload = payload or {}
+    block = int(payload.get("block_bars") or DEFAULT_BLOCK_BARS)
+    requested = payload.get("requested_minutes") or plan.get("minutes")
+    bpm = plan.get("bpm") if isinstance(plan.get("bpm"), int) else 0
     st.caption(
-        f"Bars: multiples of 4 ({MIN_SECTION_BARS}-{MAX_SECTION_BARS}). "
-        "kick_rule 'none' = breakdown without kick, 'free' = any kick pattern."
+        f"Bars: multiples of 4 ({MIN_SECTION_BARS}-{MAX_SECTION_BARS}), planned in {block}-bar blocks. "
+        "The length follows your bars. kick_rule 'none' = breakdown without kick, 'free' = any kick pattern."
     )
     edited = st.data_editor(
         st.session_state.plan_draft or editor_rows(plan),
-        key="plan_editor",
+        key=f"plan_editor_{st.session_state.get('plan_editor_rev', 0)}",
         num_rows="dynamic",
         hide_index=True,
         width="stretch",
@@ -244,13 +292,27 @@ def plan_editor(plan: dict[str, Any], ui: AppHelpers) -> None:
             ),
         },
     )
-    for note in st.session_state.arr_notes:
-        st.info(note)
+    rows = rows_to_plan(plan, edited)["sections"]
+    note = plan_blocks.length_note(rows, bpm, requested)
+    if note:
+        st.caption(f"Length: {note}")
+    for info in st.session_state.arr_notes:
+        st.info(info)
     for error in st.session_state.plan_edit_errors:
         st.error(error)
-    columns = st.columns(2)
+    columns = st.columns(3)
+    if columns[2].button(
+        "Fit to length",
+        key="plan_fit",
+        disabled=not bpm or not requested,
+        help=f"Repeat main sections in {block}-bar blocks until the requested length is reached",
+    ):
+        st.session_state.plan_draft = plan_blocks.fit_to_length(rows, bars_for_minutes(float(requested), bpm), block)
+        st.session_state.plan_editor_rev = st.session_state.get("plan_editor_rev", 0) + 1  # Show the new rows
+        st.rerun()
     if columns[0].button("Apply plan", key="plan_apply", type="primary"):
-        new_plan = rows_to_plan(plan, edited)
+        # The user's bars win: the length follows them instead of "The plan is too short"
+        new_plan = plan_blocks.with_length_from_bars(rows_to_plan(plan, edited))
         changed = drop_kick_from_no_kick_sections(new_plan)
         st.session_state.arr_notes = (
             [
@@ -266,7 +328,7 @@ def plan_editor(plan: dict[str, Any], ui: AppHelpers) -> None:
             st.rerun()
         st.session_state.plan_editing = False
         st.session_state.plan_edit_errors = []
-        ui.add_message("user", "Edited plan")
+        ui.add_message("user", f"Edited plan ({note})" if note else "Edited plan")
         ui.run(agent.plan_edit(new_plan))
     if columns[1].button("Cancel", key="plan_cancel"):
         st.session_state.plan_editing = False

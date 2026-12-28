@@ -10,12 +10,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.language import LANGUAGE_SETTINGS
 from renardo_loop_agent.agent.prompts import EXPLANATION_LEVELS, TONES
 from renardo_loop_agent.agent.state import LLM_TOOL_NAMES
 from renardo_loop_agent.api.deps import get_current_user
 from renardo_loop_agent.api.schemas.config import (
     ArrangementConfig,
     ConfigOut,
+    FormOut,
     ModelOut,
     RangeOut,
     StyleOut,
@@ -24,7 +26,11 @@ from renardo_loop_agent.api.schemas.config import (
 from renardo_loop_agent.api.schemas.sessions import SessionSettings
 from renardo_loop_agent.core import llm, ui_defaults
 from renardo_loop_agent.core import settings as core_settings
-from renardo_loop_agent.music.arrangement import load_templates
+from renardo_loop_agent.music.arrangement import (
+    DEFAULT_FORM,
+    load_forms,
+    load_templates,
+)
 from renardo_loop_agent.security.code_guard import KICK_RULES
 
 router = APIRouter(tags=["config"], dependencies=[Depends(get_current_user)])
@@ -80,6 +86,7 @@ def get_config() -> ConfigOut:
         default_settings=SessionSettings(**ui_defaults.default_session_settings()),
         tones=list(TONES),
         explanation_levels=list(EXPLANATION_LEVELS),
+        languages=list(LANGUAGE_SETTINGS),
         tools=tools_out(),
         temperature_range=RangeOut(
             min=ui_defaults.TEMPERATURE_RANGE[0],
@@ -92,6 +99,10 @@ def get_config() -> ConfigOut:
         ),
         arrangement=ArrangementConfig(
             styles=[StyleOut(name=name, default_bpm=template.default_bpm) for name, template in templates.items()],
+            forms=[
+                FormOut(name=name, **info.model_dump(), default=name == DEFAULT_FORM)
+                for name, info in load_forms().items()
+            ],
             minutes_range=RangeOut(
                 min=ui_defaults.MIN_MINUTES, max=ui_defaults.MAX_MINUTES, step=1, default=ui_defaults.DEFAULT_MINUTES
             ),

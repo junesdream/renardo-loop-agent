@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from typing import Literal, get_args
 
 from lingua import Language, LanguageDetector, LanguageDetectorBuilder
 
@@ -120,6 +121,28 @@ def detect_request_language(text: str, previous: str = DEFAULT_LANGUAGE) -> str:
     code = SUPPORTED[language][0]
     logger.debug("Detected language %s for the mixed request %r", code, text[:80])
     return code
+
+
+# ---------------------------------------------------------------- the Language setting (Step 74)
+
+AUTO_LANGUAGE = "auto"  # Detect the language from the user's messages (the behaviour before Step 74)
+# The choices of the setting; Korean and Italian follow (their native names are ready below)
+LanguageSetting = Literal["auto", "en", "de"]
+LANGUAGE_SETTINGS: tuple[str, ...] = get_args(LanguageSetting)
+NATIVE_NAMES = {AUTO_LANGUAGE: "Auto", "en": "English", "de": "Deutsch", "ko": "한국어", "it": "Italiano"}
+
+
+def setting_label(setting: str) -> str:
+    """How the setting is shown: its native name ('Deutsch'), the code for an unknown one."""
+    return NATIVE_NAMES.get(setting, setting)
+
+
+def reply_language(setting: str | None, detected: str | None) -> str:
+    """The language the agent answers in: a fixed setting wins over the detected language;
+    "auto" (or no / an unknown setting) keeps the detected one."""
+    if setting in LANGUAGE_SETTINGS and setting != AUTO_LANGUAGE:
+        return str(setting)
+    return detected or DEFAULT_LANGUAGE
 
 
 def language_name(code: str) -> str:

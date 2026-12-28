@@ -10,7 +10,56 @@
       {"name": "breakdown", "share": 0.10, "layers": ["pad", "synth", "fx"], "kick_rule": "none", "notes": "Kick out, pad and the synth motif with long reverb."},
       {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "bass", "percussion", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Back in with everything, add a subtle fx layer."},
       {"name": "outro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Strip back to kick and hats for mixing out."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from slow filter and rate movement on the repeating synth motif.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): kick and hats set the trance-like pulse, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add fx instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and hihat, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from slow filter and rate movement on the repeating synth motif.",
+        "sections": [
+          {"name": "intro", "share": 0.06, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: kick and hats set the trance-like pulse."},
+          {"name": "build", "share": 0.1, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.07, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, pad and the synth motif with long reverb."},
+          {"name": "main", "share": 0.16, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.06, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: pad and the synth motif with long reverb, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.27, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: a subtle fx layer on top."},
+          {"name": "outro", "share": 0.08, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and hihat."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from slow filter and rate movement on the repeating synth motif.",
+        "sections": [
+          {"name": "intro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: kick and hats set the trance-like pulse, plenty of space."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.18, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.16, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: pad and the synth motif with long reverb; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.06, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: a subtle fx layer on top."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and hihat."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.1, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): kick and hats set the trance-like pulse."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; slow filter and rate movement on the repeating synth motif."},
+          {"name": "breakdown", "share": 0.1, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: pad and the synth motif with long reverb."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: a subtle fx layer on top."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "raw": {
     "default_bpm": 135,
@@ -23,7 +72,56 @@
       {"name": "breakdown", "share": 0.08, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Short tension: percussion and noise only."},
       {"name": "main", "share": 0.26, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Return with a harsh synth stab."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Back to kick and percussion."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from more distortion and denser percussion.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): dry kick and rough percussion, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add synth instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and percussion, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from more distortion and denser percussion.",
+        "sections": [
+          {"name": "intro", "share": 0.062, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: dry kick and rough percussion."},
+          {"name": "build", "share": 0.103, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.205, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.057, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, distorted percussion and noise, no pads."},
+          {"name": "main", "share": 0.164, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.049, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: distorted percussion and noise, no pads, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.278, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: a hard synth stab."},
+          {"name": "outro", "share": 0.082, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and percussion."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from more distortion and denser percussion.",
+        "sections": [
+          {"name": "intro", "share": 0.124, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: dry kick and rough percussion, plenty of space."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.186, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.132, "layers": ["percussion", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: distorted percussion and noise, no pads; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.062, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.206, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: a hard synth stab."},
+          {"name": "outro", "share": 0.124, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and percussion."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.102, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): dry kick and rough percussion."},
+          {"name": "main", "share": 0.347, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; more distortion and denser percussion."},
+          {"name": "breakdown", "share": 0.082, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: distorted percussion and noise, no pads."},
+          {"name": "main", "share": 0.347, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: a hard synth stab."},
+          {"name": "outro", "share": 0.122, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "deep": {
     "default_bpm": 124,
@@ -36,7 +134,56 @@
       {"name": "breakdown", "share": 0.14, "layers": ["pad", "synth"], "kick_rule": "none", "notes": "Long, atmospheric pad and chords."},
       {"name": "main", "share": 0.20, "layers": ["kick", "hihat", "bass", "pad", "synth", "percussion"], "kick_rule": "four_on_floor", "notes": "Everything back, add light percussion."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "pad"], "kick_rule": "four_on_floor", "notes": "Kick and pad fade the track out."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from soft pad swells and slowly opening filters.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): soft kick, hats and a warm pad, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add percussion instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and pad, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from soft pad swells and slowly opening filters.",
+        "sections": [
+          {"name": "intro", "share": 0.057, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: soft kick, hats and a warm pad."},
+          {"name": "build", "share": 0.095, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.19, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.093, "layers": ["synth", "pad"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, pad and soft chords, long and atmospheric."},
+          {"name": "main", "share": 0.152, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.08, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: pad and soft chords, long and atmospheric, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.257, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: light percussion: emotional rather than loud."},
+          {"name": "outro", "share": 0.076, "layers": ["kick", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and pad."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from soft pad swells and slowly opening filters.",
+        "sections": [
+          {"name": "intro", "share": 0.113, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: soft kick, hats and a warm pad, plenty of space."},
+          {"name": "build", "share": 0.075, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.075, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.169, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.211, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: pad and soft chords, long and atmospheric; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.056, "layers": ["kick", "hihat", "bass", "pad", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.188, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: light percussion: emotional rather than loud."},
+          {"name": "outro", "share": 0.113, "layers": ["kick", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and pad."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.096, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): soft kick, hats and a warm pad."},
+          {"name": "main", "share": 0.327, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; soft pad swells and slowly opening filters."},
+          {"name": "breakdown", "share": 0.135, "layers": ["synth", "pad"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: pad and soft chords, long and atmospheric."},
+          {"name": "main", "share": 0.327, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: light percussion: emotional rather than loud."},
+          {"name": "outro", "share": 0.115, "layers": ["kick", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "driving": {
     "default_bpm": 132,
@@ -50,7 +197,57 @@
       {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "bass", "synth", "fx"], "kick_rule": "free", "notes": "Kick comes back as a roll or half-time."},
       {"name": "main", "share": 0.20, "layers": ["kick", "hihat", "bass", "percussion", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Peak: all layers."},
       {"name": "outro", "share": 0.10, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats for the mix."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from pumping bass and denser hats, never letting go.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): punchy kick and offbeat hats, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add fx instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and hihat, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from pumping bass and denser hats, never letting go.",
+        "sections": [
+          {"name": "intro", "share": 0.057, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: punchy kick and offbeat hats."},
+          {"name": "build", "share": 0.095, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.19, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.067, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, the riff alone with a riser."},
+          {"name": "main", "share": 0.152, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.057, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: the riff alone with a riser, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "build", "share": 0.048, "layers": ["kick", "hihat", "bass", "synth", "fx"], "kick_rule": "free", "notes": "Energy 8/10. Rebuild: the kick returns freely (rolls, half-time) right before the drop."},
+          {"name": "main", "share": 0.258, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: the driving riff at full power."},
+          {"name": "outro", "share": 0.076, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and hihat."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from pumping bass and denser hats, never letting go.",
+        "sections": [
+          {"name": "intro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: punchy kick and offbeat hats, plenty of space."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.18, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.16, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: the riff alone with a riser; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.06, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: the driving riff at full power."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and hihat."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.1, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): punchy kick and offbeat hats."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; pumping bass and denser hats, never letting go."},
+          {"name": "breakdown", "share": 0.1, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: the riff alone with a riser."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: the driving riff at full power."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "groove": {
     "default_bpm": 128,
@@ -63,7 +260,56 @@
       {"name": "breakdown", "share": 0.10, "layers": ["percussion", "bass"], "kick_rule": "none", "notes": "Kick out, groove of percussion and bass stays."},
       {"name": "main", "share": 0.24, "layers": ["kick", "percussion", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Add a short synth stab."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Back to kick and percussion."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from swing, ghost notes and call-and-response percussion.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): kick and swung percussion, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add synth instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and percussion, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from swing, ghost notes and call-and-response percussion.",
+        "sections": [
+          {"name": "intro", "share": 0.06, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: kick and swung percussion."},
+          {"name": "build", "share": 0.1, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.07, "layers": ["percussion", "bass"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, percussion and bass keep the groove going."},
+          {"name": "main", "share": 0.16, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.06, "layers": ["percussion", "bass", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: percussion and bass keep the groove going, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.27, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: a short synth stab."},
+          {"name": "outro", "share": 0.08, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and percussion."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from swing, ghost notes and call-and-response percussion.",
+        "sections": [
+          {"name": "intro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: kick and swung percussion, plenty of space."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.18, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.16, "layers": ["percussion", "bass", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: percussion and bass keep the groove going; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.06, "layers": ["kick", "hihat", "percussion", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: a short synth stab."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and percussion."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.1, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): kick and swung percussion."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; swing, ghost notes and call-and-response percussion."},
+          {"name": "breakdown", "share": 0.1, "layers": ["percussion", "bass"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: percussion and bass keep the groove going."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: a short synth stab."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "hardgroove": {
     "default_bpm": 140,
@@ -76,7 +322,56 @@
       {"name": "breakdown", "share": 0.06, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Very short percussion break."},
       {"name": "main", "share": 0.32, "layers": ["kick", "percussion", "hihat", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Full loop with fx hits."},
       {"name": "outro", "share": 0.10, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Kick and percussion for the mix."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from percussion fills and tom loops.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): a dense percussion loop, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add fx instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and percussion, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from percussion fills and tom loops.",
+        "sections": [
+          {"name": "intro", "share": 0.063, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: a dense percussion loop."},
+          {"name": "build", "share": 0.105, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.211, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.044, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, percussion and fx, very short."},
+          {"name": "main", "share": 0.169, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.038, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: percussion and fx, very short, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.286, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: fx hits on the full loop."},
+          {"name": "outro", "share": 0.084, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and percussion."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from percussion fills and tom loops.",
+        "sections": [
+          {"name": "intro", "share": 0.124, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: a dense percussion loop, plenty of space."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.186, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.132, "layers": ["percussion", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: percussion and fx, very short; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.062, "layers": ["kick", "hihat", "percussion", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.206, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: fx hits on the full loop."},
+          {"name": "outro", "share": 0.124, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and percussion."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.104, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): a dense percussion loop."},
+          {"name": "main", "share": 0.354, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; percussion fills and tom loops."},
+          {"name": "breakdown", "share": 0.062, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: percussion and fx, very short."},
+          {"name": "main", "share": 0.355, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: fx hits on the full loop."},
+          {"name": "outro", "share": 0.125, "layers": ["kick", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "berlin_minimal": {
     "default_bpm": 126,
@@ -89,7 +384,56 @@
       {"name": "breakdown", "share": 0.08, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Kick out, clicks and echo fx."},
       {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "One small synth blip is the only new element."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Back to kick and hats."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from echo and delay movement, one small change at a time.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): dry kick and ticking hats, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add synth instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and hihat, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from echo and delay movement, one small change at a time.",
+        "sections": [
+          {"name": "intro", "share": 0.062, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: dry kick and ticking hats."},
+          {"name": "build", "share": 0.103, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.205, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.057, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, clicks and echo only."},
+          {"name": "main", "share": 0.164, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.049, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: clicks and echo only, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.278, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: one small blip as the only new element."},
+          {"name": "outro", "share": 0.082, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and hihat."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from echo and delay movement, one small change at a time.",
+        "sections": [
+          {"name": "intro", "share": 0.124, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: dry kick and ticking hats, plenty of space."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.186, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.132, "layers": ["percussion", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: clicks and echo only; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.062, "layers": ["kick", "hihat", "percussion", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.206, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: one small blip as the only new element."},
+          {"name": "outro", "share": 0.124, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and hihat."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.102, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): dry kick and ticking hats."},
+          {"name": "main", "share": 0.347, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; echo and delay movement, one small change at a time."},
+          {"name": "breakdown", "share": 0.082, "layers": ["percussion", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: clicks and echo only."},
+          {"name": "main", "share": 0.347, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: one small blip as the only new element."},
+          {"name": "outro", "share": 0.122, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "detroit": {
     "default_bpm": 128,
@@ -102,7 +446,56 @@
       {"name": "breakdown", "share": 0.14, "layers": ["pad", "synth"], "kick_rule": "none", "notes": "Pad and synth melody alone."},
       {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "bass", "synth", "pad", "percussion"], "kick_rule": "four_on_floor", "notes": "Everything back, add claps."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Kick, hats and pad to close."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from chord changes and harmony.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): kick, hats and a string-like pad, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add percussion instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick, hihat and pad, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from chord changes and harmony.",
+        "sections": [
+          {"name": "intro", "share": 0.057, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: kick, hats and a string-like pad."},
+          {"name": "build", "share": 0.095, "layers": ["kick", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.19, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.093, "layers": ["synth", "pad"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, pad and melody alone, the heart of the track."},
+          {"name": "main", "share": 0.152, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.08, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: pad and melody alone, the heart of the track, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.257, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: claps joining the chords."},
+          {"name": "outro", "share": 0.076, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick, hihat and pad."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from chord changes and harmony.",
+        "sections": [
+          {"name": "intro", "share": 0.113, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: kick, hats and a string-like pad, plenty of space."},
+          {"name": "build", "share": 0.075, "layers": ["kick", "hihat", "bass", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.075, "layers": ["kick", "hihat", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.169, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.211, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: pad and melody alone, the heart of the track; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.056, "layers": ["kick", "hihat", "bass", "synth", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.188, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: claps joining the chords."},
+          {"name": "outro", "share": 0.113, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick, hihat and pad."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.096, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): kick, hats and a string-like pad."},
+          {"name": "main", "share": 0.327, "layers": ["kick", "hihat", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; chord changes and harmony."},
+          {"name": "breakdown", "share": 0.135, "layers": ["synth", "pad"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: pad and melody alone, the heart of the track."},
+          {"name": "main", "share": 0.327, "layers": ["kick", "hihat", "percussion", "bass", "synth", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: claps joining the chords."},
+          {"name": "outro", "share": 0.115, "layers": ["kick", "hihat", "pad"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "industrial": {
     "default_bpm": 138,
@@ -115,7 +508,56 @@
       {"name": "breakdown", "share": 0.06, "layers": ["fx", "synth"], "kick_rule": "none", "notes": "Short noise and drone."},
       {"name": "main", "share": 0.30, "layers": ["kick", "percussion", "bass", "fx", "synth", "hihat"], "kick_rule": "four_on_floor", "notes": "Full force with the drone synth."},
       {"name": "outro", "share": 0.10, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Kick breaks apart into noise."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from distortion, dissonance and rhythm breaks.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): a broken free kick and metallic noise, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "percussion", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add synth instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and fx, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from distortion, dissonance and rhythm breaks.",
+        "sections": [
+          {"name": "intro", "share": 0.063, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 3/10. Short intro: a broken free kick and metallic noise."},
+          {"name": "build", "share": 0.105, "layers": ["kick", "percussion", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.211, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.044, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, noise and drone."},
+          {"name": "main", "share": 0.169, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.038, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: noise and drone, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.286, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: full force with the drone."},
+          {"name": "outro", "share": 0.084, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 3/10. Short outro: back to kick and fx."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from distortion, dissonance and rhythm breaks.",
+        "sections": [
+          {"name": "intro", "share": 0.124, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 2/10. Slow start: a broken free kick and metallic noise, plenty of space."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "percussion", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "percussion", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.186, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.132, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: noise and drone; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.062, "layers": ["kick", "percussion", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.206, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: full force with the drone."},
+          {"name": "outro", "share": 0.124, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 2/10. Long fade back to kick and fx."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.104, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 4/10. Short intro (8-16 bars): a broken free kick and metallic noise."},
+          {"name": "main", "share": 0.354, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; distortion, dissonance and rhythm breaks."},
+          {"name": "breakdown", "share": 0.062, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: noise and drone."},
+          {"name": "main", "share": 0.355, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: full force with the drone."},
+          {"name": "outro", "share": 0.125, "layers": ["kick", "fx"], "kick_rule": "free", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "acid": {
     "default_bpm": 132,
@@ -128,7 +570,56 @@
       {"name": "breakdown", "share": 0.10, "layers": ["bass", "fx"], "kick_rule": "none", "notes": "Acid line alone, resonance up."},
       {"name": "main", "share": 0.28, "layers": ["kick", "hihat", "bass", "percussion", "synth"], "kick_rule": "four_on_floor", "notes": "Peak with an extra synth."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from cutoff and resonance of the acid line (closed, half open, fully open at the peak).",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): kick and hats as the base pulse, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add synth instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and hihat, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from cutoff and resonance of the acid line (closed, half open, fully open at the peak).",
+        "sections": [
+          {"name": "intro", "share": 0.06, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: kick and hats as the base pulse."},
+          {"name": "build", "share": 0.1, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.07, "layers": ["bass", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, the acid line alone with fx, resonance up."},
+          {"name": "main", "share": 0.16, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.06, "layers": ["bass", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: the acid line alone with fx, resonance up, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "main", "share": 0.27, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: an extra synth with the acid filter fully open."},
+          {"name": "outro", "share": 0.08, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and hihat."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from cutoff and resonance of the acid line (closed, half open, fully open at the peak).",
+        "sections": [
+          {"name": "intro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: kick and hats as the base pulse, plenty of space."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.08, "layers": ["kick", "hihat", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.18, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.16, "layers": ["bass", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: the acid line alone with fx, resonance up; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.06, "layers": ["kick", "hihat", "bass", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: an extra synth with the acid filter fully open."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and hihat."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.1, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): kick and hats as the base pulse."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; cutoff and resonance of the acid line (closed, half open, fully open at the peak)."},
+          {"name": "breakdown", "share": 0.1, "layers": ["bass", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: the acid line alone with fx, resonance up."},
+          {"name": "main", "share": 0.34, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: an extra synth with the acid filter fully open."},
+          {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   },
   "hard": {
     "default_bpm": 150,
@@ -142,6 +633,56 @@
       {"name": "build", "share": 0.06, "layers": ["synth", "fx", "percussion"], "kick_rule": "free", "notes": "Snare roll, kick may come back early."},
       {"name": "main", "share": 0.30, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Peak with all layers."},
       {"name": "outro", "share": 0.12, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Kick and hats for the mix."}
-    ]
+    ],
+    "forms": {
+      "rolling_dj_tool": {
+        "notes": "DJ tool: the kick never stops and there is no big breakdown. Tension comes from short sections and quick tension changes.",
+        "sections": [
+          {"name": "intro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ intro (aim for 32 bars): a hard kick from the start, no melody."},
+          {"name": "build", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. One layer at a time while the filter opens."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Groove locked in; change only the filter or one layer every 16-32 bars."},
+          {"name": "main", "share": 0.22, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Add fx instead of a breakdown; the kick keeps running."},
+          {"name": "main", "share": 0.12, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. No big breakdown: take one layer out for 16-32 bars, then bring it back."},
+          {"name": "outro", "share": 0.16, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Long DJ outro (aim for 32 bars): back to kick and hihat, no melody."}
+        ]
+      },
+      "peak_time": {
+        "notes": "Peak-time version: two breakdowns raise the tension twice and the last main is the peak. Tension comes from short sections and quick tension changes.",
+        "sections": [
+          {"name": "intro", "share": 0.06, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short intro: a hard kick from the start."},
+          {"name": "build", "share": 0.1, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 5/10. Build fast: one layer after another."},
+          {"name": "main", "share": 0.2, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. First main: the groove at full width."},
+          {"name": "breakdown", "share": 0.042, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 4/10. First breakdown: kick out, the lead and a riser."},
+          {"name": "main", "share": 0.16, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 8/10. Back in with a little more energy than the first main."},
+          {"name": "breakdown", "share": 0.036, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 5-8/10. Second breakdown: the lead and a riser, a riser at the end; thin out 1-2 bars before the drop."},
+          {"name": "build", "share": 0.05, "layers": ["percussion", "synth", "fx"], "kick_rule": "free", "notes": "Energy 8/10. Rebuild: the kick returns freely (rolls, half-time) right before the drop."},
+          {"name": "main", "share": 0.272, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 10/10. Strong drop into the peak, the highest energy of the track: everything, held as a long peak."},
+          {"name": "outro", "share": 0.08, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro: back to kick and hihat."}
+        ]
+      },
+      "long_journey": {
+        "notes": "Long journey: slow build-up, a long breakdown with pad and fx and a late peak. Tension comes from short sections and quick tension changes.",
+        "sections": [
+          {"name": "intro", "share": 0.124, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Slow start: a hard kick from the start, plenty of space."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. The first new layer joins slowly; nothing else changes."},
+          {"name": "build", "share": 0.083, "layers": ["kick", "hihat", "percussion", "bass"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Second build: the next layers join, the filter opens further."},
+          {"name": "main", "share": 0.186, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 6/10. Main groove; small variations every 16 bars."},
+          {"name": "breakdown", "share": 0.132, "layers": ["synth", "pad", "fx"], "kick_rule": "none", "notes": "Energy 3-7/10. Long breakdown with pad and fx: the lead and a riser; let it breathe, then a slow riser."},
+          {"name": "build", "share": 0.062, "layers": ["kick", "hihat", "percussion", "bass", "fx"], "kick_rule": "free", "notes": "Energy 7/10. The kick comes back gradually (free rhythm); tension rises toward the drop."},
+          {"name": "main", "share": 0.206, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. The destination of the journey: everything, held as a long peak."},
+          {"name": "outro", "share": 0.124, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 2/10. Long fade back to kick and hihat."}
+        ]
+      },
+      "short_edit": {
+        "notes": "Short edit: quick intro, one short breakdown, straight to the peak.",
+        "sections": [
+          {"name": "intro", "share": 0.104, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 4/10. Short intro (8-16 bars): a hard kick from the start."},
+          {"name": "main", "share": 0.354, "layers": ["kick", "hihat", "percussion", "bass", "synth"], "kick_rule": "four_on_floor", "notes": "Energy 7/10. Straight into the groove; short sections and quick tension changes."},
+          {"name": "breakdown", "share": 0.062, "layers": ["synth", "fx"], "kick_rule": "none", "notes": "Energy 4/10. One short breakdown: the lead and a riser."},
+          {"name": "main", "share": 0.355, "layers": ["kick", "hihat", "percussion", "bass", "synth", "fx"], "kick_rule": "four_on_floor", "notes": "Energy 9/10. Peak: everything, held as a long peak."},
+          {"name": "outro", "share": 0.125, "layers": ["kick", "hihat"], "kick_rule": "four_on_floor", "notes": "Energy 3/10. Short outro, ready to mix out."}
+        ]
+      }
+    }
   }
 }

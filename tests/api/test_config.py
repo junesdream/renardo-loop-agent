@@ -21,12 +21,14 @@ def test_config_shape(alice: TestClient) -> None:
     response = alice.get(CONFIG)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"models", "default_settings", "tones", "explanation_levels", "tools", "temperature_range",
-                         "max_tokens_range", "arrangement", "kick_rules"}
+    assert set(body) == {"models", "default_settings", "tones", "explanation_levels", "languages", "tools",
+                         "temperature_range", "max_tokens_range", "arrangement", "kick_rules"}
     assert body["tones"] == ["formal", "friendly", "concise"]
     assert body["explanation_levels"] == ["short", "detailed"]
     assert body["kick_rules"] == list(KICK_RULES)
-    assert set(body["default_settings"]) == {"model", "temperature", "max_tokens", "explanation", "tone", "tools"}
+    assert body["languages"] == ["auto", "en", "de"]  # Step 74
+    assert set(body["default_settings"]) == {"model", "temperature", "max_tokens", "explanation", "tone", "language", "tools"}
+    assert body["default_settings"]["language"] == "auto"
 
 
 def test_config_defaults_and_ranges_come_from_ui_defaults(alice: TestClient) -> None:

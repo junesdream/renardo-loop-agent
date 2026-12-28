@@ -33,6 +33,7 @@ from renardo_loop_agent.agent.graph import (
     initial_arrange_state,
     initial_state,
 )
+from renardo_loop_agent.agent.language import AUTO_LANGUAGE
 from renardo_loop_agent.agent.nodes.arrangement import section_comments_of
 from renardo_loop_agent.agent.nodes.hitl import loop_turn_update
 from renardo_loop_agent.agent.nodes.planner import validate_plan
@@ -67,7 +68,12 @@ from renardo_loop_agent.memory.db import DEFAULT_USER, check_user_id
 from renardo_loop_agent.memory.sessions import SessionInfo
 from renardo_loop_agent.memory.taste import TasteProfile
 from renardo_loop_agent.music import playback
-from renardo_loop_agent.music.arrangement import ArrangementPlan, section_timing
+from renardo_loop_agent.music.arrangement import (
+    DEFAULT_BLOCK_BARS,
+    DEFAULT_FORM,
+    ArrangementPlan,
+    section_timing,
+)
 from renardo_loop_agent.music.tempo import plan_tempo, tempo_bpm, with_tempo
 from renardo_loop_agent.security.code_guard import KickRule
 
@@ -116,6 +122,7 @@ class Session:
     max_tokens: int | None = None  # Cap per LLM answer (None: provider default)
     tone: str = prompts.DEFAULT_TONE  # For trace metadata
     explanation: str = "short"  # Explanation level, for trace metadata
+    language: str = AUTO_LANGUAGE  # Step 74: the Language setting ("auto" = detected)
     user_id: str = DEFAULT_USER  # The logged-in user; also in config["configurable"]
 
     @property
@@ -183,14 +190,16 @@ def create_session(
     tone: Tone = prompts.DEFAULT_TONE,
     budget_usd: float | None = None,
     user_id: str = DEFAULT_USER,
+    language: str = AUTO_LANGUAGE,
 ) -> Session:
     """Build a graph on the persistent SQLite checkpointer.
 
     Without thread_id a new session (and its index entry) is created; with thread_id the
     existing conversation is reopened and keeps its saved token usage. max_tokens caps each LLM
     answer; budget_usd defaults to MAX_SESSION_COST_USD. user_id is the logged-in user: the
-    session, its memory and its searches belong to them. Raises llm.LLMConfigError when the API
-    key is missing and SessionAccessError for another user's thread_id.
+    session, its memory and its searches belong to them. language (Step 74): "auto" or a fixed
+    reply language ("en", "de"). Raises llm.LLMConfigError when the API key is missing and
+    SessionAccessError for another user's thread_id.
     """
     if not play_enabled:
         base = default_tool_names() if enabled_tools is None else set(enabled_tools)
@@ -216,6 +225,7 @@ def create_session(
         tone=tone,
         usage=tracker,
         user_id=user_id,
+        language=language,
     )
     if thread_id is None:
         thread_id = str(uuid.uuid4())
@@ -234,6 +244,7 @@ def create_session(
         max_tokens=max_tokens,
         tone=tone,
         explanation=explanation,
+        language=language,
         user_id=user_id,
     )
 
@@ -758,23 +769,44 @@ def start_arrangement(
     message: str = "",
     play_enabled: bool = True,
     on_event: Callable[[Event], None] | None = None,
+    block_bars: int = DEFAULT_BLOCK_BARS,
+    form: str = DEFAULT_FORM,
 ) -> tuple[list[Event], dict[str, Any] | None]:
     """Start an arrangement in the session: the planner runs until the plan interrupt.
 
     Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
     """
-    graph_input = arrange_input(style, minutes, bpm=bpm, message=message, play_enabled=play_enabled)
+    graph_input = arrange_input(
+        style, minutes, bpm=bpm, message=message, play_enabled=play_enabled, block_bars=block_bars, form=form
+    )
     return run_until_interrupt(session, graph_input, on_event=on_event)
 
 
 def arrange_input(
-    style: str, minutes: float, bpm: int | None = None, message: str = "", play_enabled: bool = True
+    style: str,
+    minutes: float,
+    bpm: int | None = None,
+    message: str = "",
+    play_enabled: bool = True,
+    block_bars: int = DEFAULT_BLOCK_BARS,
+    form: str = DEFAULT_FORM,
 ) -> dict[str, Any]:
-    """Graph input that starts an arrangement (like start_input for a loop).
+    """Graph input that starts an arrangement (like start_input for a loop). block_bars (Step 73):
+    the planner keeps every section a multiple of it (8, 16 or 32); form (Step 76): the template
+    form the planner starts from.
 
-    Raises pydantic.ValidationError for an unknown style or minutes / bpm out of range.
+    Raises pydantic.ValidationError for an unknown style, minutes / bpm out of range or another
+    block size.
     """
-    return initial_arrange_state(style, minutes, bpm=bpm, user_message=message, play_enabled=play_enabled)
+    return initial_arrange_state(
+        style,
+        minutes,
+        bpm=bpm,
+        user_message=message,
+        play_enabled=play_enabled,
+        block_bars=block_bars,
+        form=form,
+    )
 
 
 def arrangement_values(session: Session) -> dict[str, Any]:

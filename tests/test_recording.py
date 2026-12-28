@@ -380,6 +380,30 @@ def test_cancelled_recording_keeps_the_part_so_far(
     assert autoplay.STOP_ALL in renardo.sent
 
 
+def test_record_cues_records_any_cues_while_auto_playing(
+    folder: Path, renardo: Renardo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Step 70: the general helper behind record_arrangement, also used for the track."""
+    converted(monkeypatch)
+    monkeypatch.setattr(recording, "TAIL_S", 0)
+    time = FakeTime()
+    player = AutoPlayer(clock=time.clock, server_check=lambda: True, sleep=time.sleep)
+    cues = [autoplay.Cue(0.0, S1, "Loop 1/1", S1), autoplay.Cue(4.0, autoplay.STOP_ALL, autoplay.END_LABEL, "")]
+    rec = recording.record_cues(cues, "track_take", player=player)
+    result = rec.wait(5)
+    assert result is not None and not result.cancelled
+    assert rec.path.name == "track_take.aiff"
+    assert isinstance(rec, recording.CueRecording)
+    assert ".record(" in renardo.scripts[0] and "stopRecording" in renardo.scripts[-1]
+    assert renardo.sent[1:3] == [S1, autoplay.STOP_ALL]  # Between start and stop script, in order
+
+
+def test_record_cues_without_cues_is_refused(folder: Path, renardo: Renardo) -> None:
+    with pytest.raises(RecordingError, match="No finished section"):
+        recording.record_cues([], "track_take")
+    assert renardo.sent == []  # Nothing recorded, nothing played
+
+
 def test_record_arrangement_without_finished_sections_is_refused(folder: Path, renardo: Renardo) -> None:
     with pytest.raises(RecordingError, match="No finished section"):
         recording.record_arrangement({**STATE, "section_codes": []})

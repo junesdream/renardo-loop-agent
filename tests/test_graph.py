@@ -1091,7 +1091,7 @@ def test_initial_arrange_state_validates_the_request() -> None:
         initial_arrange_state("hypnotic", 11)
     state = initial_arrange_state("detroit", 4, bpm=126)
     assert state["mode"] == "arrange"
-    assert state["arrange_request"] == {"style": "detroit", "minutes": 4, "bpm": 126}
+    assert state["arrange_request"] == {"style": "detroit", "minutes": 4, "bpm": 126, "block_bars": 16, "form": "standard"}  # Step 73 + 76 defaults
     assert real_user_messages(state["plan_messages"])
 
 
@@ -1147,10 +1147,11 @@ def two_section_plan() -> AIMessage:
 
 def start_sections(model: ScriptedModel, **kwargs: Any) -> tuple[Any, dict[str, Any], dict[str, Any]]:
     """Start an arrangement of the two-section plan and approve it: returns the section 1 result.
-    The model's first response must be two_section_plan()."""
+    The model's first response must be two_section_plan(). Step 73: planned in 8-bar blocks, the
+    block size the 88/8 plan fits (the default of 16 would send it back to the planner)."""
     graph = build_graph(chat_model=model, **kwargs)
     config = {"configurable": {"thread_id": f"t{next(_ids)}"}}
-    graph.invoke(initial_arrange_state("hypnotic", 3), config)
+    graph.invoke(initial_arrange_state("hypnotic", 3, block_bars=8), config)
     return graph, config, resume(graph, config, {"action": "approve"})
 
 
@@ -2274,3 +2275,31 @@ def test_invalid_section_submit_goes_back_to_the_agent() -> None:
     assert interrupt_value(result)["code"] == BUILD_CODE
     assert graph.get_state(config).values["attempts"] == 1
     assert "Call submit_code again with ALL required arguments" in tool_texts(model.received[-1])
+
+
+# ---------------------------------------------------------------- Step 73: bars per section
+
+
+def test_planner_must_keep_the_block_size() -> None:
+    """24/56/40 bars in a 16-bar request go back to the planner; the second plan in blocks passes."""
+    odd = plan_args(sections=[
+        {"name": "intro", "bars": 24, "layers": ["hihat"], "kick_rule": "none"},
+        {"name": "main", "bars": 112, "layers": ["kick", "bass"], "kick_rule": "four_on_floor"},
+        {"name": "outro", "bars": 56, "layers": ["hihat"], "kick_rule": "none"},
+    ])  # 192 bars: the length is right, only the block size is not
+    model = ScriptedModel(responses=[submit_plan(**odd), submit_plan()])
+    graph, config, result = start_arrange(model, block_bars=16)
+    payload = interrupt_value(result)
+    assert payload["type"] == "plan"
+    assert all(section["bars"] % 16 == 0 for section in payload["plan"]["sections"])
+    feedback = text_of(model.received[1])
+    assert "Section 1 (intro) has 24 bars" in feedback and "multiple of 16" in feedback
+    assert graph.get_state(config).values["plan_attempts"] == 1
+
+
+def test_plan_payload_has_the_block_size_and_the_requested_length() -> None:
+    model = ScriptedModel(responses=[submit_plan(**plan_args(minutes=6))])
+    _, _, result = start_arrange(model, minutes=6, block_bars=16)
+    payload = interrupt_value(result)
+    assert payload["block_bars"] == 16
+    assert payload["requested_minutes"] == 6

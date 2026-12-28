@@ -7,6 +7,8 @@ import random
 from pathlib import Path
 from typing import Any
 
+import httpx
+import openai
 import pytest
 
 from renardo_loop_agent.agent import tools
@@ -61,6 +63,25 @@ def tracks_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 # ---------------------------------------------------------------- search
+
+
+@pytest.mark.parametrize("name", ["search_sounds", "search_docs"])
+def test_refused_search_tells_the_agent_to_stop_searching(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    response = httpx.Response(403, request=httpx.Request("POST", "https://example.invalid"))
+
+    def refuse(*args: Any, **kwargs: Any) -> list[Any]:
+        raise openai.PermissionDeniedError("prohibited", response=response, body=None)
+
+    monkeypatch.setattr(tools.rag_search, name, refuse)
+
+    out = run(name, query="hypnotic kick")
+
+    assert out == tools.SEARCH_UNAVAILABLE.format(status=403)
+
+
+def test_validate_code_ok_asks_for_submit() -> None:
+    assert run("validate_code", code=GOOD_CODE) == tools.VALIDATE_OK
+    assert "submit_code" in tools.VALIDATE_OK
 
 
 def test_search_sounds_returns_compact_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,7 +263,7 @@ def test_unexpected_error_becomes_error_text(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_validate_code_ok() -> None:
-    assert run("validate_code", code=GOOD_CODE) == "OK"
+    assert run("validate_code", code=GOOD_CODE).startswith("OK")
 
 
 def test_validate_code_blocked() -> None:
@@ -607,7 +628,7 @@ def test_kick_rule_from_state(state: Any, expected: str) -> None:
 
 def test_validate_code_uses_the_injected_state() -> None:
     assert run("validate_code", code=HALF_TIME).startswith("ERROR [code]")  # No state: strict
-    assert run("validate_code", code=HALF_TIME, state=arrange_state("free", 1)) == "OK"
+    assert run("validate_code", code=HALF_TIME, state=arrange_state("free", 1)).startswith("OK")
     blocked = run("validate_code", code=GOOD_CODE, state=arrange_state("none", 1))
     assert "This section must not contain a kick" in blocked
 

@@ -54,7 +54,7 @@ def test_default_settings_shape() -> None:
 
 def test_session_settings_add_the_persona() -> None:
     full = ui_defaults.default_session_settings()
-    assert full == {**ui_defaults.default_settings(), "explanation": "short", "tone": DEFAULT_TONE}
+    assert full == {**ui_defaults.default_settings(), "explanation": "short", "tone": DEFAULT_TONE, "language": "auto"}
 
 
 def test_plugins_are_read_when_called(monkeypatch: pytest.MonkeyPatch) -> None:

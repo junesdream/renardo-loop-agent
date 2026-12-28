@@ -78,7 +78,11 @@ FLOAT_SUFFIX = "_float.wav"  # 32-bit float copy of the take, the source for mas
 MASTER_SUFFIX = "_master.wav"  # Mastered copy (music/mastering.py); more masters: _master_2.wav, ...
 SUFFIXES = (".aiff", ".wav", ".mp3", ".m4a", FLOAT_SUFFIX, MASTER_SUFFIX)  # One recording's files share a free name
 TAIL_S = 2.0  # Reverb tail after the last section
-LOOP_SECONDS = 30.0
+LOOP_SECONDS = 30.0  # Default length of a loop take
+# Step 75: lengths to choose for a loop take, up to 10 minutes (a 10-min take: ~230 MB float AIFF
+# while recording, then ~115 MB 16-bit WAV + ~230 MB float WAV + ~14 MB MP3)
+LOOP_LENGTHS_S: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0, 600.0)
+MAX_LOOP_SECONDS = max(LOOP_LENGTHS_S)
 CONVERT_TIMEOUT_S = 300
 FILE_WAIT_S = 5.0  # sclang writes the file asynchronously
 STOP_TIMEOUT_S = 10.0  # Wait for the stop script's marker (stopRecording + server.sync done)
@@ -524,8 +528,9 @@ class Recording:
             self.done.set()
 
 
-class ArrangementRecording(Recording):
-    """Recording + auto-play: stops TAIL_S after the last section, or at once on cancel()."""
+class CueRecording(Recording):
+    """Recording + auto-play of cues (an arrangement or a track): stops TAIL_S after the last
+    cue, or at once on cancel()."""
 
     def __init__(self, path: Path, player: autoplay.AutoPlayer) -> None:
         super().__init__(path)
@@ -541,21 +546,20 @@ class ArrangementRecording(Recording):
         self._complete(cancelled or self._cancel.is_set())
 
 
-def record_arrangement(
-    state: dict[str, Any], name: str | None = None, player: autoplay.AutoPlayer | None = None
-) -> ArrangementRecording:
-    """Start recording, then auto-play the finished sections; returns at once (see `done`).
-    Raises RecordingError if it cannot start."""
+ArrangementRecording = CueRecording  # The name from before Step 70
+
+
+def record_cues(cues: list[autoplay.Cue], name: str, player: autoplay.AutoPlayer | None = None) -> CueRecording:
+    """Start recording, then auto-play `cues`; returns at once (see `done`). Raises
+    RecordingError if it cannot start. Used by the arrangement and the track (Step 70)."""
     player = player or autoplay.player
-    cues = autoplay.build_cues(state)
     if not cues:
         raise RecordingError(autoplay.NOTHING_TO_PLAY)
     if player.running:
         raise RecordingError(autoplay.ALREADY_RUNNING)
-    plan = state.get("plan") or {}
-    path = new_recording_path(name or timestamped(f"{plan.get('style') or 'arrangement'}_arrangement"))
+    path = new_recording_path(name)
     start_recording(path)
-    recording = ArrangementRecording(path, player)
+    recording = CueRecording(path, player)
     error = player.start(cues, on_finish=recording._after_play)
     if error is not None:
         logger.error("Recording stopped, auto-play could not start: %s", error)
@@ -565,10 +569,38 @@ def record_arrangement(
     return recording
 
 
+def record_arrangement(
+    state: dict[str, Any], name: str | None = None, player: autoplay.AutoPlayer | None = None
+) -> CueRecording:
+    """Record the finished sections of an arrangement while auto-playing them (see record_cues)."""
+    plan = state.get("plan") or {}
+    name = name or timestamped(f"{plan.get('style') or 'arrangement'}_arrangement")
+    return record_cues(autoplay.build_cues(state), name, player)
+
+
+def length_label(seconds: float) -> str:
+    """30 -> '30 s', 120 -> '2 min', 90 -> '1:30 min'."""
+    total = round(seconds)
+    if total < 60:
+        return f"{total} s"
+    minutes, rest = divmod(total, 60)
+    return f"{minutes} min" if not rest else f"{minutes}:{rest:02d} min"
+
+
 class LoopRecording(Recording):
     """Records the loop that plays now for a fixed time (cancel() stops early)."""
 
+    seconds: float = 0.0  # Length of the take (progress display)
+    started: float | None = None  # time.monotonic() at the start
+
+    def elapsed(self) -> float:
+        """Seconds recorded so far (at most `seconds`)."""
+        if self.started is None:
+            return 0.0
+        return min(time.monotonic() - self.started, self.seconds)
+
     def run(self, seconds: float) -> None:
+        self.seconds, self.started = seconds, time.monotonic()
         threading.Thread(target=self._record, args=(seconds,), daemon=True).start()
 
     def _record(self, seconds: float) -> None:
@@ -580,7 +612,10 @@ class LoopRecording(Recording):
 
 
 def record_loop(seconds: float = LOOP_SECONDS, name: str | None = None) -> LoopRecording:
-    """Record the loop that is playing for `seconds`; returns at once (see `done`)."""
+    """Record the loop that is playing for `seconds` (0 < seconds <= MAX_LOOP_SECONDS); returns
+    at once (see `done`)."""
+    if not 0 < seconds <= MAX_LOOP_SECONDS:
+        raise RecordingError(f"A loop take must be longer than 0 s and at most {length_label(MAX_LOOP_SECONDS)}, got {seconds:g} s.")
     code = playback.last_played_code()
     if not code:
         raise RecordingError(NOTHING_PLAYING)

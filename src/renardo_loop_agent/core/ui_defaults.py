@@ -12,11 +12,21 @@ from dataclasses import dataclass
 from typing import Any
 
 from renardo_loop_agent.agent import tools
+from renardo_loop_agent.agent.language import AUTO_LANGUAGE, DEFAULT_LANGUAGE
 from renardo_loop_agent.agent.prompts import DEFAULT_TONE
 from renardo_loop_agent.core import llm, settings
 from renardo_loop_agent.music.arrangement import load_templates
 
 DEFAULT_EXPLANATION = "short"  # First of prompts.EXPLANATION_LEVELS
+DEFAULT_LANGUAGE_SETTING = AUTO_LANGUAGE  # Step 74: detect the reply language, as before
+
+# Step 74: the chat message of a style card, per reply language ("auto" uses English). It must keep
+# the style label, "techno" and "<bpm> bpm", so the style lookup, the genre check and the tempo
+# detection read it like before. Korean / Italian come with the Language setting's next choices.
+STARTER_PROMPTS = {
+    "en": "{label} techno loop at {bpm} bpm",
+    "de": "{label} Techno-Loop mit {bpm} bpm",
+}
 
 TEMPERATURE_RANGE = (0.0, 1.0)
 TEMPERATURE_STEP = 0.1
@@ -71,8 +81,14 @@ def default_settings() -> dict[str, Any]:
 
 
 def default_session_settings() -> dict[str, Any]:
-    """default_settings() plus the persona (tone, explanation level): everything a session stores."""
-    return {**default_settings(), "explanation": DEFAULT_EXPLANATION, "tone": DEFAULT_TONE}
+    """default_settings() plus the persona (tone, explanation level, language): everything a
+    session stores."""
+    return {
+        **default_settings(),
+        "explanation": DEFAULT_EXPLANATION,
+        "tone": DEFAULT_TONE,
+        "language": DEFAULT_LANGUAGE_SETTING,
+    }
 
 
 @dataclass(frozen=True)
@@ -94,7 +110,10 @@ def style_overview() -> list[StyleInfo]:
     ]
 
 
-def loop_starter_prompt(style: str) -> str:
-    """The chat message a style card sends in loop mode, e.g. 'hypnotic techno loop at 130 bpm'."""
+def loop_starter_prompt(style: str, language: str = AUTO_LANGUAGE) -> str:
+    """The chat message a style card sends in loop mode, in the Language setting's language:
+    'hypnotic techno loop at 130 bpm', 'hypnotic Techno-Loop mit 130 bpm'; English for "auto" or
+    a language without a template."""
     info = next(item for item in style_overview() if item.name == style)
-    return f"{info.label} techno loop at {info.bpm} bpm"
+    template = STARTER_PROMPTS.get(language, STARTER_PROMPTS[DEFAULT_LANGUAGE])
+    return template.format(label=info.label, bpm=info.bpm)
