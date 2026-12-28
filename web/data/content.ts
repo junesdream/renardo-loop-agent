@@ -18,7 +18,7 @@ export const video = {
 export const loopsSection = {
   title: "Listen to the loops",
   intro:
-    "Placeholder examples: the code comes from the project's auditioned sound library; the prompts are illustrative and are not recorded agent runs.",
+    "Real loops from the project's auditioned sound library. The prompts are illustrative and are not recorded agent runs.",
 };
 
 export const howItWorks = {
