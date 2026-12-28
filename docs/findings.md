@@ -57,3 +57,10 @@ Moved from the README (docs restructure after the Sprint 3 review). Back to the 
 - Polish MP3 / M4A export (metadata, loudness) and recording on Linux / Windows.
 - A larger benchmark (25-30 cases by category), a second judge from another model family, and a listening test with more listeners and the key in a separate file.
 - Retrieval evaluation: a labelled query set with Precision@K, a deterministic retrieval mode and a run without RAG as baseline.
+
+## ⚠️ Known limitations (summary)
+
+- **Not a sandbox:** the code guard is AST-based static validation with a blocklist; code that passes runs in Renardo's Python runtime.
+- **Word lists:** the modification policy, direction guard, tempo (needs "bpm") and genre check read English / German word lists.
+- **Small evaluation:** 13 cases, one judge from the same family as one model, one listener.
+- **Local and alpha:** local login only, rate limit in memory, recording output on macOS only, Renardo 1.0.0a22 is an alpha.

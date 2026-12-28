@@ -4,6 +4,22 @@ Moved from the README (docs restructure after the Sprint 3 review). Back to the 
 
 ## 📖 Overview
 
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9)
+![LangGraph](https://img.shields.io/badge/LangGraph-agent%20graph-1C3C3C)
+![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white)
+![Renardo](https://img.shields.io/badge/Renardo-1.0.0a22-6A5ACD)
+![SuperCollider](https://img.shields.io/badge/SuperCollider-3.14-333333)
+![Chroma](https://img.shields.io/badge/Chroma-vector%20DB-FF6F00)
+![LangSmith](https://img.shields.io/badge/LangSmith-tracing-2C5BB4)
+![DeepEval](https://img.shields.io/badge/DeepEval-GEval-7B61FF)
+
+An AI co-composer for techno live coding. You describe a loop (or a whole track), the agent writes
+[Renardo](https://github.com/e-lie/renardo) code, checks it, lets you preview it, and improves it
+from your feedback. General LLMs barely know Renardo and invent synths and functions that only fail
+when the code plays; this agent builds from auditioned snippets, validates every proposal before it
+can play and waits for your decision.
+
 **Problem.** Live coding techno in Renardo (a FoxDot-based Python environment that plays through
 SuperCollider) means remembering player syntax, synth and sample names, and patterns that sound
 right for a style. General LLMs barely know Renardo: asked directly, they invent functions, synths
@@ -28,6 +44,17 @@ remembers what the user liked.
 - Comments change only what they target: "make the bass darker" keeps the kick and hats (modification policy, enforced in code).
 - Real sound: preview, auto-play of an arrangement and recording to WAV / MP3.
 
+## 🌟 Highlights
+
+| Feature | What it does |
+|---|---|
+| 🔁 Loop mode (ReAct) | Describe a loop; the agent searches, writes `submit_code`, the graph validates it; preview (▶ Play), Keep / Reject with a comment, refine in the chat. Comments change only the named instruments ([modification policy](modification-policy.md)) |
+| 🎼 Arrangement mode (Plan-and-Execute) | A planner turns style, length (3-10 min) and tempo into sections; you approve / edit / reject the plan, then it is built section by section, with auto-play and recording to WAV / MP3 |
+| ✋ HITL | Nothing plays, is kept or is built on without your decision; what you approve is exactly the code that plays ([HITL boundary](architecture.md#hitl-boundary-what-the-user-approves-is-what-plays)) |
+| 🔎 Agentic RAG | Searches the sound library (187 snippets auditioned by ear, 183 kept), the Renardo tutorials and your kept loops (Chroma) |
+| 🧠 Memory | Sessions survive restarts; kept loops, 1-5 star ratings and a taste profile per user (local login) |
+| 🛡️ Security | AST-based static validation (not a sandbox) before every play / save / recording, prompt-injection tests in three languages, session budget, per-user rate limit |
+
 ## ✨ Core Features
 
 | Feature | What it does |
@@ -50,6 +77,15 @@ remembers what the user liked.
 | 💰 Tokens + budget | Tokens and estimated cost per session; a session budget stops further LLM calls |
 | 👤 Login | Local accounts; memory, sessions and searches are separate per user |
 | 📈 Observability + evaluation | LangSmith tracing; a DeepEval evaluation with a generated report |
+
+## 🧭 Quick walkthrough
+
+1. Sign up / log in in the sidebar.
+2. Type a request, e.g. *"Hypnotic techno with a rolling kick and offbeat hi-hats in 130 bpm."*
+3. Read the proposal card (code, one-line explanation, one bullet per player) and press **▶ Play**.
+4. **Keep** (and rate it with stars) or **Reject** with a comment, e.g. *"make the hi-hats a bit quieter"*; only the hats change.
+5. For a whole track switch the mode to *Arrangement*, choose a style and length, approve the plan and accept each section.
+6. **⏺ Record** the loop or arrangement and **Save** it as WAV / MP3; **Download .py** for the code.
 
 ## 🎹 Usage examples
 

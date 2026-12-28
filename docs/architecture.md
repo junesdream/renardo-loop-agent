@@ -34,6 +34,9 @@ Moved from the README (docs restructure after the Sprint 3 review). Back to the 
                                   └──────────────────────┘
 ```
 
+An HTTP API (FastAPI, `src/renardo_loop_agent/api/`) uses the same agent session layer
+([API design](v2/api.md)). `web/` is a static demo page; it does not run the agent.
+
 | File (`src/renardo_loop_agent/…`) | Responsibility |
 |---|---|
 | `app.py`, `ui/` (`arrangement.py`, `sessions.py`, `recording.py`, `dev.py`, `help.py`, `login.py`, `rating.py`, `usage.py`) | Streamlit UI (no agent logic) |

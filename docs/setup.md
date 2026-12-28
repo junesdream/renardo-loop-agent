@@ -2,6 +2,32 @@
 
 Moved from the README (docs restructure after the Sprint 3 review). Back to the [README](../README.md).
 
+## Quickstart
+
+**Prerequisites:** Python 3.12 with [uv](https://docs.astral.sh/uv/),
+[SuperCollider](https://supercollider.github.io/) (tested 3.14.1, e.g. `brew install --cask supercollider`),
+an [OpenRouter](https://openrouter.ai/) API key. Renardo 1.0.0a22 is installed by `uv sync`.
+
+```bash
+uv sync
+cp .env.example .env                 # set OPENROUTER_API_KEY
+uv run renardo --create-scfiles      # once: Renardo's SuperCollider class files
+uv run renardo --webclient           # once: sets up Renardo's resources, close it afterwards
+uv run python -m renardo_loop_agent.rag.indexer   # build the knowledge base (Chroma)
+```
+
+**Start order: first SuperCollider + `Renardo.start`, then the app.**
+
+1. Open the SuperCollider IDE and run `Renardo.start;` (⚠️ only once per SuperCollider session).
+2. Start the app:
+   ```bash
+   uv run streamlit run src/renardo_loop_agent/app.py
+   # or the CLI: uv run python -m renardo_loop_agent.cli [--arrange hypnotic 4]
+   ```
+3. After a SuperCollider restart or a code change, restart the app too.
+
+## Full setup
+
 1. **Install the dependencies** (Python 3.12, [uv](https://docs.astral.sh/uv/)):
    ```bash
    uv sync
@@ -70,7 +96,7 @@ Which models work depends on the OpenRouter API key, not on the app. With the co
 
 | Model (dropdown) | Course key |
 |---|---|
-| GPT-4.1 mini (default) | ✅ works |
+| GPT-4.1 mini (default is now `anthropic/claude-haiku-5.5`, not part of this check) | ✅ works |
 | Claude Sonnet 5.5 | ✅ works |
 | Gemini 2.5 Flash | ✅ works |
 | GPT-4.1 | ❌ blocked by the provider guardrail of this key (404 "Model blocked by guardrail"); the app shows a clear error message, no crash |

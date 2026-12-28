@@ -21,7 +21,7 @@ Latest run (2 models × 13 cases × 2 repeats, judge `anthropic/claude-sonnet-5.
 | Judge: adherence / explanation / language | 0.52 / 0.56 / 0.99 | 0.61 / 0.69 / 1.00 |
 | Cost per run / mean latency | $0.0038 / 7.4 s | $0.0525 / 13.7 s |
 
-**Decision:** `openai/gpt-4.1-mini` stays the default: its quality score is within 0.05 of Claude's
+**Decision:** `openai/gpt-4.1-mini` stayed the default after this run (now `anthropic/claude-haiku-5.5`): its quality score is within 0.05 of Claude's
 (0.84 vs 0.88) at 7 % of the cost per run. The judge shares Claude's model family, so Claude's
 judge scores may be biased upwards. The run is from before the modification policy (Step 36); the
 follow-up case ("Make the bass darker.") still shows the old behaviour. The benchmark results are
@@ -46,4 +46,10 @@ author.
 
 **Listening test result (20.11.2026):** both models have the same mean by ear (3.84 of 5), but prompt
 adherence by ear is GPT-4.1 mini 4.2 vs Claude 3.6, the opposite of the LLM judge (0.52 vs 0.61), and
-this supports keeping GPT-4.1 mini as the default. Details: [`docs/listening_test.md`](listening_test.md#result).
+this supported keeping GPT-4.1 mini as the default then (now `anthropic/claude-haiku-5.5`). Details: [`docs/listening_test.md`](listening_test.md#result).
+
+## Evaluation summary
+
+- DeepEval GEval benchmark, 2 models × 13 cases × 2 repeats: both models 100 % on proposal, guard pass, instruments and injection blocked.
+- `openai/gpt-4.1-mini` was the default in this benchmark: quality within 0.05 of Claude Sonnet 5.5 (0.84 vs 0.88) at 7 % of the cost per run. The default is now `anthropic/claude-haiku-5.5` (not part of this benchmark).
+- Human listening test: same mean by ear (3.84 of 5); preliminary benchmark (small, one judge), run before Steps 41-59.
