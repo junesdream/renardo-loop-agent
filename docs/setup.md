@@ -96,7 +96,7 @@ Which models work depends on the OpenRouter API key, not on the app. With the co
 
 | Model (dropdown) | Course key |
 |---|---|
-| GPT-4.1 mini (default is now `anthropic/claude-haiku-5.5`, not part of this check) | ✅ works |
+| `anthropic/claude-haiku-5.5` (Standard) | ✅ works |
 | Claude Sonnet 5.5 | ✅ works |
 | Gemini 2.5 Flash | ✅ works |
 | GPT-4.1 | ❌ blocked by the provider guardrail of this key (404 "Model blocked by guardrail"); the app shows a clear error message, no crash |
